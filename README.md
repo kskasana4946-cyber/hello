@@ -1,181 +1,86 @@
-# 🏎️ Apex Grand Prix: Uncapped Next-Gen Edition
+# Harbor Vale
 
-[![Build Status](https://github.com/kskasana4946-cyber/hello/actions/workflows/release.yml/badge.svg)](https://github.com/kskasana4946-cyber/hello/actions)
-[![Latest Release](https://img.shields.io/github/v/release/kskasana4946-cyber/hello?color=00F0FF&label=Release)](https://github.com/kskasana4946-cyber/hello/releases/latest)
-[![Windows Download](https://img.shields.io/badge/Windows-Download%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/kskasana4946-cyber/hello/releases/latest/download/apex-grand-prix-windows-x64.zip)
-[![macOS Download](https://img.shields.io/badge/macOS-Download%20Universal-000000?logo=apple&logoColor=white)](https://github.com/kskasana4946-cyber/hello/releases/latest/download/apex-grand-prix-macos-universal.zip)
-[![Linux Download](https://img.shields.io/badge/Linux-Download%20x86__64-FCC624?logo=linux&logoColor=black)](https://github.com/kskasana4946-cyber/hello/releases/latest/download/apex-grand-prix-linux-x86_64.tar.gz)
-[![Mobile PWA](https://img.shields.io/badge/Mobile-Play%20PWA-00F0FF?logo=pwa&logoColor=black)](https://kskasana4946-cyber.github.io/hello/)
+An original open-world action game for the browser, built with **Three.js** and **Jolt Physics**.
 
-> **Standalone 3D AAA-Grade Motorsport Racing Game with Uncapped Visual Fidelity, 30 Sculpted Vehicles, 4 Biomes (2.0 KM to 50.0 KM True 1:1 Physical Splines), Real Rapier3D Physics, and Full PWA Mobile & PC Offline Play.**
+You play **Mara Quinn**, a freelance courier in the coastal city of Harbor Vale. A triple-rate rush job
+puts a sealed case in her hands that nobody admits ordering, and pulls her into a smuggling ring.
 
----
+> This is the **first playable vertical slice**: the open world, driving, on-foot movement, police
+> attention, HUD, phone, courier jobs, and **Chapter 1, “Wrong Package”**, playable start to finish.
 
-## 🚀 1-Click Play & Direct Download Matrix (No Terminal Required!)
-
-| Platform | ⚡ Quick Play in Browser | 📦 1-Click Direct Download / Offline Install |
-| :--- | :--- | :--- |
-| **📱 Mobile Phone (Android)** | **[▶ Play in Mobile Browser](https://kskasana4946-cyber.github.io/hello/)** | **Install PWA App** (Open link in Chrome → Tap `⋮` → **Install App** / **Add to Home screen**) |
-| **🍏 Mobile Phone (iPhone / iPad)** | **[▶ Play in Safari](https://kskasana4946-cyber.github.io/hello/)** | **Install PWA App** (Open link in Safari → Tap Share `⎙` → **Add to Home Screen**) |
-| **💻 Windows PC** | **[▶ Play in Browser](https://kskasana4946-cyber.github.io/hello/)** | **[⬇ Download Windows Bundle (.zip)](https://github.com/kskasana4946-cyber/hello/releases/latest/download/apex-grand-prix-windows-x64.zip)** (Extract & double-click `play-windows.bat`) |
-| **🍎 Mac (macOS)** | **[▶ Play in Browser](https://kskasana4946-cyber.github.io/hello/)** | **[⬇ Download Mac Bundle (.zip)](https://github.com/kskasana4946-cyber/hello/releases/latest/download/apex-grand-prix-macos-universal.zip)** (Extract & double-click `play-mac.command`) |
-| **🐧 Linux** | **[▶ Play in Browser](https://kskasana4946-cyber.github.io/hello/)** | **[⬇ Download Linux Bundle (.tar.gz)](https://github.com/kskasana4946-cyber/hello/releases/latest/download/apex-grand-prix-linux-x86_64.tar.gz)** (Extract & run `./play-linux.sh`) |
-
----
-
-## 📱 Mobile Phone & Tablet Quick Start (1-Tap Install)
-
-Play directly on your phone with dedicated on-screen steering and gas/brake/nitro touch pedals:
-
-1. **Open the Game**: Navigate to **`https://kskasana4946-cyber.github.io/hello/`** on your smartphone.
-2. **Install Offline (PWA)**:
-   - **Android (Chrome / Edge)**: Tap the prompt banner **"Add Apex GP to Home screen"** or tap `⋮` → **"Install App"**.
-   - **iOS / iPhone / iPad (Safari)**: Tap the **Share** button (`⎙`), scroll down, and tap **"Add to Home Screen"** (`+`).
-3. **Launch & Race**:
-   - Tap the **Apex GP** icon on your home screen.
-   - The game launches in fullscreen landscape without address bars.
-   - Hold your phone horizontally: use your **left thumb to steer** (`◀` `▶` buttons or analog thumbstick) and your **right thumb for pedals** (`▲ GAS`, `▼ BRAKE`, `⚡ NITRO`, `🛞 DRIFT`).
-
----
-
-## 💻 PC & Mac Offline Direct Play (Zero Installation)
-
-1. Download **`apex-grand-prix-offline.zip`** from the release matrix above or GitHub Releases.
-2. Unzip / Extract the downloaded folder on your computer.
-3. Launch with **1 double-click**:
-   - **Windows**: Double-click **`play-windows.bat`**. (Uses Windows built-in PowerShell micro-server; no Node.js or Python required!)
-   - **macOS**: Double-click **`play-mac.command`**. (Opens Safari/Chrome instantly).
-   - **Linux**: Double-click or run **`./play-linux.sh`**.
-4. Your default browser opens automatically to **`http://localhost:8080`** and the race begins!
-
----
-
-## 🎮 Driving & Menu Controls
-
-### On Mobile Phones & Tablets
-- **Steer Left / Right**: `◀` `▶` on-screen buttons or virtual 360° analog joystick (tap `🕹️ STICK / ◀▶ KEYS` to switch modes).
-- **Throttle (Gas)**: `▲ GAS` green pedal.
-- **Brake / Reverse**: `▼ BRAKE` red pedal.
-- **Nitro Boost**: `⚡ NITRO` cyan button.
-- **Drift / Handbrake**: `🛞 DRIFT` amber button.
-- **Camera Views**: `🎥 CAM` button (cycles Chase, 3D Cockpit with Live Digital Telemetry Dash, and Bumper cams).
-- **Race Start**: `🏁 RACE` button in top bar or `[Spacebar]`.
-
-### On PC & Mac (Keyboard & Gamepad)
-- **Steer**: `[A]` / `[D]` or `[Left]` / `[Right]` Arrow keys
-- **Throttle / Gas**: `[W]` or `[Up]` Arrow key
-- **Brake / Reverse**: `[S]` or `[Down]` Arrow key
-- **Handbrake / Drift**: `[Spacebar]`
-- **Nitro Boost**: `[Shift]`
-- **Camera Views**: `[C]` (Chase, 3D Cockpit, Bumper)
-- **Paddock Ribbon Navigation**: `[Q]` / `[E]` or mouse click
-- **Start Race**: Press `[Spacebar]`, `[Enter]`, or click **`🏁 LAUNCH RACE`**
-
----
-
-## 🏎️ Vehicle Roster & Motorsport Tiers
-
-Featuring **exactly 30 sculpted 3D vehicle models** across 7 motorsport categories:
-- **Hatchbacks**: Mini Cooper JCW, Type-R Turbo Hot Hatch, Club Spec Hatch, RS Cup Hot Hatch *(2 FREE at start!)*
-- **Sedans**: Bentley Flying Spur Luxury Sedan, M3 Twin-Turbo Sedan, AMG V8 Performance Sedan, RS6 Avant Sport Sedan, Giulia Quadrifoglio
-- **Convertibles**: Porsche 911 Cabriolet, Porsche 911 Targa, MX-5 Roadster, Maranello Spider
-- **Trucks & Pickups**: Lifted 4x4 Off-Road Crew-Cab, Modern Double-Cab Pickup, Trophy Baja Desert Truck, Twin-Stack Racing Semi Cab
-- **SUVs**: Urus Performante Super SUV, G-Wagon BiTurbo 4x4, Tactical Armored SUV, Cayenne Turbo GT
-- **MPVs**: VIP High-Roof Luxury Van, Express Aero Coach MPV, JDM Custom Turbo Van
-- **Supercars & Hypercars**: Ferrari LaFerrari, Bugatti Bolide Hypercar, Pagani Utopia, Terzo EV Hypercar, McLaren Senna GTR, Jesko Absolut
-
----
-
-## 🛠️ Developer Setup & Local Build
-
-If you wish to modify the code or contribute:
+## Run it
 
 ```bash
-# Clone the repository
-git clone https://github.com/kskasana4946-cyber/hello.git
-cd hello
-
-# Install dependencies
 npm install
-
-# Start development server
-npm run dev
-# -> http://localhost:5173
-
-# Compile production bundle
-npm run build
-
-# Package standalone offline distribution zip archives
-node tools/package_release.mjs
-
-# Run test suites
-npm test
-npm run test:e2e
+npm run dev        # http://localhost:5173
+npm run build      # type-check (tsc --noEmit) + production build into dist/
+npm run preview    # serve dist/
 ```
 
----
+Requires a browser with WebGL2 and WebAssembly (current Chrome, Edge, Firefox, Safari).
 
-## 🌐 24/7 Dedicated Multiplayer Server Masterclass
+## Controls
 
-Turn your local laptop or PC into a permanent, 24/7 multiplayer server for Apex Grand Prix:
+| Action | Keyboard / mouse | Gamepad | Touch |
+| --- | --- | --- | --- |
+| Move / steer | W A S D | Left stick | Left joystick |
+| Camera | Mouse (click the view to capture) | Right stick | Drag on the right side |
+| Accelerate / brake / reverse | W / S | RT / LT | GAS / BRAKE |
+| Sprint | Shift | B or L3 | RUN |
+| Jump / handbrake | Space | A | JUMP / DRIFT |
+| Get in / out, interact | E or F | Y | ACT / EXIT |
+| Horn · look behind · flip car | H · Q · R | LB · RB · X | |
+| Phone | Tab or P | Back / View | 📱 |
+| Pause | Esc | Start | ❚❚ |
+| Dialogue choices | 1 2 3, or arrows + Enter | D-pad + A | Tap |
+| Mute | M | | |
 
-### 1. OS-Level Persistence (Keep Your Laptop Running 24/7)
-- **Windows (Disable Sleep & Lid Close Sleep)**:
-  Open PowerShell as Administrator:
-  ```powershell
-  # Disable sleep and standby on AC power
-  powercfg -change -standby-timeout-ac 0
-  powercfg -change -monitor-timeout-ac 15
-  powercfg -setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
-  powercfg -setactive SCHEME_CURRENT
-  ```
-  *(Now closing the laptop lid will never put your machine to sleep)*.
+## What is in the slice
 
-- **macOS (Disable Sleep with Lid Closed)**:
-  ```bash
-  sudo pmset -a disablesleep 1
-  # Or run caffeinate in a terminal window:
-  caffeinate -d -i -m -u
-  ```
+- **World:** a 1.6 km × 1.6 km city: downtown towers, Westside, the harbour with three drivable piers,
+  container stacks and a gantry crane, the Hillcrest plateau up a hill road, a ring highway, Vale
+  Airfield, and Gull Rock island with a lighthouse (visible; the boat comes later).
+- **Day/night and weather:** a 16-minute day, procedural sky with clouds and stars, sun and moon
+  shadows, lit windows and street lamps at night, and clear / cloudy / rain / fog weather with wet roads.
+- **Physics (Jolt):** heightfield terrain built from the same samples as the visible mesh, wheeled
+  vehicles (suspension, 4-wheel drive with a limited-slip differential, anti-roll bars), a
+  `CharacterVirtual` for Mara (slopes, steps, coyote time, jump buffering), and pedestrians that
+  turn into rigid bodies when hit.
+- **Systems:** ambient traffic and pedestrians, a five-star police attention system with pursuit AI
+  on the road graph (A*), busted / down-and-out flows, courier side jobs, a phone (story, jobs,
+  taxi, map, messages, save), and versioned local saves with checkpoints.
+- **Story:** Chapter 1 with a three-way choice that feeds the three endings (Protect, Cash out, Expose).
 
-- **Linux (systemd lid switch ignore)**:
-  Edit `/etc/systemd/logind.conf` and set:
-  ```ini
-  HandleLidSwitch=ignore
-  HandleLidSwitchExternalPower=ignore
-  ```
-  Then reload: `sudo systemctl restart systemd-logind`.
+See [`docs/GDD.md`](docs/GDD.md) for the design, campaign outline and roadmap.
 
----
+## Project layout
 
-### 2. Networking & Public Access (Allow Friends to Join Anywhere)
-1. **Find Your Local IP Address**:
-   - Windows: Run `ipconfig` (find your IPv4 Address, e.g., `192.168.1.150`).
-   - Mac/Linux: Run `ip a` or `ifconfig`.
-2. **Option A: Automated Zero-Config Tunnel (Cloudflare Tunnel - Recommended)**:
-   - Download `cloudflared` from [cloudflare.com](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
-   - Run:
-     ```bash
-     cloudflared tunnel --url http://localhost:8080
-     ```
-   - Cloudflare provides a secure public URL (e.g., `https://apex-racers.trycloudflare.com`) that anyone in the world can connect to with zero router port forwarding!
-3. **Option B: Tailscale Mesh Network**:
-   - Install Tailscale on your laptop and your friends' devices.
-   - Connect directly to your Tailscale IP on port 8080 (`http://100.x.y.z:8080`).
-4. **Option C: Router Port Forwarding**:
-   - Log into your router admin panel (`http://192.168.1.1`).
-   - Forward external port **`8080`** (TCP) to your laptop's local IP address on port **`8080`**.
+```
+src/
+  core/        Game loop and orchestration, event bus, save system, math helpers
+  physics/     Jolt setup, layers, queries
+  world/       City layout data, terrain, city builder, sky/weather/water, markers, textures
+  vehicles/    Jolt wheeled vehicle + procedural car models
+  player/      CharacterVirtual controller + procedural humanoid
+  camera/      Third-person camera rig
+  input/       Keyboard/mouse, gamepad and touch input
+  ai/          Road graph, AI driver, traffic, police, pedestrians
+  gameplay/    Wanted level, courier jobs
+  story/       Mission runner, chapter scripts, campaign outline
+  ui/          HUD, minimap, dialogue, phone, menus
+  audio/       Procedural WebAudio
+tests/qa/      Browser smoke test (Playwright)
+```
 
----
+## QA
 
-### 3. Background Process Automation (Auto-Restart on Reboot/Crash)
-1. **Using PM2 Process Manager (Universal)**:
-   ```bash
-   npm install -g pm2
-   pm2 start ecosystem.config.cjs
-   pm2 save
-   pm2 startup
-   ```
-2. **Using Windows 1-Click Service**:
-   - Double-click **`server/start_server_service.bat`**. It starts the 60Hz dedicated multiplayer server and auto-restarts on any fatal error.
+With the dev server running:
 
+```bash
+npm run qa                 # plays Chapter 1 through the real input path and checks each system
+QA_CHOICE=1 npm run qa     # take Silas Crane's deal instead (2 = depot, 3 = open the case)
+```
+
+The test needs Playwright with Chromium available. Screenshots go to `tests/qa/out/`.
+
+All art, audio, names, places and story in this project are original.
