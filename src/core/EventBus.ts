@@ -14,6 +14,8 @@ export interface GameEvents {
   downed: Record<string, never>;
   phoneRing: { caller: string };
   saved: Record<string, never>;
+  interiorEntered: { id: string };
+  interiorExited: { id: string };
 }
 
 type Handler<T> = (payload: T) => void;

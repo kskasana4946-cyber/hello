@@ -25,6 +25,8 @@ export class Player {
   knockdown = 0;
   sprinting = false;
   inWater = false;
+  /** Inside a building (its room sits underground: not water, not a safe respawn spot). */
+  indoor = false;
   waterTime = 0;
   carrying = false;
   /** Last position that was safe ground (not water), for respawning after a swim. */
@@ -102,7 +104,7 @@ export class Player {
    * @param camYaw       camera yaw (radians)
    */
   update(dt: number, moveX: number, moveY: number, camYaw: number, wantSprint: boolean, wantJump: boolean) {
-    const inWater = (this.inWater = this.position.y < SEA_LEVEL - 0.9);
+    const inWater = (this.inWater = !this.indoor && this.position.y < SEA_LEVEL - 0.9);
     this.waterTime = inWater ? this.waterTime + dt : 0;
     const P = this.P;
     const ph = this.physics;
@@ -188,7 +190,7 @@ export class Player {
     if (hs > 0.5 && this.knockdown <= 0) this.facing = dampAngle(this.facing, Math.atan2(this.velocity.x, this.velocity.z), 12, dt);
 
     this.safeTimer += dt;
-    if (this.safeTimer > 1 && nowGrounded && !inWater && !isWater(this.position.x, this.position.z)) {
+    if (this.safeTimer > 1 && nowGrounded && !inWater && !this.indoor && !isWater(this.position.x, this.position.z)) {
       this.safeTimer = 0;
       this.lastSafe.copy(this.position);
     }

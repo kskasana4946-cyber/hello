@@ -3,7 +3,8 @@
 // Output: src/world/data/bhiwadi.json
 //
 // Coordinates: metres, +X east, -Z north, origin at the Bhiwadi city node.
-// Data: (c) OpenStreetMap contributors (ODbL); Microsoft Global ML Building Footprints (ODbL).
+// Data: (c) OpenStreetMap contributors (ODbL); Microsoft Global ML Building Footprints (ODbL);
+//       building heights from Google Open Buildings 2.5D Temporal (2023, CC BY 4.0), see heights.py.
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import path from 'node:path';
@@ -183,6 +184,33 @@ function roadClearance(x, z, mainOnly = false) {
 const industrial = areas.filter((a) => a.kind === 0).map((a) => a.pts);
 const water = areas.filter((a) => a.kind === 5).map((a) => a.pts);
 
+// ------------------------------------------------------------------ heights
+// raw/heights.u16: 2 m grid over [-HALF, HALF]^2 in game coordinates (row = z, col = x), decimetres, 0 = no building.
+const HSTEP = 2, HN = Math.round((2 * HALF) / HSTEP) + 1;
+const heightGrid = fs.existsSync(path.join(RAW, 'heights.u16')) ? new Uint16Array(fs.readFileSync(path.join(RAW, 'heights.u16')).buffer.slice(0)) : null;
+if (!heightGrid) console.warn('raw/heights.u16 missing: run tools/bhiwadi/heights.py for measured heights; estimating instead.');
+/** Satellite-measured height of a footprint (75th percentile of grid cells inside it), or 0 if unknown. */
+function measuredHeight(p) {
+  if (!heightGrid) return 0;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const [x, z] of p) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z); }
+  const vals = [];
+  let inside = 0;
+  for (let gz = Math.ceil((minZ + HALF) / HSTEP); gz * HSTEP - HALF <= maxZ; gz++) {
+    for (let gx = Math.ceil((minX + HALF) / HSTEP); gx * HSTEP - HALF <= maxX; gx++) {
+      if (gx < 0 || gz < 0 || gx >= HN || gz >= HN) continue;
+      if (!inPoly(gx * HSTEP - HALF, gz * HSTEP - HALF, p)) continue;
+      inside++;
+      const v = heightGrid[gz * HN + gx];
+      if (v > 15) vals.push(v / 10);
+    }
+  }
+  if (vals.length < Math.max(2, inside * 0.3)) return 0;
+  vals.sort((a, b) => a - b);
+  return vals[Math.floor(vals.length * 0.75)];
+}
+let measured = 0;
+
 // ------------------------------------------------------------------ buildings
 const buildings = [];
 let dropped = 0;
@@ -213,7 +241,19 @@ function addBuilding(poly, src, levelsTag) {
   else if (a < 90) { levels = 1 + (r < 0.6 ? 1 : r < 0.9 ? 2 : 0); kind = 0; }
   else if (a < 300) { levels = 2 + Math.floor(r * 2.4); kind = 0; }
   else { levels = 2 + Math.floor(r * (compact > 0.7 ? 4 : 2)); kind = 1; }
-  const height = kind === 3 ? r1(8 + r * 6 + Math.min(6, a / 2000)) : r1(levels * 3.1 + 0.6 + (kind === 0 ? 0.9 : 0.4));
+  let height = kind === 3 ? r1(8 + r * 6 + Math.min(6, a / 2000)) : r1(levels * 3.1 + 0.6 + (kind === 0 ? 0.9 : 0.4));
+  const mh = measuredHeight(p);
+  if (mh > 0) {
+    measured++;
+    height = r1(Math.max(2.8, Math.min(70, mh)));
+    if (kind === 3) height = Math.max(5, Math.min(22, height));
+    else {
+      levels = Math.max(1, Math.round((height - 0.8) / 3.1));
+      // Re-class by measured height: real towers become towers, short "towers" become low-rise blocks.
+      if (levels >= 6 && a >= 200 && !ind) kind = 2;
+      else if (kind === 2) kind = a < 300 ? 0 : 1;
+    }
+  }
   buildings.push({ kind, h: height, levels, src, pts: p.map(([x, z]) => [r1(x), r1(z)]), obb: box });
 }
 
@@ -246,7 +286,7 @@ for await (const line of lines) {
 
 // ------------------------------------------------------------------ write
 const out = {
-  attribution: '© OpenStreetMap contributors (ODbL). Building footprints: Microsoft Global ML Building Footprints (ODbL).',
+  attribution: '© OpenStreetMap contributors (ODbL). Building footprints: Microsoft Global ML Building Footprints (ODbL). Building heights: Google Open Buildings 2.5D Temporal (CC BY 4.0).',
   origin: { lat: LAT0, lon: LON0 },
   half: HALF,
   roads: roads.map((r) => [r.kind, r.width, r.oneway ? 1 : 0, r.name, r.pts.flat()]),
@@ -257,5 +297,6 @@ const out = {
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 fs.writeFileSync(OUT, JSON.stringify(out));
 const kinds = [0, 1, 2, 3, 4].map((k) => buildings.filter((b) => b.kind === k).length);
+console.log(`measured heights for ${measured} of ${buildings.length} buildings`);
 console.log(`roads ${roads.length}, buildings ${buildings.length} (osm ${osmCount}, dropped ${dropped}) kinds house/low/tower/shed/commercial ${kinds.join('/')}, areas ${areas.length}, pois ${pois.length}`);
 console.log(`wrote ${OUT} (${(fs.statSync(OUT).size / 1024).toFixed(0)} KB)`);

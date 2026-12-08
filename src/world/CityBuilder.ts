@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { chunkInstances } from './chunkInstances';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from '../core/math';
 import type { Physics } from '../physics/Physics';
@@ -1170,5 +1171,7 @@ export function buildCity(scene: THREE.Scene, physics: Physics): CityHandles {
   buildScrub(scene);
   buildPowerLines(scene, physics);
   buildBounds(physics);
+  // Per-cell frustum culling for the city-wide instanced meshes (see chunkInstances).
+  chunkInstances(scene);
   return { roadMaterials, lampMaterial: lights.lampMat, lampPools: lights.pool, lighthouseBeam: new THREE.Object3D() };
 }

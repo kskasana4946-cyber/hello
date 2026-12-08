@@ -9,7 +9,7 @@ interface Frame {
 export interface RunnerUI {
   setObjective(text: string | null, timer?: number | null): void;
   hint(text: string | null): void;
-  setMarker(pos: { x: number; z: number } | null, label?: string): void;
+  setMarker(pos: { x: number; z: number; inside?: string } | null, label?: string): void;
   /** Target car tag to highlight instead of a fixed point. */
   setCarMarker(tag: string | null): void;
   dialogue(lines: Line[], mode: 'talk' | 'radio', onDone: () => void): void;
@@ -148,6 +148,9 @@ export class MissionRunner {
         this.frames.push({ steps, i: 0 });
         return true;
       }
+      case 'spawn':
+        this.ui.restoreCheckpoint(step.spawn);
+        return true;
       case 'checkpoint':
         this.checkpoint = { frames: this.cloneFrames(), spawn: step.spawn, id: step.id };
         this.ui.checkpointReached();
@@ -181,7 +184,7 @@ export class MissionRunner {
   private setGoalMarker(goal: Goal) {
     this.ui.setCarMarker(null);
     this.ui.setMarker(null);
-    if (goal.type === 'reach' || goal.type === 'interact') this.ui.setMarker({ x: goal.x, z: goal.z });
+    if (goal.type === 'reach' || goal.type === 'interact') this.ui.setMarker({ x: goal.x, z: goal.z, inside: goal.inside });
     else if (goal.type === 'enterVehicle' || goal.type === 'tail') this.ui.setCarMarker(goal.tag);
     else if (goal.type === 'custom' && goal.marker) this.ui.setMarker(goal.marker);
   }
@@ -191,6 +194,8 @@ export class MissionRunner {
     const p = h.playerPos();
     switch (goal.type) {
       case 'reach': {
+        // Indoor goals need Mara in that room; outdoor goals need her outdoors (rooms sit under lots).
+        if ((goal.inside ?? null) !== h.insideId()) return false;
         const d = Math.hypot(p.x - goal.x, p.z - goal.z);
         if (d > goal.radius) return false;
         if (goal.mode === 'foot') return h.onFoot();
@@ -201,7 +206,7 @@ export class MissionRunner {
         return h.vehicleTag() === goal.tag;
       case 'interact': {
         const d = Math.hypot(p.x - goal.x, p.z - goal.z);
-        const inRange = d < goal.radius && h.onFoot();
+        const inRange = d < goal.radius && h.onFoot() && (goal.inside ?? null) === h.insideId();
         this.interactPrompt = inRange ? goal.prompt : null;
         if (inRange && this.interactRequested) {
           this.interactPrompt = null;

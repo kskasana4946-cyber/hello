@@ -1,7 +1,7 @@
 import type { HumanoidLook } from '../player/Humanoid';
 import type { CarKind } from '../vehicles/Car';
 
-export type Speaker = 'Mara' | 'Juno' | 'Teo' | 'Ines' | 'Unknown' | 'Silas' | 'Dispatch' | 'Narrator';
+export type Speaker = 'Mara' | 'Juno' | 'Teo' | 'Ines' | 'Unknown' | 'Silas' | 'Dispatch' | 'Narrator' | 'Receptionist';
 
 export interface Choice {
   text: string;
@@ -19,9 +19,10 @@ export interface Line {
 }
 
 export type Goal =
-  | { type: 'reach'; x: number; z: number; radius: number; mode?: 'foot' | 'vehicle' | 'any' }
+  /** `inside`: the point is in that interior (interiorPoint gives its x/z); otherwise it is outdoors. */
+  | { type: 'reach'; x: number; z: number; radius: number; mode?: 'foot' | 'vehicle' | 'any'; inside?: string }
   | { type: 'enterVehicle'; tag: string }
-  | { type: 'interact'; x: number; z: number; radius: number; prompt: string }
+  | { type: 'interact'; x: number; z: number; radius: number; prompt: string; inside?: string }
   | { type: 'loseWanted' }
   /**
    * Follow a story car to the end of its route: lose it (further than `far`) or sit on its bumper
@@ -38,6 +39,8 @@ export interface CheckpointSpawn {
   /** Start the retry inside the tagged car. */
   inCar?: boolean;
   carrying?: boolean;
+  /** Start the retry inside this interior (x/z from interiorPoint). */
+  inside?: string;
 }
 
 export type Step =
@@ -47,6 +50,8 @@ export type Step =
   | { kind: 'do'; run: (h: StoryHost) => void }
   | { kind: 'wait'; seconds: number }
   | { kind: 'checkpoint'; id: string; spawn: CheckpointSpawn }
+  /** Put Mara somewhere (start of a chapter that opens indoors or across town). */
+  | { kind: 'spawn'; spawn: CheckpointSpawn }
   | { kind: 'branch'; when: (h: StoryHost) => boolean; then: Step[]; else?: Step[] };
 
 export interface Chapter {
@@ -71,7 +76,10 @@ export interface StoryHost {
   addCash(amount: number, reason: string): void;
   setCarrying(on: boolean): void;
   ensureCar(tag: string, kind: CarKind, x: number, z: number, heading: number): void;
-  setNpc(id: string, x: number, z: number, heading: number, look: HumanoidLook): void;
+  /** Place a story character; `inside` puts them in that interior (x/z from interiorPoint). */
+  setNpc(id: string, x: number, z: number, heading: number, look: HumanoidLook, inside?: string): void;
+  /** The interior Mara is in, if any. */
+  insideId(): string | null;
   removeNpc(id: string): void;
   phoneRing(caller: string): void;
   message(from: string, text: string): void;

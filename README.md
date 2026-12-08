@@ -7,11 +7,13 @@ sealed case in her hands that nobody admits ordering, and pulls her into a smugg
 
 The city is built from **real map data**: Bhiwadi's actual street network and land use from
 OpenStreetMap, and about 7,000 building footprints traced from satellite imagery (Microsoft's open
-building footprints). Building heights are estimated, because neither source records them.
+building footprints). About 5,000 of those buildings use their real height as measured from satellite imagery
+(Google Open Buildings 2.5D, 2023); the rest, mostly very small sheds, have estimated heights.
 
 > Playable now: the open world, driving (traffic keeps left), on-foot movement with realistic animated
-> people, police attention, HUD, phone, courier jobs, cheat codes, a graphics settings menu, and
-> **Chapter 1, “Wrong Package”** and **Chapter 2, “Night Shift”**, start to finish.
+> people, police attention, HUD, phone, courier jobs, cheat codes, a graphics settings menu,
+> **ten buildings you can walk into**, and **Chapter 1, “Wrong Package”**, **Chapter 2, “Night Shift”**
+> and **Chapter 3, “Second Signature”**, start to finish.
 
 ## Run it locally
 
@@ -96,10 +98,22 @@ Press **`** during play, type a code, press Enter (or use the phone's **Codes** 
 - **Systems:** ambient traffic and pedestrians, a five-star police attention system with pursuit AI
   on the road graph (A*), busted / down-and-out flows, courier side jobs, a phone (story, jobs,
   taxi, map, messages, save), and versioned local saves with checkpoints.
-- **Story:** two playable chapters. Chapter 1, “Wrong Package”: a triple-rate rush job, a case nobody
+- **Interiors:** ten enterable rooms modelled on real places in and around Bhiwadi: Mara's 2BHK
+  flat, a highway dhaba, the courier depot, the police station with the SHO's glass cabin and a
+  lockup, a RIICO warehouse, a kirana store, a chai corner, a chemist, a photo studio and the Trade
+  Centre lobby. Walk up to a door with a canopy and lamp and press **E**. Furniture is solid; chairs
+  and parcels are rigid bodies you can shove and knock over. You can sleep (saves), eat, drink chai
+  and buy first aid inside. See [`docs/INTERIORS.md`](docs/INTERIORS.md) for the research behind each room.
+- **Sound:** a live soundscape: traffic hum and distant horns by day, crickets and dog barks at
+  night, rain patter and thunder in storms, all muffled indoors or in a car, and a sound bed per room
+  (fans, kitchen sizzle, office typing, warehouse clanks).
+- **Story:** three playable chapters. Chapter 1, “Wrong Package”: a triple-rate rush job, a case nobody
   admits ordering and a phone call with three answers. Chapter 2, “Night Shift”: a night stakeout,
   tailing a van without being spotted, a confrontation at the warehouse and a midnight meeting at the
-  highway dhaba where the gate clerk turns out to be an inspector. Every choice feeds the three
+  highway dhaba where the gate clerk turns out to be an inspector. Chapter 3, “Second Signature”:
+  Mara's case board, Juno's briefing at the depot, a sealed dispatch order from the Trade Centre with
+  a councillor's signature on it, a timed run to the Old Dye Works, and a meeting with the inspector
+  in the SHO's cabin at the police station. Every choice feeds the three
   endings (Protect, Cash out, Expose) and the chapter recaps.
 
 See [`docs/GDD.md`](docs/GDD.md) for the design, campaign outline and roadmap.
@@ -141,6 +155,7 @@ With the dev server running:
 npm run qa                 # plays Chapter 1 through the real input path and checks each system
 QA_CHOICE=1 npm run qa     # take Silas Crane's deal instead (2 = depot, 3 = open the case)
 npm run qa:ch2             # plays Chapter 2: stakeout, tailing the van, Teo, the police, the dhaba
+npm run qa:ch3             # plays Chapter 3 through the real front doors of four interiors
 ```
 
 The test needs Playwright with Chromium available. Screenshots go to `tests/qa/out/`.
@@ -150,6 +165,7 @@ The test needs Playwright with Chromium available. Screenshots go to `tests/qa/o
 - Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the
   Open Database License (ODbL).
 - Building footprints: [Microsoft Global ML Building Footprints](https://github.com/microsoft/GlobalMLBuildingFootprints) (ODbL).
+- Building heights: [Google Open Buildings 2.5D Temporal](https://sites.research.google/gr/open-buildings/temporal/) 2023 layer (CC BY 4.0), sampled per footprint by `tools/bhiwadi/heights.py`.
 - Character models: sample models from the three.js examples (Mixamo characters and a Ready Player Me
   avatar). Animations come from the Mixamo set and are retargeted at load time.
 - Sports coupe: "Car Concept" (© 2024 Darmstadt Graphics Group GmbH, CC BY 4.0, based on a
@@ -174,5 +190,8 @@ The story, characters, code and procedural art are original.
   PMREM and becomes the scene environment, so car paint, window glass, puddles and water reflect the
   buildings, trees, traffic and street lights actually around them. Soft shadows, car contact shadows, and an EffectComposer chain (GTAO, bloom, colour grade, FXAA / SMAA /
   MSAA). Pooled GPU particles for sparks, tyre smoke, dust and engine smoke.
+- **Interiors:** each room is a sealed box 60 m under its own building, built the first time you
+  enter. Inside, the sun becomes the ceiling light, fog and rain switch off, the camera moves in, and
+  loose objects are Jolt dynamic bodies that Mara pushes with an impulse from her walking speed.
 - **Audio:** WebAudio. Positional samples through `THREE.AudioListener` / `THREE.PositionalAudio`
   (impact volume and pitch scale with the hit), plus a synthesised engine whose pitch follows RPM.

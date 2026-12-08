@@ -124,6 +124,29 @@ export class Physics {
   }
 
   /**
+   * A loose object (chair, parcel, crate) that can be knocked about: a dynamic box on the debris
+   * layer, asleep until something touches it. Mara's character controller pushes it with up to
+   * its `mMaxStrength`, so light things slide and topple and heavy ones barely budge.
+   */
+  addDynamicBox(cx: number, cy: number, cz: number, hx: number, hy: number, hz: number, rotY: number, mass: number, opts: { friction?: number; restitution?: number; comY?: number } = {}) {
+    const J = this.J;
+    const box = new J.BoxShapeSettings(new J.Vec3(hx, hy, hz), Math.min(0.03, hx * 0.5, hy * 0.5, hz * 0.5));
+    const shape = opts.comY ? new J.OffsetCenterOfMassShapeSettings(new J.Vec3(0, opts.comY, 0), box).Create().Get() : box.Create().Get();
+    const q = rotY === 0 ? J.Quat.prototype.sIdentity() : J.Quat.prototype.sRotation(new J.Vec3(0, 1, 0), rotY);
+    const bcs = new J.BodyCreationSettings(shape, new J.RVec3(cx, cy, cz), q, J.EMotionType_Dynamic, LAYER_DEBRIS);
+    bcs.mOverrideMassProperties = J.EOverrideMassProperties_CalculateInertia;
+    bcs.mMassPropertiesOverride.mMass = mass;
+    bcs.mFriction = opts.friction ?? 0.7;
+    bcs.mRestitution = opts.restitution ?? 0.15;
+    bcs.mLinearDamping = 0.2;
+    bcs.mAngularDamping = 0.35;
+    const body = this.bi.CreateBody(bcs);
+    this.bi.AddBody(body.GetID(), J.EActivation_DontActivate);
+    J.destroy(bcs);
+    return body.GetID();
+  }
+
+  /**
    * Many small static colliders (tree trunks, bollards) as one static compound body per grid
    * cell: thousands of obstacles for the price of a few dozen bodies in the broad phase.
    */

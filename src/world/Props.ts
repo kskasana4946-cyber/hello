@@ -43,6 +43,7 @@ export class StreetProps {
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
+    this.mesh.userData.dynamic = true; // cones move: keep them out of chunkInstances
     scene.add(this.mesh);
     const J = physics.J;
     const cyl = new J.CylinderShapeSettings(HALF_H, RADIUS, 0.03);

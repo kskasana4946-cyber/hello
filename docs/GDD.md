@@ -1,6 +1,6 @@
 # Harbor Vale — Game Design Document
 
-_Status: vertical slice (Chapter 1 playable). Living document._
+_Status: vertical slice (Chapters 1-3 playable, ten enterable interiors). Living document._
 
 ## 1. Pitch
 
@@ -131,13 +131,16 @@ phone or pause menu. Settings are saved separately.
 - The terrain mesh and Jolt heightfield share samples and triangle diagonals.
 - Shadows follow the player and snap to texels; environment lighting is a PMREM of the sky,
   refreshed every 4 s.
-- All audio is procedural WebAudio (engine, siren, horn, impacts, phone, ambience).
+- All audio is procedural WebAudio (engine, siren, horn, impacts, phone), with a soundscape bus
+  (traffic, horns, crickets, dogs, rain, thunder) muffled indoors and in cars, and a sound bed per interior.
+- Interiors: see docs/INTERIORS.md.
 
 ## 8. Roadmap
 1. Boat (Jolt buoyancy) and the Gull Rock run; swimming polish.
-2. Chapters 2-4 (Act I), with chapter select and replay.
+2. Chapter 4 (end of Act I), with chapter select and replay. (Chapters 2 and 3 are done.)
 3. Instanced / merged pedestrian rendering, LOD for distant buildings, worker-thread physics.
 4. Police on foot, roadblocks, helicopters at 4-5 stars.
-5. glTF art pass (characters, cars) replacing procedural placeholders; animation blending.
+5. glTF art pass for the remaining procedural cars (sedan, hatchback, van, police): the coupe and
+   all people are real glTF models already. Needs openly licensed, unbranded car models.
 6. Music system (adaptive layers for chases), voice-over hooks.
 7. Garage / car ownership, depot upgrades, more courier job types (fragile, timed, multi-drop).

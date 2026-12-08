@@ -17,6 +17,7 @@ import { loadHumanAssets } from '../player/HumanAssets';
 import { loadCarModels } from '../vehicles/GltfCar';
 import { CHAPTER1_SPOTS } from '../story/chapters/chapter01';
 import { CHAPTER2_SPOTS } from '../story/chapters/chapter02';
+import { CHAPTER3_SPOTS } from '../story/chapters/chapter03';
 import { CHEATS, CheatListener, type CheatFlag, type CheatHost } from '../gameplay/Cheats';
 import { Graphics, detectPreset, presetSettings } from '../render/Graphics';
 import { Particles } from '../render/Particles';
@@ -33,6 +34,7 @@ import { buildCity, type CityHandles } from '../world/CityBuilder';
 import { LOCATIONS, PLAYER_START, SEA_LEVEL, insideBuilding, isWater, onRoad, terrainHeight } from '../world/CityLayout';
 import { Environment } from '../world/Environment';
 import { Markers } from '../world/Markers';
+import { INTERIORS, INTERIOR_FLOOR_Y, Interiors, doorStep, interiorPoint, type InteriorDef, type Interactable } from '../world/Interiors';
 import { buildTerrain } from '../world/Terrain';
 import { EventBus } from './EventBus';
 import { clamp, formatMoney } from './math';
@@ -88,6 +90,7 @@ export class Game implements StoryHost {
   readonly phone: Phone;
   readonly menus: Menus;
   readonly markers: Markers;
+  readonly interiors: Interiors;
   readonly runner: MissionRunner;
   readonly jobs = new CourierJobs();
   private city: CityHandles;
@@ -103,6 +106,8 @@ export class Game implements StoryHost {
   private storyCars = new Map<string, ManagedCar>();
   private carMarkerTag: string | null = null;
   private objectivePos: { x: number; z: number } | null = null;
+  /** The story's marker as given (it may be inside a building). */
+  private objectiveRaw: { x: number; z: number; inside?: string } | null = null;
   private fading = false;
   private titleAngle = 0;
   private lastTime = performance.now();
@@ -117,6 +122,14 @@ export class Game implements StoryHost {
   fps = 0;
   simMs = 0;
   renderMs = 0;
+  /** Whole-frame render counts (reflection probe, shadow maps, scene and post passes). */
+  frameCalls = 0;
+  frameTriangles = 0;
+  /**
+   * First-run graphics tuning: when the player has never chosen graphics settings, measure the
+   * real frame rate once play starts and step the preset down (or once up) to hold ~45+ fps.
+   */
+  private autoTune: { samples: number[]; wait: number; rejected: Set<string>; raised: boolean } | null = null;
 
   // StoryHost data.
   get flags() {
@@ -147,6 +160,9 @@ export class Game implements StoryHost {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Count draw calls over the whole frame, not just the last post-processing pass.
+    this.renderer.info.autoReset = false;
+    if (!SaveSystem.loadSettings<{ graphics?: unknown }>({}).graphics) this.autoTune = { samples: [], wait: 5, rejected: new Set(), raised: false };
 
     buildTerrain(this.scene, physics);
     progress('Paving roads and raising towers…', 0.55);
@@ -177,6 +193,7 @@ export class Game implements StoryHost {
     this.props = new StreetProps(this.scene, physics);
     this.particles.resize(window.innerHeight * Math.min(window.devicePixelRatio || 1, 2), this.camera.fov);
     this.markers = new Markers(this.scene);
+    this.interiors = new Interiors(this.scene, physics);
 
     const start = new THREE.Vector3(PLAYER_START.x, terrainHeight(PLAYER_START.x, PLAYER_START.z) + 0.1, PLAYER_START.z);
     this.player = new Player(physics, this.scene, start);
@@ -575,8 +592,12 @@ export class Game implements StoryHost {
   setWeather(w: 'clear' | 'cloudy' | 'rain' | 'fog') {
     this.env.setWeather(w, true);
   }
-  setNpc(id: string, x: number, z: number, heading: number, look: HumanoidLook) {
-    this.markers.setNpc(id, new THREE.Vector3(x, this.groundY(x, z), z), heading, look);
+  setNpc(id: string, x: number, z: number, heading: number, look: HumanoidLook, inside?: string) {
+    if (inside) this.interiors.ensure(inside);
+    this.markers.setNpc(id, new THREE.Vector3(x, inside ? INTERIOR_FLOOR_Y : this.groundY(x, z), z), heading, look);
+  }
+  insideId() {
+    return this.interiors.current?.id ?? null;
   }
   removeNpc(id: string) {
     this.markers.removeNpc(id);
@@ -641,10 +662,9 @@ export class Game implements StoryHost {
       setObjective: (text, timer) => this.hud.setObjective(text, timer),
       hint: (text) => this.hud.setHint(text),
       setMarker: (pos) => {
-        this.objectivePos = pos;
+        this.objectiveRaw = pos;
         this.carMarkerTag = null;
-        if (pos) this.markers.show(pos.x, this.groundY(pos.x, pos.z), pos.z);
-        else this.markers.hide();
+        this.placeObjectiveMarker();
       },
       setCarMarker: (tag) => {
         this.carMarkerTag = tag;
@@ -681,12 +701,106 @@ export class Game implements StoryHost {
       const m = this.storyCars.get(spawn.car.tag)!;
       m.car.teleport(new THREE.Vector3(spawn.car.x, this.groundY(spawn.car.x, spawn.car.z) + 1, spawn.car.z), spawn.car.heading);
     }
-    this.player.teleport(new THREE.Vector3(spawn.x, this.groundY(spawn.x, spawn.z) + 0.1, spawn.z), spawn.heading);
+    if (spawn.inside) this.interiors.ensure(spawn.inside);
+    const sy = spawn.inside ? INTERIOR_FLOOR_Y + 0.05 : this.groundY(spawn.x, spawn.z) + 0.1;
+    this.player.teleport(new THREE.Vector3(spawn.x, sy, spawn.z), spawn.heading);
+    this.updateIndoor();
     this.player.carrying = !!spawn.carrying;
     this.rig.snapBehind(spawn.heading);
     if (spawn.inCar && spawn.car) {
       const m = this.storyCars.get(spawn.car.tag);
       if (m) this.enterVehicle(m);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Interiors
+  // ------------------------------------------------------------------------------------------
+
+  /** Follow the player in and out of interiors, whichever way they got there (door, checkpoint, load). */
+  private updateIndoor() {
+    const def = this.driving ? null : this.interiors.containing(this.player.position);
+    if (def === this.interiors.current) return;
+    this.interiors.setCurrent(def);
+    this.env.setIndoor(def ? def.light : null);
+    this.rig.indoor = !!def;
+    this.player.indoor = !!def;
+    this.audio.setIndoor(def ? def.ambience : null);
+    this.placeObjectiveMarker();
+  }
+
+  private enterInterior(def: InteriorDef) {
+    this.flashFade();
+    this.audio.door();
+    this.interiors.ensure(def.id); // builds the room (and its colliders) before Mara arrives
+    const s = this.interiors.spawnInside(def);
+    this.player.teleport(s.pos, s.heading);
+    this.rig.snapBehind(s.heading);
+    this.updateIndoor();
+    this.hud.toast(def.name, 'info');
+    this.events.emit('interiorEntered', { id: def.id });
+  }
+
+  private leaveInterior() {
+    const def = this.interiors.current;
+    if (!def) return;
+    this.flashFade();
+    this.audio.door();
+    const s = doorStep(def);
+    this.player.teleport(new THREE.Vector3(s.x, this.groundY(s.x, s.z) + 0.1, s.z), s.heading);
+    this.rig.snapBehind(s.heading);
+    this.updateIndoor();
+    this.events.emit('interiorExited', { id: def.id });
+  }
+
+  private useInteractable(it: Interactable) {
+    if (it.cost && this.save.cash < it.cost) {
+      this.hud.toast(`Not enough cash (${formatMoney(it.cost)})`, 'warn');
+      return;
+    }
+    switch (it.action) {
+      case 'sleep':
+        if (this.runner.active) {
+          this.hud.toast('Not now: the job is still on.', 'warn');
+          return;
+        }
+        this.flashFade();
+        this.env.hour = 8;
+        this.save.hour = 8;
+        this.player.health = 100;
+        this.writeSave(true);
+        this.hud.toast('Slept until 08:00. Game saved.', 'good');
+        break;
+      case 'eat':
+      case 'heal':
+        this.addCash(-(it.cost ?? 0), it.action === 'eat' ? 'Thali at the dhaba' : 'First-aid kit');
+        this.player.health = 100;
+        this.audio.confirm();
+        break;
+      case 'chai':
+        this.addCash(-(it.cost ?? 0), 'Cutting chai');
+        this.player.health = Math.min(100, this.player.health + 30);
+        this.audio.confirm();
+        break;
+    }
+  }
+
+  /** Show the story marker: in the room if Mara is inside it, otherwise at the building's door. */
+  private placeObjectiveMarker() {
+    const pos = this.objectiveRaw;
+    if (this.carMarkerTag) return;
+    if (!pos) {
+      this.objectivePos = null;
+      this.markers.hide();
+      return;
+    }
+    if (pos.inside && this.interiors.current?.id !== pos.inside) {
+      const s = doorStep(INTERIORS[pos.inside]);
+      this.objectivePos = { x: s.x, z: s.z };
+      this.markers.show(s.x, this.groundY(s.x, s.z), s.z);
+    } else {
+      this.objectivePos = { x: pos.x, z: pos.z };
+      this.markers.show(pos.x, pos.inside ? INTERIOR_FLOOR_Y : this.groundY(pos.x, pos.z), pos.z);
     }
   }
 
@@ -859,6 +973,7 @@ export class Game implements StoryHost {
     if (now - this.fpsAccum > 1000) {
       this.fps = (this.frameCount * 1000) / (now - this.fpsAccum);
       this.hud.setFps(this.fps);
+      this.tuneGraphics();
       this.frameCount = 0;
       this.fpsAccum = now;
     }
@@ -935,6 +1050,20 @@ export class Game implements StoryHost {
         } else if (this.player.inWater && this.player.waterTime > 2.5) {
           prompt = 'Climb out of the water';
           if (input.pressed('interact')) this.rescueFromWater('Mara hauled herself out of the pond.');
+        } else if (this.interiors.current && this.interiors.atExit(this.player.position)) {
+          prompt = `Leave ${this.interiors.current.name}`;
+          if (input.pressed('interact')) this.leaveInterior();
+        } else if (this.interiors.current && this.interiors.interactableNear(this.player.position)) {
+          const it = this.interiors.interactableNear(this.player.position)!;
+          prompt = it.prompt;
+          if (input.pressed('interact')) this.useInteractable(it);
+        } else if (!this.interiors.current && this.player.knockdown <= 0 && this.interiors.doorNear(this.player.position.x, this.player.position.z)) {
+          const def = this.interiors.doorNear(this.player.position.x, this.player.position.z)!;
+          if (this.wanted.stars > 0) prompt = 'The door is locked while the police are after you';
+          else {
+            prompt = `Enter ${def.name}`;
+            if (input.pressed('interact')) this.enterInterior(def);
+          }
         } else if (this.player.knockdown <= 0) {
           const near = this.nearestEnterableCar(1.8);
           if (near) {
@@ -981,6 +1110,8 @@ export class Game implements StoryHost {
     this.vehicleEffects(dt);
     this.knocks.length = 0;
     this.props.update(dt, this.knocks);
+    this.updateIndoor();
+    this.interiors.update(dt, this.env.day, this.env.night, this.knocks, this.driving ? undefined : this.player);
     for (const k of this.knocks) {
       this.audio.knock(k.strength, k.at);
       this.particles.emit('dust', k.at, 2, 1, undefined, 0.8);
@@ -1033,6 +1164,7 @@ export class Game implements StoryHost {
     this.probeHidden.push(this.player.model.root, ...this.particles.objects);
     if (this.driving) this.probeHidden.push(this.driving.car.visual.root);
     this.env.probeHidden = this.probeHidden;
+    this.renderer.info.reset();
     this.env.update(dt, focus, this.camera);
     this.graphics.setNight(this.env.night);
     this.markers.update(dt, this.camera.position);
@@ -1043,6 +1175,43 @@ export class Game implements StoryHost {
     this.simMs = this.simMs * 0.9 + (tRender - now) * 0.1;
     this.graphics.render();
     this.renderMs = this.renderMs * 0.9 + (performance.now() - tRender) * 0.1;
+    this.frameCalls = this.renderer.info.render.calls;
+    this.frameTriangles = this.renderer.info.render.triangles;
+  }
+
+  /** Called once a second with the measured frame rate (see autoTune). */
+  private tuneGraphics() {
+    const a = this.autoTune;
+    if (!a) return;
+    if (this.state !== 'playing' || document.hidden || this.menus.open || this.phone.open) return;
+    if (a.wait > 0) {
+      a.wait--; // let shaders compile and the city stream in first
+      return;
+    }
+    a.samples.push(this.fps);
+    if (a.samples.length < 5) return;
+    const fps = a.samples.slice().sort((x, y) => x - y)[2];
+    a.samples.length = 0;
+    a.wait = 3;
+    const order = ['low', 'medium', 'high', 'ultra'] as const;
+    const cur = this.settings.graphics.preset as (typeof order)[number];
+    const i = order.indexOf(cur);
+    let next: (typeof order)[number] | null = null;
+    if (fps < 42 && i > 0) {
+      a.rejected.add(cur);
+      next = order[i - 1];
+    } else if (fps > 58 && !a.raised && i >= 0 && i < 2 && !a.rejected.has(order[i + 1])) {
+      a.raised = true;
+      next = order[i + 1];
+    }
+    if (!next) {
+      // Settled: remember the choice so this only ever runs once.
+      SaveSystem.writeSettings(this.settings);
+      this.autoTune = null;
+      return;
+    }
+    this.applySettings({ ...this.settings, graphics: presetSettings(next, this.settings.graphics) });
+    this.toast(`Graphics set to ${next[0].toUpperCase() + next.slice(1)} for a smooth frame rate (Settings to change)`, 'info');
   }
 
   private updateCamera(dt: number) {
@@ -1106,7 +1275,9 @@ export class Game implements StoryHost {
       siren: sirenDist < 250 ? 1 - sirenDist / 250 : 0,
       horn: this.hornOn,
       rain: this.env.rain,
-      nearSea: clamp((p.z - 150) / 150, 0, 1),
+      nearSea: this.interiors.current ? 0 : clamp((p.z - 150) / 150, 0, 1),
+      night: this.env.night,
+      inCar: !!car,
     });
   }
 
@@ -1300,7 +1471,7 @@ export class Game implements StoryHost {
     if (!j) {
       this.hud.setObjective(null);
       // Walk-up job board at the depot.
-      if (!this.driving && this.player.position.distanceTo(new THREE.Vector3(LOCATIONS.depot.x, this.player.position.y, LOCATIONS.depot.z)) < 4 && this.wanted.stars === 0) {
+      if (!this.driving && !this.interiors.current && this.player.position.distanceTo(new THREE.Vector3(LOCATIONS.depot.x, this.player.position.y, LOCATIONS.depot.z)) < 4 && this.wanted.stars === 0) {
         this.hud.prompt('Take a courier job', this.input.lastDevice === 'gamepad' ? 'Y' : 'E');
         if (this.input.pressed('interact')) {
           const nj = this.jobs.start(this.playerPos());
@@ -1315,7 +1486,8 @@ export class Game implements StoryHost {
     if (!this.markers.active || this.markers.target.x !== target.x || this.markers.target.z !== target.z) this.markers.show(target.x, this.groundY(target.x, target.z), target.z);
     const left = j.stage === 'deliver' ? Math.max(0, j.par - j.elapsed) : null;
     this.hud.setObjective(j.stage === 'pickup' ? `Courier job: pick up at ${j.from.name}` : `Courier job: deliver to ${j.to.name}${j.damage > 0.05 ? ` (parcel ${Math.round((1 - j.damage) * 100)}%)` : ''}`, left);
-    const r = this.jobs.update(dt, this.playerPos());
+    // Inside a building the player is nowhere near a pickup or drop (the room is underground).
+    const r = this.jobs.update(dt, this.interiors.current ? new THREE.Vector3(1e6, 0, 1e6) : this.playerPos());
     if (r === 'picked') {
       this.audio.confirm();
       this.hud.toast(`Parcel collected. Beat ${Math.round(j.par)}s for a bonus.`, 'info');
@@ -1333,13 +1505,15 @@ export class Game implements StoryHost {
 
   debugState() {
     const p = this.playerPos();
+    const inside = this.interiors.current?.id ?? null;
     return {
       state: this.state,
       fps: Math.round(this.fps),
       simMs: +this.simMs.toFixed(1),
       renderMs: +this.renderMs.toFixed(1),
-      drawCalls: this.renderer.info.render.calls,
-      triangles: this.renderer.info.render.triangles,
+      drawCalls: this.frameCalls,
+      triangles: this.frameTriangles,
+      preset: this.settings.graphics.preset,
       player: { x: +p.x.toFixed(1), y: +p.y.toFixed(2), z: +p.z.toFixed(2) },
       driving: this.driving ? { tag: this.driving.car.tag, speed: +this.driving.car.speed.toFixed(2), health: Math.round(this.driving.car.health) } : null,
       onGround: this.player.grounded,
@@ -1358,12 +1532,21 @@ export class Game implements StoryHost {
       police: this.police.units.length,
       peds: this.peds.peds.length,
       prompt: (document.querySelector('.prompt:not(.hidden)') as HTMLElement | null)?.textContent ?? null,
+      inside,
     };
+  }
+  /** Interior ids with their outside door step and inside origin. */
+  debugInteriors() {
+    return Object.values(INTERIORS).map((d) => ({ id: d.id, name: d.name, step: doorStep(d), spawn: this.interiors.spawnInside(d).pos, exit: interiorPoint(d.id, 0, 0.6) }));
+  }
+  /** Walk in through a building's front door (QA). */
+  debugEnterInterior(id: string) {
+    this.enterInterior(INTERIORS[id]);
   }
 
   /** Story locations and chapter interaction spots (QA only). */
   debugLocations() {
-    return { ...LOCATIONS, ...CHAPTER1_SPOTS, ...CHAPTER2_SPOTS };
+    return { ...LOCATIONS, ...CHAPTER1_SPOTS, ...CHAPTER2_SPOTS, ...CHAPTER3_SPOTS };
   }
 
   /** Jump straight into a chapter, as if the earlier ones were done (QA only). */
@@ -1395,7 +1578,9 @@ export class Game implements StoryHost {
 
   /** Teleport the player (or their car) for automated tests. */
   debugTeleport(x: number, z: number, heading = 0) {
-    const y = this.groundY(x, z);
+    // Inside the room Mara is in, stay on its floor.
+    const room = this.interiors.current && this.interiors.containing(new THREE.Vector3(x, INTERIOR_FLOOR_Y, z));
+    const y = room === this.interiors.current && room ? INTERIOR_FLOOR_Y : this.groundY(x, z);
     if (this.driving) this.driving.car.teleport(new THREE.Vector3(x, y + 1, z), heading);
     else this.player.teleport(new THREE.Vector3(x, y + 0.1, z), heading);
     this.rig.snapBehind(heading);

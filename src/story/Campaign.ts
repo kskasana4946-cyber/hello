@@ -1,8 +1,9 @@
 import type { Chapter } from './types';
 import { chapter01 } from './chapters/chapter01';
 import { chapter02 } from './chapters/chapter02';
+import { chapter03 } from './chapters/chapter03';
 
-/** The full campaign outline. Chapters 1 and 2 are playable in this build. */
+/** The full campaign outline. Chapters 1 to 3 are playable in this build. */
 export interface ChapterOutline {
   number: number;
   act: 1 | 2 | 3;
@@ -14,7 +15,7 @@ export interface ChapterOutline {
 export const CAMPAIGN: ChapterOutline[] = [
   { number: 1, act: 1, title: 'Wrong Package', synopsis: chapter01.synopsis, playable: chapter01 },
   { number: 2, act: 1, title: 'Night Shift', synopsis: chapter02.synopsis, playable: chapter02 },
-  { number: 3, act: 1, title: 'Second Signature', synopsis: 'A city council aide offers Mara a deal. Juno is followed home from the depot.' },
+  { number: 3, act: 1, title: 'Second Signature', synopsis: chapter03.synopsis, playable: chapter03 },
   { number: 4, act: 1, title: 'Quarry Road', synopsis: 'A run out to the Aravalli quarries reveals where the ledgers were printed.' },
   { number: 5, act: 2, title: 'Ballast', synopsis: 'Silas Crane recruits Mara for "clean" deliveries. Every route passes a police checkpoint.' },
   { number: 6, act: 2, title: 'Night Market', synopsis: 'Undercover detective Ines Varga asks Mara to wear a wire at the freight auction.' },

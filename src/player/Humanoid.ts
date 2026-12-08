@@ -38,6 +38,37 @@ function softTint(hex: number, amount: number) {
 }
 
 /**
+ * The woman model has one baked texture (Mara's outfit: yellow trousers, grey top). For everyone
+ * else wearing that body, recolour the outfit in the shader by colour key, so skin and hair stay
+ * untouched: saturated yellow becomes the trousers colour, mid grey becomes the top colour.
+ */
+function recolourOutfit(m: THREE.MeshStandardMaterial, top: number, bottom: number) {
+  const uTop = { value: softTint(top, 0.85) };
+  const uBottom = { value: softTint(bottom, 0.85) };
+  m.customProgramCacheKey = () => 'outfit-recolour';
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uOutfitTop = uTop;
+    shader.uniforms.uOutfitBottom = uBottom;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uOutfitTop;\nuniform vec3 uOutfitBottom;')
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        {
+          vec3 c = diffuseColor.rgb;
+          float mx = max(c.r, max(c.g, c.b));
+          float mn = min(c.r, min(c.g, c.b));
+          float sat = mx > 1e-4 ? (mx - mn) / mx : 0.0;
+          float yellow = smoothstep(0.5, 0.65, c.g / max(c.r, 1e-4)) * smoothstep(0.55, 0.75, sat) * step(c.b, 0.6 * c.g);
+          float grey = (1.0 - smoothstep(0.15, 0.22, sat)) * smoothstep(0.1, 0.16, mx) * (1.0 - smoothstep(0.6, 0.72, mx));
+          diffuseColor.rgb = mix(diffuseColor.rgb, uOutfitBottom * min(mx * 1.15, 1.0), yellow);
+          diffuseColor.rgb = mix(diffuseColor.rgb, uOutfitTop * min(mx * 2.4, 1.0), grey);
+        }`,
+      );
+  };
+}
+
+/**
  * A realistic rigged person (glTF, skinned) with blended idle/walk/run. Origin at the feet,
  * facing +Z. The interface (speed01, grounded, down, setCarrying, update) is shared by the player,
  * pedestrians and story characters.
@@ -82,14 +113,16 @@ export class Humanoid {
         }
       });
     } else if (this.body === 'woman') {
-      // One combined texture: a gentle overall tint gives crowd variety without odd skin tones.
+      // One combined texture. Mara (the one with the courier bag) keeps her outfit; everyone else
+      // gets their own top and trousers colours.
       const tint = softTint(look.top, 0.18);
       model.traverse((o) => {
         const m = o as THREE.Mesh;
-        if (m.isMesh) {
-          m.material = (m.material as THREE.Material).clone();
-          (m.material as THREE.MeshStandardMaterial).color.copy(tint);
-        }
+        if (!m.isMesh) return;
+        const mt = (m.material as THREE.MeshStandardMaterial).clone();
+        if (look.bag) mt.color.copy(tint);
+        else recolourOutfit(mt, look.top, look.bottom || 0x34495e);
+        m.material = mt;
       });
     }
     this.inner.add(model);

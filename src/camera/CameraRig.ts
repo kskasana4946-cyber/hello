@@ -19,6 +19,8 @@ export class CameraRig {
   private dir = new THREE.Vector3();
   private initialised = false;
   mode: 'foot' | 'vehicle' | 'cinematic' = 'foot';
+  /** Inside a building: a closer, lower camera that stays inside the room. */
+  indoor = false;
   /** For cinematic mode (title screen / cutscenes). */
   cinematicTarget = new THREE.Vector3();
   cinematicPos = new THREE.Vector3();
@@ -56,7 +58,7 @@ export class CameraRig {
     if (Math.abs(lookX) + Math.abs(lookY) > 0.0001) this.idle = 0;
     else this.idle += dt;
     this.yaw -= lookX;
-    this.pitch = clamp(this.pitch + lookY, -0.35, 1.2);
+    this.pitch = clamp(this.pitch + lookY, -0.35, this.indoor ? 0.75 : 1.2);
 
     // Auto-follow: drift behind the vehicle once the player stops steering the camera.
     if (opts.reset) this.idle = 99;
@@ -69,9 +71,9 @@ export class CameraRig {
     let yaw = this.yaw;
     if (opts.lookBehind && opts.heading !== undefined) yaw = opts.heading;
 
-    const wantDist = vehicle ? 7.2 + clamp(speed / 40, 0, 1) * 2.5 : 4.2;
+    const wantDist = vehicle ? 7.2 + clamp(speed / 40, 0, 1) * 2.5 : this.indoor ? 2.9 : 4.2;
     this.distance = lerp(this.distance, wantDist, damp(3, dt));
-    const pivotHeight = vehicle ? 1.7 : 1.55;
+    const pivotHeight = vehicle ? 1.7 : this.indoor ? 1.5 : 1.55;
     const targetPivot = new THREE.Vector3(target.x, target.y + pivotHeight, target.z);
     if (!this.initialised) {
       this.pivot.copy(targetPivot);
@@ -87,7 +89,7 @@ export class CameraRig {
     this.dir.set(Math.sin(yaw) * cp, sp, Math.cos(yaw) * cp);
     let dist = this.distance;
     const hit = this.physics.raycast(this.pivot, this.dir, dist + 0.3, true);
-    if (hit) dist = Math.max(0.8, hit.distance - 0.3);
+    if (hit) dist = Math.max(this.indoor ? 0.45 : 0.8, hit.distance - (this.indoor ? 0.22 : 0.3));
     const desired = this.pivot.clone().addScaledVector(this.dir, dist);
     // Never below the ground right under the camera.
     if (desired.y < this.pivot.y - 1.2) desired.y = this.pivot.y - 1.2;
@@ -96,8 +98,14 @@ export class CameraRig {
     const look = this.pivot.clone();
     if (!vehicle) {
       const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-      cam.position.addScaledVector(right, 0.45);
-      look.addScaledVector(right, 0.45);
+      // Shoulder offset, pulled in when a wall is close on that side.
+      let sh = this.indoor ? 0.32 : 0.45;
+      if (this.indoor) {
+        const side = this.physics.raycast(cam.position, right, sh + 0.25, true);
+        if (side) sh = Math.max(0, side.distance - 0.25);
+      }
+      cam.position.addScaledVector(right, sh);
+      look.addScaledVector(right, sh);
     }
     cam.lookAt(look);
 
@@ -111,7 +119,7 @@ export class CameraRig {
       cam.position.y += Math.sin(this.shakeT * 1.7 + 1) * 0.2 * s;
     }
 
-    const fov = vehicle ? 62 + clamp(speed / 45, 0, 1) * 14 : 60;
+    const fov = vehicle ? 62 + clamp(speed / 45, 0, 1) * 14 : this.indoor ? 66 : 60;
     cam.fov = lerp(cam.fov, fov, damp(4, dt));
     cam.updateProjectionMatrix();
     this.currentPos.copy(cam.position);

@@ -29,6 +29,9 @@ export class Markers {
     this.target.set(x, y, z);
     this.beacon.position.set(x, y, z);
     this.beacon.visible = true;
+    // Indoors (rooms sit underground) the light column stops under the ceiling.
+    this.beacon.children[0].scale.y = y < -20 ? 0.045 : 1;
+    this.diamond.position.y = 3;
   }
 
   hide() {
@@ -68,11 +71,12 @@ export class Markers {
   update(dt: number, camPos: THREE.Vector3) {
     this.t += dt;
     this.diamond.rotation.y += dt * 2;
-    this.diamond.position.y = 3 + Math.sin(this.t * 2.5) * 0.3;
+    this.diamond.position.y = (this.beacon.position.y < -20 ? 1.9 : 3) + Math.sin(this.t * 2.5) * (this.beacon.position.y < -20 ? 0.12 : 0.3);
     this.ring.scale.setScalar(1 + Math.sin(this.t * 3) * 0.08);
     // Shrink the column when close so it does not fill the screen.
     const d = this.beacon.position.distanceTo(camPos);
-    this.beacon.children[0].scale.set(Math.max(0.4, Math.min(2.5, d / 60)), 1, Math.max(0.4, Math.min(2.5, d / 60)));
+    const sy = this.beacon.children[0].scale.y;
+    this.beacon.children[0].scale.set(Math.max(0.4, Math.min(2.5, d / 60)), sy, Math.max(0.4, Math.min(2.5, d / 60)));
     // Fade the column and diamond out up close, so the people and the place stay visible.
     const near = THREE.MathUtils.smoothstep(d, 6, 22);
     ((this.beacon.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.22 * near;

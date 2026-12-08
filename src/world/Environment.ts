@@ -121,6 +121,26 @@ export class Environment {
   private lightDir = new THREE.Vector3(0, 1, 0);
   private envHour = -1;
   private grey = new THREE.Color();
+  /** Interior lighting while Mara is inside a building (the sun becomes the ceiling light). */
+  private indoor: { color: number; intensity: number; ambient: number; sky: number; ground: number; tilt?: [number, number] } | null = null;
+
+  setIndoor(light: Environment['indoor']) {
+    this.indoor = light;
+    const s = this.sun.shadow.camera;
+    // Indoors: a tight shadow frustum around the room for crisp furniture shadows.
+    const r = light ? 18 : 110;
+    s.left = -r; s.right = r; s.top = r; s.bottom = -r;
+    s.near = light ? 0.5 : 10;
+    s.far = light ? 40 : 600;
+    s.updateProjectionMatrix();
+    this.sun.shadow.bias = light ? -0.0006 : -0.0004;
+    this.sun.shadow.normalBias = light ? 0.02 : 0.06;
+    this.applyLighting(0, true);
+  }
+
+  get isIndoor() {
+    return !!this.indoor;
+  }
 
   constructor(private scene: THREE.Scene, private renderer: THREE.WebGLRenderer, private city: CityHandles) {
     this.skyMat = new THREE.ShaderMaterial({
@@ -393,6 +413,22 @@ export class Environment {
     this.city.lampMaterial.emissiveIntensity = this.night * 3;
     this.city.lampPools.visible = this.night > 0.02;
     (this.city.lampPools.material as THREE.MeshBasicMaterial).opacity = this.night * (0.3 - this.rain * 0.08); // Rain: the puddles reflect the lamps instead.
+
+    const ind = this.indoor;
+    if (ind) {
+      // Ceiling light from above (slightly tilted so furniture throws short shadows), warm
+      // ambient bounce, no fog, normal exposure.
+      this.lightDir.set(ind.tilt?.[0] ?? 0.2, 1, ind.tilt?.[1] ?? 0.2).normalize();
+      this.sun.intensity = ind.intensity;
+      this.sun.color.setHex(ind.color);
+      this.hemi.intensity = ind.ambient;
+      this.hemi.color.setHex(ind.sky);
+      this.hemi.groundColor.setHex(ind.ground);
+      this.fog.near = 1e5;
+      this.fog.far = 1e5 + 1;
+      this.renderer.toneMappingExposure = 1.0;
+      this.scene.environmentIntensity = 0.9;
+    }
   }
 
   setShadowSize(size: number) {
@@ -424,10 +460,12 @@ export class Environment {
     const texel = 220 / 2048;
     const fx = Math.round(focus.x / texel) * texel, fz = Math.round(focus.z / texel) * texel;
     this.sun.target.position.set(fx, focus.y, fz);
-    this.sun.position.set(fx + dir.x * 250, focus.y + dir.y * 250, fz + dir.z * 250);
+    // Indoors the light starts just under the ceiling: the city overhead must not shadow the room.
+    const reach = this.indoor ? 12 : 250;
+    this.sun.position.set(fx + dir.x * reach, focus.y + dir.y * reach, fz + dir.z * reach);
     this.sun.target.updateMatrixWorld();
 
-    this.rainMesh.visible = this.rain > 0.02;
+    this.rainMesh.visible = this.rain > 0.02 && !this.indoor;
     (this.rainMat.uniforms.uCenter.value as THREE.Vector3).copy(camera.position);
     this.rainMat.uniforms.uOpacity.value = clamp(this.rain, 0, 1) * 0.35;
 
