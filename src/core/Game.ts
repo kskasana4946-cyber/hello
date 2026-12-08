@@ -1,0 +1,1588 @@
+import * as THREE from 'three';
+import { PoliceForce } from '../ai/Police';
+import { Pedestrians } from '../ai/Pedestrians';
+import { RoadGraph } from '../ai/RoadGraph';
+import { VehicleManager, type ManagedCar } from '../ai/Traffic';
+import { Driver } from '../ai/Driver';
+import { AudioEngine } from '../audio/AudioEngine';
+import { CameraRig } from '../camera/CameraRig';
+import { CourierJobs } from '../gameplay/CourierJobs';
+import { Wanted } from '../gameplay/Wanted';
+import { Input } from '../input/Input';
+import { TouchControls } from '../input/TouchControls';
+import { Physics } from '../physics/Physics';
+import { Player } from '../player/Player';
+import type { HumanoidLook } from '../player/Humanoid';
+import { loadHumanAssets } from '../player/HumanAssets';
+import { loadCarModels } from '../vehicles/GltfCar';
+import { CHAPTER1_SPOTS } from '../story/chapters/chapter01';
+import { CHAPTER2_SPOTS } from '../story/chapters/chapter02';
+import { CHAPTER3_SPOTS } from '../story/chapters/chapter03';
+import { CHEATS, CheatListener, type CheatFlag, type CheatHost } from '../gameplay/Cheats';
+import { Graphics, detectPreset, presetSettings } from '../render/Graphics';
+import { Particles } from '../render/Particles';
+import { StreetProps, type PropKnock } from '../world/Props';
+import { CAMPAIGN, ENDINGS } from '../story/Campaign';
+import { MissionRunner, type RunnerUI } from '../story/MissionRunner';
+import type { CheckpointSpawn, Line, StoryHost } from '../story/types';
+import { Dialogue } from '../ui/Dialogue';
+import { HUD } from '../ui/HUD';
+import { Menus, type Settings } from '../ui/Menus';
+import { Phone, type PhoneHost } from '../ui/Phone';
+import type { CarKind } from '../vehicles/Car';
+import { buildCity, type CityHandles } from '../world/CityBuilder';
+import { LOCATIONS, PLAYER_START, SEA_LEVEL, insideBuilding, isWater, onRoad, terrainHeight } from '../world/CityLayout';
+import { Environment } from '../world/Environment';
+import { Markers } from '../world/Markers';
+import { INTERIORS, INTERIOR_FLOOR_Y, Interiors, doorStep, interiorPoint, type InteriorDef, type Interactable } from '../world/Interiors';
+import { buildTerrain } from '../world/Terrain';
+import { EventBus } from './EventBus';
+import { clamp, formatMoney } from './math';
+import { SaveSystem, newSave, type SaveData } from './SaveSystem';
+
+type GameState = 'title' | 'playing' | 'paused' | 'complete';
+
+function loadSettings(): Settings {
+  const defaults: Settings = { volume: 0.8, invertY: false, sensitivity: 1, graphics: presetSettings(detectPreset()) };
+  const raw = SaveSystem.loadSettings<Partial<Settings>>({});
+  const s: Settings = { ...defaults, ...raw, graphics: defaults.graphics };
+  const g = raw.graphics;
+  if (!g || typeof g !== 'object') {
+    // Migrate the old two-level quality switch.
+    s.graphics = presetSettings(raw.quality === 'low' ? 'low' : raw.quality === 'high' ? 'high' : detectPreset());
+  } else {
+    const named = g.preset && g.preset !== 'custom' ? g.preset : detectPreset();
+    s.graphics = { ...presetSettings(named), ...g };
+  }
+  delete s.quality;
+  return s;
+}
+
+/**
+ * Owns every system and runs the frame loop. Also implements the narrow interfaces that story
+ * scripts (StoryHost), the mission runner (RunnerUI) and the phone (PhoneHost) are allowed to use.
+ */
+/** Physics runs at a fixed 60 Hz. */
+const PHYSICS_STEP = 1 / 60;
+
+export class Game implements StoryHost {
+  readonly events = new EventBus();
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2200);
+  readonly renderer: THREE.WebGLRenderer;
+  readonly input: Input;
+  readonly touch: TouchControls;
+  readonly rig: CameraRig;
+  readonly particles: Particles;
+  readonly props: StreetProps;
+  private knocks: PropKnock[] = [];
+  readonly env: Environment;
+  readonly player: Player;
+  private probeHidden: THREE.Object3D[] = [];
+  private physAcc = 0;
+  readonly vehicles: VehicleManager;
+  readonly police: PoliceForce;
+  readonly peds: Pedestrians;
+  readonly wanted: Wanted;
+  readonly audio = new AudioEngine();
+  readonly hud: HUD;
+  readonly dialogue: Dialogue;
+  readonly phone: Phone;
+  readonly menus: Menus;
+  readonly markers: Markers;
+  readonly interiors: Interiors;
+  readonly runner: MissionRunner;
+  readonly jobs = new CourierJobs();
+  private city: CityHandles;
+
+  state: GameState = 'title';
+  save: SaveData = newSave();
+  settings: Settings;
+  readonly graphics: Graphics;
+  private cheats: CheatListener;
+  readonly cheatFlags: Record<CheatFlag, boolean> = { moonJump: false, emptyStreets: false, rushHour: false, turbo: false };
+  /** Car the player is driving, if any. */
+  driving: ManagedCar | null = null;
+  private storyCars = new Map<string, ManagedCar>();
+  private carMarkerTag: string | null = null;
+  private objectivePos: { x: number; z: number } | null = null;
+  /** The story's marker as given (it may be inside a building). */
+  private objectiveRaw: { x: number; z: number; inside?: string } | null = null;
+  private fading = false;
+  private titleAngle = 0;
+  private lastTime = performance.now();
+  private expectingUnlock = false;
+  private headlight: THREE.SpotLight;
+  private hornOn = false;
+  private sessionTime = 0;
+  private lastPos = new THREE.Vector3();
+  private carSinkTimer = 0;
+  private frameCount = 0;
+  private fpsAccum = 0;
+  fps = 0;
+  simMs = 0;
+  renderMs = 0;
+  /** Whole-frame render counts (reflection probe, shadow maps, scene and post passes). */
+  frameCalls = 0;
+  frameTriangles = 0;
+  /**
+   * First-run graphics tuning: when the player has never chosen graphics settings, measure the
+   * real frame rate once play starts and step the preset down (or once up) to hold ~45+ fps.
+   */
+  private autoTune: { samples: number[]; wait: number; rejected: Set<string>; raised: boolean } | null = null;
+
+  // StoryHost data.
+  get flags() {
+    return this.save.flags;
+  }
+  get alignment() {
+    return this.save.alignment;
+  }
+
+  static async create(canvas: HTMLCanvasElement, uiRoot: HTMLElement, progress: (msg: string, f: number) => void) {
+    progress('Starting physics engine…', 0.1);
+    const physics = await Physics.create();
+    progress('Loading people…', 0.2);
+    await loadHumanAssets((f) => progress('Loading people…', 0.2 + f * 0.1));
+    progress('Loading vehicles…', 0.3);
+    await loadCarModels((f) => progress('Loading vehicles…', 0.3 + f * 0.05));
+    progress('Building the city…', 0.35);
+    await new Promise((r) => setTimeout(r, 0));
+    const game = new Game(canvas, uiRoot, physics, progress);
+    progress('Ready', 1);
+    return game;
+  }
+
+  private constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, readonly physics: Physics, progress: (msg: string, f: number) => void) {
+    this.settings = loadSettings();
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.settings.graphics.antialias === 'msaa', powerPreference: 'high-performance' });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Count draw calls over the whole frame, not just the last post-processing pass.
+    this.renderer.info.autoReset = false;
+    if (!SaveSystem.loadSettings<{ graphics?: unknown }>({}).graphics) this.autoTune = { samples: [], wait: 5, rejected: new Set(), raised: false };
+
+    buildTerrain(this.scene, physics);
+    progress('Paving roads and raising towers…', 0.55);
+    this.city = buildCity(this.scene, physics);
+    this.env = new Environment(this.scene, this.renderer, this.city);
+    this.graphics = new Graphics(this.renderer, this.scene, this.camera, {
+      setShadows: (size) => this.env.setShadowSize(size),
+      setDrawDistance: (m) => {
+        this.camera.far = m + 200;
+        this.camera.updateProjectionMatrix();
+        this.env.maxFogFar = m;
+      },
+      setDensity: () => {
+        if (this.vehicles && this.peds) this.applyDensity();
+      },
+    }, this.settings.graphics);
+    this.graphics.apply(this.settings.graphics);
+    physics.system.OptimizeBroadPhase();
+    progress('Waking up the city…', 0.8);
+
+    this.input = new Input(canvas);
+    this.input.mouseSensitivity = 0.0022 * this.settings.sensitivity;
+    this.input.invertY = this.settings.invertY;
+    this.touch = new TouchControls(this.input, uiRoot);
+    this.rig = new CameraRig(this.camera, physics);
+    this.audio.attach(this.camera, this.scene);
+    this.particles = new Particles(this.scene);
+    this.props = new StreetProps(this.scene, physics);
+    this.particles.resize(window.innerHeight * Math.min(window.devicePixelRatio || 1, 2), this.camera.fov);
+    this.markers = new Markers(this.scene);
+    this.interiors = new Interiors(this.scene, physics);
+
+    const start = new THREE.Vector3(PLAYER_START.x, terrainHeight(PLAYER_START.x, PLAYER_START.z) + 0.1, PLAYER_START.z);
+    this.player = new Player(physics, this.scene, start);
+    this.player.visible = false;
+    this.vehicles = new VehicleManager(physics, this.scene, new RoadGraph());
+    this.police = new PoliceForce(this.vehicles, physics);
+    this.peds = new Pedestrians(physics, this.scene);
+    this.wanted = new Wanted(this.events);
+
+    this.hud = new HUD(uiRoot);
+    this.graphics.apply(this.settings.graphics);
+    this.env.setReflections(this.settings.graphics.reflections ?? 2);
+    this.hud.setFpsVisible(this.settings.graphics.showFps);
+    this.dialogue = new Dialogue(uiRoot);
+    this.dialogue.onSound = (k) => (k === 'choose' ? this.audio.confirm() : this.audio.ui());
+    this.cheats = new CheatListener(this.cheatHost(), uiRoot);
+    this.cheats.enabled = () => this.state === 'playing' && !this.menus.open && !this.phone.open && !this.dialogue.active;
+    this.phone = new Phone(uiRoot, this.phoneHost());
+    this.phone.onSound = () => this.audio.ui();
+    this.phone.onClose = () => this.updatePointerPolicy();
+    this.menus = new Menus(uiRoot);
+    this.menus.onSound = () => this.audio.ui();
+    this.runner = new MissionRunner(this, this.runnerUI());
+
+    this.headlight = new THREE.SpotLight(0xfff1d0, 0, 70, 0.55, 0.6, 1.2);
+    this.headlight.castShadow = false;
+    this.scene.add(this.headlight, this.headlight.target);
+
+    this.wireEvents();
+    window.addEventListener('resize', () => this.resize());
+    document.addEventListener('pointerlockchange', () => {
+      if (!document.pointerLockElement && this.state === 'playing' && !this.expectingUnlock && !this.phone.open && !this.cheats.open && !this.dialogueNeedsPointer()) {
+        this.pause();
+      }
+      this.expectingUnlock = false;
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.state === 'playing') this.pause();
+    });
+    this.resize();
+    this.showTitle();
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Setup helpers
+  // ------------------------------------------------------------------------------------------
+
+  private resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    this.graphics.resize();
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.particles?.resize(h * Math.min(window.devicePixelRatio || 1, 2) * this.settings.graphics.resolution, this.camera.fov);
+  }
+
+  private wireEvents() {
+    this.events.on('toast', (t) => this.hud.toast(t.text, t.kind));
+    this.events.on('wantedChanged', (w) => {
+      if (w.stars > w.previous) {
+        this.audio.wantedUp();
+        if (w.previous === 0) this.hud.setHint('Police are after you. Break line of sight and hide until the stars fade.', 6);
+      }
+    });
+  }
+
+  private dialogueNeedsPointer() {
+    return this.dialogue.blocking;
+  }
+
+  /** Release the mouse whenever a UI wants clicks; recapture is on the next canvas click. */
+  private updatePointerPolicy() {
+    const uiOpen = this.menus.open || this.phone.open || this.state !== 'playing';
+    this.input.allowPointerLock = !uiOpen;
+    if (uiOpen && document.pointerLockElement) {
+      this.expectingUnlock = true;
+      this.input.releasePointer();
+    }
+  }
+
+  groundY(x: number, z: number) {
+    const hit = this.physics.raycast(new THREE.Vector3(x, 120, z), new THREE.Vector3(0, -1, 0), 200, true);
+    return hit ? hit.point.y : terrainHeight(x, z);
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Menus and flow
+  // ------------------------------------------------------------------------------------------
+
+  private showTitle() {
+    this.state = 'title';
+    this.hud.setVisible(false);
+    this.touch.setContext(false, 'foot');
+    this.rig.mode = 'cinematic';
+    this.updatePointerPolicy();
+    const existing = SaveSystem.load();
+    this.menus.showTitle({
+      canContinue: !!existing,
+      onNew: () => this.newGame(),
+      onContinue: () => existing && this.loadGame(existing),
+      settings: this.settings,
+      onSettings: (s) => this.applySettings(s),
+    });
+  }
+
+  private applySettings(s: Settings) {
+    this.settings = { ...s, graphics: { ...s.graphics } };
+    SaveSystem.writeSettings(this.settings);
+    this.audio.setVolume(s.volume);
+    this.input.mouseSensitivity = 0.0022 * s.sensitivity;
+    this.input.invertY = s.invertY;
+    this.graphics.apply(this.settings.graphics);
+    this.env.setReflections(this.settings.graphics.reflections ?? 2);
+    this.hud.setFpsVisible(this.settings.graphics.showFps);
+    const preset = this.settings.graphics.preset;
+    this.particles.density = preset === 'low' ? 0.45 : preset === 'medium' ? 0.75 : 1;
+    this.resize();
+  }
+
+  private beginPlay() {
+    this.audio.init();
+    this.audio.setVolume(this.settings.volume);
+    this.menus.hide();
+    this.state = 'playing';
+    this.hud.setVisible(true);
+    this.rig.mode = 'foot';
+    this.player.visible = true;
+    this.updatePointerPolicy();
+    if (this.input.lastDevice !== 'touch') this.hud.toast('Click the game view to control the camera with the mouse', 'info');
+  }
+
+  private resetWorld() {
+    if (this.driving) this.exitVehicle(true);
+    this.police.despawnAll();
+    for (const m of [...this.vehicles.cars]) this.vehicles.remove(m);
+    this.storyCars.clear();
+    this.markers.clearNpcs();
+    this.markers.hide();
+    this.wanted.clear();
+    this.jobs.cancel();
+    this.runner.stop();
+    this.player.health = 100;
+    this.player.stamina = 100;
+    this.player.carrying = false;
+  }
+
+  newGame() {
+    this.resetWorld();
+    this.save = newSave();
+    this.env.setHour(this.save.hour);
+    this.env.setWeather('clear');
+    const p = this.save.player;
+    this.player.teleport(new THREE.Vector3(p.x, this.groundY(p.x, p.z) + 0.1, p.z), p.heading);
+    this.rig.snapBehind(p.heading);
+    this.beginPlay();
+    this.startChapter(1, null);
+  }
+
+  loadGame(data: SaveData) {
+    this.resetWorld();
+    this.save = data;
+    this.env.setHour(data.hour);
+    const p = data.player;
+    this.player.teleport(new THREE.Vector3(p.x, this.groundY(p.x, p.z) + 0.2, p.z), p.heading);
+    this.rig.snapBehind(p.heading);
+    this.beginPlay();
+    if (!data.completed.includes(data.chapter)) this.startChapter(data.chapter, data.checkpoint);
+    else {
+      // Finished the saved chapter: pick up the next playable one, if there is one.
+      const next = CAMPAIGN.find((c) => c.playable && !data.completed.includes(c.number));
+      if (next) this.startChapter(next.number, null);
+      else this.enterFreeRoam();
+    }
+    this.hud.toast('Save loaded', 'good');
+  }
+
+  private startChapter(n: number, checkpoint: number[] | null) {
+    const outline = CAMPAIGN.find((c) => c.number === n);
+    if (!outline?.playable) {
+      this.enterFreeRoam();
+      return;
+    }
+    this.save.chapter = n;
+    this.hud.setChapter(`Chapter ${n} · ${outline.title}`);
+    this.runner.start(outline.playable, checkpoint);
+  }
+
+  private enterFreeRoam() {
+    this.hud.setChapter('Free roam');
+    this.hud.setObjective(null);
+    this.hud.setHint(null);
+    this.ensureCar('courier', 'courier', LOCATIONS.depotCar.x, LOCATIONS.depotCar.z, LOCATIONS.depotCar.heading!);
+  }
+
+  pause() {
+    if (this.state !== 'playing') return;
+    this.state = 'paused';
+    this.audio.suspend(true);
+    this.updatePointerPolicy();
+    this.menus.showPause({
+      onResume: () => this.resume(),
+      onSave: () => { this.writeSave(true); this.resume(); },
+      onQuit: () => { this.audio.suspend(false); this.resetWorld(); this.showTitle(); },
+      settings: this.settings,
+      onSettings: (s) => this.applySettings(s),
+    });
+  }
+
+  resume() {
+    this.menus.hide();
+    this.state = 'playing';
+    this.audio.suspend(false);
+    this.updatePointerPolicy();
+  }
+
+  writeSave(manual = false) {
+    const s = this.save;
+    s.cash = Math.round(s.cash);
+    s.hour = this.env.hour;
+    const pos = this.driving ? this.driving.car.position : this.player.position;
+    s.player = { x: pos.x, y: pos.y, z: pos.z, heading: this.driving ? this.driving.car.heading : this.player.facing };
+    s.checkpoint = this.runner.active ? this.runner.checkpointPath : null;
+    const ok = SaveSystem.write(s);
+    if (manual) this.hud.toast(ok ? 'Game saved' : 'Could not save (storage unavailable)', ok ? 'good' : 'warn');
+    return ok;
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Vehicles
+  // ------------------------------------------------------------------------------------------
+
+  /** Closest car whose body outline is within `maxDist` metres of the player. */
+  private nearestEnterableCar(maxDist: number): ManagedCar | null {
+    let best: ManagedCar | null = null, bd = maxDist;
+    const p = this.player.position;
+    for (const m of this.vehicles.cars) {
+      const car = m.car;
+      if (car.removed || Math.abs(car.position.y - p.y) > 2.5 || Math.abs(car.speed) > 3) continue;
+      const rel = p.clone().sub(car.position);
+      const lz = rel.dot(car.forward);
+      const lx = rel.x * car.forward.z - rel.z * car.forward.x;
+      const s = car.spec.shape;
+      const d = Math.hypot(Math.max(Math.abs(lx) - s.halfWidth, 0), Math.max(Math.abs(lz) - s.halfLength, 0));
+      if (d < bd) {
+        bd = d;
+        best = m;
+      }
+    }
+    return best;
+  }
+
+  private enterVehicle(m: ManagedCar) {
+    const car = m.car;
+    const witnesses = this.peds.peds.some((p) => p.state === 'walk' && p.position.distanceTo(car.position) < 35) ||
+      this.police.units.some((u) => u.car.position.distanceTo(car.position) < 80);
+    if (m.role === 'police') this.wanted.add(60, 'Stealing a police cruiser');
+    else if (m.role === 'traffic' && witnesses) this.wanted.add(15, 'Car theft witnessed');
+    else if (m.role === 'traffic') this.hud.toast('Nobody saw that.', 'info');
+    if (m.driver) m.driver = null;
+    // The previous non-story car the player left behind may now be cleaned up.
+    for (const other of this.vehicles.cars) if (other.role === 'player' && other !== m && !this.isStoryCar(other)) other.role = 'traffic';
+    // A stolen cruiser stops being a police unit (otherwise it would chase / arrest its own driver).
+    m.role = this.isStoryCar(m) ? 'parked' : 'player';
+    car.sirenOn = false;
+    car.occupied = true;
+    car.isPlayerCar = true;
+    this.driving = m;
+    this.player.visible = false;
+    this.player.park();
+    this.rig.mode = 'vehicle';
+    this.rig.snapBehind(car.heading);
+    this.audio.door();
+    this.events.emit('vehicleEntered', { police: car.isPolice });
+  }
+
+  private isStoryCar(m: ManagedCar) {
+    for (const v of this.storyCars.values()) if (v === m) return true;
+    return false;
+  }
+
+  private exitVehicle(force = false) {
+    const m = this.driving;
+    if (!m) return;
+    const car = m.car;
+    if (!force && Math.abs(car.speed) > 9) {
+      this.hud.toast('Slow down to get out', 'info');
+      return;
+    }
+    const left = new THREE.Vector3(1, 0, 0).applyQuaternion(car.quaternion);
+    left.y = 0;
+    left.normalize();
+    let spot: THREE.Vector3 | null = null;
+    for (const side of [1, -1]) {
+      const from = car.position.clone().add(new THREE.Vector3(0, 0.6, 0));
+      const dir = left.clone().multiplyScalar(side);
+      const reach = car.spec.shape.halfWidth + 1.1;
+      if (!this.physics.raycast(from, dir, reach, false)) {
+        spot = from.addScaledVector(dir, reach);
+        break;
+      }
+    }
+    if (!spot) spot = car.position.clone().add(new THREE.Vector3(0, 2, 0));
+    spot.y = Math.max(spot.y, this.groundY(spot.x, spot.z) + 0.05);
+    this.player.teleport(spot, car.heading);
+    this.player.visible = true;
+    car.occupied = false;
+    car.isPlayerCar = false;
+    car.throttle = car.brake = car.steer = 0;
+    car.handbrake = 1;
+    car.sirenOn = false;
+    this.driving = null;
+    this.rig.mode = 'foot';
+    this.audio.door();
+    this.events.emit('vehicleExited', {});
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // StoryHost
+  // ------------------------------------------------------------------------------------------
+
+  playerPos() {
+    return this.driving ? this.driving.car.position : this.player.position;
+  }
+  vehicleTag() {
+    return this.driving?.car.tag || null;
+  }
+  onFoot() {
+    return !this.driving;
+  }
+  wantedStars() {
+    return this.wanted.stars;
+  }
+  setWanted(stars: number, lock = false) {
+    this.wanted.set(stars);
+    this.wanted.lockedMin = 0;
+    if (lock) {
+      // Keep the stars from decaying before the police have even arrived.
+      this.wanted.unseen = -6;
+    }
+  }
+  addCash(amount: number, reason: string) {
+    this.save.cash = Math.max(0, this.save.cash + amount);
+    this.events.emit('cash', { amount, total: this.save.cash });
+    this.hud.toast(`${amount >= 0 ? '+' : '−'}${formatMoney(Math.abs(amount))}  ${reason}`, amount >= 0 ? 'cash' : 'warn');
+    if (amount > 0) this.audio.cash();
+  }
+  setCarrying(on: boolean) {
+    this.player.carrying = on;
+  }
+  ensureCar(tag: string, kind: CarKind, x: number, z: number, heading: number) {
+    let m = this.storyCars.get(tag);
+    if (m && (m.car.removed || m.car.health <= 0 || m.car.position.y < SEA_LEVEL - 1)) {
+      if (this.driving === m) this.exitVehicle(true);
+      if (!m.car.removed) this.vehicles.remove(m);
+      m = undefined;
+    }
+    const pos = new THREE.Vector3(x, this.groundY(x, z) + 1.0, z);
+    if (!m) {
+      m = this.vehicles.spawn(kind, pos, heading, 'parked');
+      m.car.tag = tag;
+      m.car.handbrake = 1;
+      this.storyCars.set(tag, m);
+    } else if (this.driving !== m && m.car.position.distanceTo(pos) > 25) {
+      m.car.teleport(pos, heading);
+    }
+    m.car.health = 100;
+  }
+  driveCar(tag: string, x: number, z: number, cruise = 11) {
+    const m = this.storyCars.get(tag);
+    if (!m || m.car.removed) return;
+    m.driver = new Driver(m.car, this.vehicles.graph, 'route');
+    m.driver.startRoute(x, z, cruise);
+    m.car.occupied = true;
+    m.car.handbrake = 0;
+    m.car.headlightsOn = true;
+  }
+  carArrived(tag: string) {
+    const m = this.storyCars.get(tag);
+    return !!m && !m.car.removed && !!m.driver?.arrived && Math.abs(m.car.speed) < 2;
+  }
+  carDistance(tag: string) {
+    const m = this.storyCars.get(tag);
+    if (!m || m.car.removed) return Infinity;
+    return m.car.position.distanceTo(this.playerPos());
+  }
+  removeCar(tag: string) {
+    const m = this.storyCars.get(tag);
+    if (!m) return;
+    if (this.driving === m) this.exitVehicle(true);
+    if (!m.car.removed) this.vehicles.remove(m);
+    this.storyCars.delete(tag);
+  }
+  setHour(hour: number) {
+    this.env.setHour(hour);
+    this.save.hour = hour;
+  }
+  setWeather(w: 'clear' | 'cloudy' | 'rain' | 'fog') {
+    this.env.setWeather(w, true);
+  }
+  setNpc(id: string, x: number, z: number, heading: number, look: HumanoidLook, inside?: string) {
+    if (inside) this.interiors.ensure(inside);
+    this.markers.setNpc(id, new THREE.Vector3(x, inside ? INTERIOR_FLOOR_Y : this.groundY(x, z), z), heading, look);
+  }
+  insideId() {
+    return this.interiors.current?.id ?? null;
+  }
+  removeNpc(id: string) {
+    this.markers.removeNpc(id);
+  }
+  phoneRing(caller: string) {
+    this.audio.phoneRing();
+    this.hud.toast(`📱 Incoming call: ${caller}`, 'info');
+  }
+  message(from: string, text: string) {
+    this.save.messages.push({ from, text });
+    this.hud.toast(`✉ ${from}: ${text}`, 'info');
+  }
+  toast(text: string, kind: 'info' | 'cash' | 'warn' | 'good' = 'info') {
+    this.hud.toast(text, kind);
+  }
+  completeChapter(n: number) {
+    if (!this.save.completed.includes(n)) this.save.completed.push(n);
+    this.save.checkpoint = null;
+    this.writeSave();
+    const outline = CAMPAIGN[n - 1];
+    const summary = outline.playable?.summary?.(this.flags) ?? outline.synopsis;
+    const a = this.alignment;
+    const leaning = (Object.entries(a).sort((x, y) => y[1] - x[1])[0][0]) as keyof typeof ENDINGS;
+    setTimeout(() => {
+      if (this.state !== 'playing') return;
+      this.state = 'complete';
+      this.updatePointerPolicy();
+      this.audio.objective();
+      this.menus.showComplete({
+        chapter: n,
+        title: CAMPAIGN[n - 1].title,
+        summary: `${summary}<br><br><span class="align">Path so far: Protect ${a.protect} · Cash out ${a.cashout} · Expose ${a.expose} — leaning toward “${ENDINGS[leaning].title}”.</span>`,
+        next: !CAMPAIGN[n]
+          ? 'That is the end of the story so far. Courier jobs are open on your phone (Tab).'
+          : CAMPAIGN[n].playable
+            ? `Next: Chapter ${n + 1}, “${CAMPAIGN[n].title}” — ${CAMPAIGN[n].synopsis}<br>Play it now, or start it later from the phone (Tab → Story).`
+            : `Next: Chapter ${n + 1}, “${CAMPAIGN[n].title}” — ${CAMPAIGN[n].synopsis}<br><b>Not in this build yet.</b> Courier jobs are open on your phone (Tab).`,
+        onContinue: () => {
+          this.menus.hide();
+          this.state = 'playing';
+          this.updatePointerPolicy();
+          this.enterFreeRoam();
+        },
+        onNext: CAMPAIGN[n]?.playable
+          ? () => {
+              this.menus.hide();
+              this.state = 'playing';
+              this.updatePointerPolicy();
+              this.startChapter(n + 1, null);
+            }
+          : undefined,
+      });
+    }, 900);
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // RunnerUI / PhoneHost
+  // ------------------------------------------------------------------------------------------
+
+  private runnerUI(): RunnerUI {
+    return {
+      setObjective: (text, timer) => this.hud.setObjective(text, timer),
+      hint: (text) => this.hud.setHint(text),
+      setMarker: (pos) => {
+        this.objectiveRaw = pos;
+        this.carMarkerTag = null;
+        this.placeObjectiveMarker();
+      },
+      setCarMarker: (tag) => {
+        this.carMarkerTag = tag;
+        if (tag) {
+          const m = this.storyCars.get(tag);
+          if (m) this.markers.show(m.car.position.x, m.car.position.y, m.car.position.z);
+        }
+      },
+      dialogue: (lines: Line[], mode, onDone) => {
+        this.dialogue.start(lines, mode, this, onDone);
+        this.updatePointerPolicy();
+      },
+      title: (t, sub, sec) => this.hud.title(t, sub, sec),
+      failed: (reason) => {
+        this.audio.fail();
+        this.hud.big('MISSION FAILED', reason, 'fail', 3);
+        this.hud.setHint(null);
+      },
+      restoreCheckpoint: (spawn) => this.restoreCheckpoint(spawn),
+      checkpointReached: () => this.writeSave(),
+      objectiveComplete: () => this.audio.objective(),
+    };
+  }
+
+  private restoreCheckpoint(spawn: CheckpointSpawn) {
+    this.flashFade();
+    if (this.driving) this.exitVehicle(true);
+    this.wanted.clear();
+    this.police.despawnAll();
+    this.player.health = 100;
+    this.player.knockdown = 0;
+    if (spawn.car) {
+      this.ensureCar(spawn.car.tag, spawn.car.kind, spawn.car.x, spawn.car.z, spawn.car.heading);
+      const m = this.storyCars.get(spawn.car.tag)!;
+      m.car.teleport(new THREE.Vector3(spawn.car.x, this.groundY(spawn.car.x, spawn.car.z) + 1, spawn.car.z), spawn.car.heading);
+    }
+    if (spawn.inside) this.interiors.ensure(spawn.inside);
+    const sy = spawn.inside ? INTERIOR_FLOOR_Y + 0.05 : this.groundY(spawn.x, spawn.z) + 0.1;
+    this.player.teleport(new THREE.Vector3(spawn.x, sy, spawn.z), spawn.heading);
+    this.updateIndoor();
+    this.player.carrying = !!spawn.carrying;
+    this.rig.snapBehind(spawn.heading);
+    if (spawn.inCar && spawn.car) {
+      const m = this.storyCars.get(spawn.car.tag);
+      if (m) this.enterVehicle(m);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Interiors
+  // ------------------------------------------------------------------------------------------
+
+  /** Follow the player in and out of interiors, whichever way they got there (door, checkpoint, load). */
+  private updateIndoor() {
+    const def = this.driving ? null : this.interiors.containing(this.player.position);
+    if (def === this.interiors.current) return;
+    this.interiors.setCurrent(def);
+    this.env.setIndoor(def ? def.light : null);
+    this.rig.indoor = !!def;
+    this.player.indoor = !!def;
+    this.audio.setIndoor(def ? def.ambience : null);
+    this.placeObjectiveMarker();
+  }
+
+  private enterInterior(def: InteriorDef) {
+    this.flashFade();
+    this.audio.door();
+    this.interiors.ensure(def.id); // builds the room (and its colliders) before Mara arrives
+    const s = this.interiors.spawnInside(def);
+    this.player.teleport(s.pos, s.heading);
+    this.rig.snapBehind(s.heading);
+    this.updateIndoor();
+    this.hud.toast(def.name, 'info');
+    this.events.emit('interiorEntered', { id: def.id });
+  }
+
+  private leaveInterior() {
+    const def = this.interiors.current;
+    if (!def) return;
+    this.flashFade();
+    this.audio.door();
+    const s = doorStep(def);
+    this.player.teleport(new THREE.Vector3(s.x, this.groundY(s.x, s.z) + 0.1, s.z), s.heading);
+    this.rig.snapBehind(s.heading);
+    this.updateIndoor();
+    this.events.emit('interiorExited', { id: def.id });
+  }
+
+  private useInteractable(it: Interactable) {
+    if (it.cost && this.save.cash < it.cost) {
+      this.hud.toast(`Not enough cash (${formatMoney(it.cost)})`, 'warn');
+      return;
+    }
+    switch (it.action) {
+      case 'sleep':
+        if (this.runner.active) {
+          this.hud.toast('Not now: the job is still on.', 'warn');
+          return;
+        }
+        this.flashFade();
+        this.env.hour = 8;
+        this.save.hour = 8;
+        this.player.health = 100;
+        this.writeSave(true);
+        this.hud.toast('Slept until 08:00. Game saved.', 'good');
+        break;
+      case 'eat':
+      case 'heal':
+        this.addCash(-(it.cost ?? 0), it.action === 'eat' ? 'Thali at the dhaba' : 'First-aid kit');
+        this.player.health = 100;
+        this.audio.confirm();
+        break;
+      case 'chai':
+        this.addCash(-(it.cost ?? 0), 'Cutting chai');
+        this.player.health = Math.min(100, this.player.health + 30);
+        this.audio.confirm();
+        break;
+    }
+  }
+
+  /** Show the story marker: in the room if Mara is inside it, otherwise at the building's door. */
+  private placeObjectiveMarker() {
+    const pos = this.objectiveRaw;
+    if (this.carMarkerTag) return;
+    if (!pos) {
+      this.objectivePos = null;
+      this.markers.hide();
+      return;
+    }
+    if (pos.inside && this.interiors.current?.id !== pos.inside) {
+      const s = doorStep(INTERIORS[pos.inside]);
+      this.objectivePos = { x: s.x, z: s.z };
+      this.markers.show(s.x, this.groundY(s.x, s.z), s.z);
+    } else {
+      this.objectivePos = { x: pos.x, z: pos.z };
+      this.markers.show(pos.x, pos.inside ? INTERIOR_FLOOR_Y : this.groundY(pos.x, pos.z), pos.z);
+    }
+  }
+
+  private flashFade() {
+    this.hud.fade(true);
+    this.fading = true;
+    setTimeout(() => {
+      this.hud.fade(false);
+      this.fading = false;
+    }, 450);
+  }
+
+  private cheatHost(): CheatHost {
+    return {
+      addCash: (a, r) => this.addCash(a, r),
+      heal: () => {
+        this.player.health = 100;
+        this.player.stamina = 100;
+      },
+      clearWanted: () => this.wanted.clear(),
+      repairCar: () => {
+        const m = this.driving;
+        if (!m) return false;
+        m.car.health = 100;
+        if (m.car.upsideDown) m.car.teleport(m.car.position.clone().setY(m.car.position.y + 1.5), m.car.heading);
+        return true;
+      },
+      spawnCar: (kind) => {
+        const p = this.playerPos();
+        const h = this.driving ? this.driving.car.heading : this.player.facing;
+        // Find a clear spot near the player: not inside a building, not on top of another car.
+        const sx = Math.cos(h), sz = -Math.sin(h);
+        const tries: [number, number][] = [[6, 0], [6, 3.5], [6, -3.5], [0, 4], [0, -4], [10, 0], [-6, 0], [10, 4], [10, -4], [14, 0]];
+        let x = p.x + Math.sin(h) * 6, z = p.z + Math.cos(h) * 6;
+        for (const [f, sd] of tries) {
+          const cx = p.x + Math.sin(h) * f + sx * sd, cz = p.z + Math.cos(h) * f + sz * sd;
+          if (insideBuilding(cx, cz, 1.4)) continue;
+          if (this.vehicles.cars.some((c) => Math.hypot(c.car.position.x - cx, c.car.position.z - cz) < 5)) continue;
+          x = cx; z = cz;
+          break;
+        }
+        const m = this.vehicles.spawn(kind, new THREE.Vector3(x, terrainHeight(x, z) + 1.2, z), h, 'parked');
+        m.car.occupied = false;
+      },
+      setWeather: (w) => this.env.setWeather(w, true),
+      setHour: (h) => this.env.setHour(h),
+      toggle: (f) => {
+        this.cheatFlags[f] = !this.cheatFlags[f];
+        if (f === 'emptyStreets' || f === 'rushHour') this.applyDensity();
+        this.player.jumpBoost = this.cheatFlags.moonJump ? 2.6 : 1;
+        return this.cheatFlags[f];
+      },
+      toast: (t) => this.hud.toast(t, 'info'),
+    };
+  }
+
+  /** Traffic and crowd targets from settings and cheats. */
+  private applyDensity() {
+    const g = this.settings.graphics;
+    const k = this.cheatFlags.emptyStreets ? 0 : this.cheatFlags.rushHour ? 2 : 1;
+    this.vehicles.trafficTarget = Math.round(9 * g.traffic * k);
+    this.peds.target = Math.round(26 * g.crowd * (this.cheatFlags.emptyStreets ? 0 : k));
+  }
+
+  private phoneHost(): PhoneHost {
+    return {
+      codes: () => CHEATS.map((c) => ({ code: c.code, effect: c.effect })),
+      runCode: (code) => this.cheats.run(code),
+      chapters: () => CAMPAIGN.map((c) => ({
+        n: c.number, title: c.title, act: c.act,
+        status: this.save.completed.includes(c.number) ? 'done'
+          : c.playable && CAMPAIGN.every((o) => o.number >= c.number || this.save.completed.includes(o.number)) ? 'current'
+            : c.playable ? 'locked' : 'coming',
+      })),
+      storyStatus: () => {
+        if (this.runner.active) return `Chapter ${this.save.chapter}: ${CAMPAIGN[this.save.chapter - 1].title}`;
+        const next = CAMPAIGN.find((c) => c.playable && !this.save.completed.includes(c.number));
+        return next ? `Chapter ${next.number} is ready: ${next.title}` : this.save.completed.length ? 'Chapter 3 arrives in a later build' : 'No active chapter';
+      },
+      playChapter: (n) => {
+        if (this.runner.active) return 'Finish the current mission first';
+        if (this.wanted.stars > 0) return 'Lose the police first';
+        if (this.jobs.job) this.jobs.cancel();
+        this.startChapter(n, null);
+        return null;
+      },
+      alignment: () => this.alignment,
+      jobStatus: () => {
+        const j = this.jobs.job;
+        if (!j) return null;
+        return j.stage === 'pickup' ? `Pick up at ${j.from.name}` : `Deliver to ${j.to.name} · ${formatMoney(j.pay)}`;
+      },
+      canStartJob: () => (this.runner.active ? 'Finish the story mission first' : this.wanted.stars > 0 ? 'Lose the police first' : null),
+      startJob: () => {
+        const j = this.jobs.start(this.playerPos());
+        this.hud.toast(`New job: pick up at ${j.from.name}`, 'info');
+        this.audio.confirm();
+      },
+      cancelJob: () => {
+        this.jobs.cancel();
+        this.hud.setObjective(null);
+        this.markers.hide();
+      },
+      taxiDestinations: () => ['depot', 'apartment', 'warehouse', 'pier7', 'cannery', 'hospital', 'airfield', 'diner', 'lookout', 'bistro'].map((id) => ({ id, name: LOCATIONS[id].name })),
+      taxi: (id) => this.taxi(id),
+      messages: () => this.save.messages,
+      save: () => this.writeSave(true),
+      mapInfo: () => {
+        const p = this.playerPos();
+        const t = this.currentTarget();
+        return { x: p.x, z: p.z, heading: 0, objective: t };
+      },
+      mapImage: () => this.hud.minimap.base,
+    };
+  }
+
+  private taxi(id: string): string | null {
+    if (this.wanted.stars > 0) return 'No cab will stop for someone the police are chasing.';
+    if (this.save.cash < 25) return 'You cannot afford the fare.';
+    const loc = LOCATIONS[id];
+    if (!loc) return 'Unknown destination.';
+    if (this.driving) this.exitVehicle(true);
+    this.addCash(-25, `Taxi to ${loc.name}`);
+    this.hud.fade(true);
+    this.fading = true;
+    setTimeout(() => {
+      const h = loc.heading ?? 0;
+      const x = loc.x - Math.sin(h) * 2, z = loc.z - Math.cos(h) * 2;
+      this.player.teleport(new THREE.Vector3(x, this.groundY(x, z) + 0.1, z), h);
+      this.rig.snapBehind(h);
+      this.env.setHour(this.env.hour + 0.5);
+      this.hud.fade(false);
+      this.fading = false;
+    }, 700);
+    return null;
+  }
+
+  private currentTarget(): { x: number; z: number } | null {
+    if (this.runner.active) {
+      if (this.carMarkerTag) {
+        const m = this.storyCars.get(this.carMarkerTag);
+        return m ? { x: m.car.position.x, z: m.car.position.z } : null;
+      }
+      return this.objectivePos;
+    }
+    const t = this.jobs.target;
+    return t ? { x: t.x, z: t.z } : null;
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Frame loop
+  // ------------------------------------------------------------------------------------------
+
+  start() {
+    const loop = () => {
+      requestAnimationFrame(loop);
+      const now = performance.now();
+      if (this.graphics.throttle(now)) return;
+      const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+      this.lastTime = now;
+      this.frame(dt);
+    };
+    requestAnimationFrame(loop);
+  }
+
+  frame(dt: number) {
+    this.input.update();
+    this.frameCount++;
+    const now = performance.now();
+    if (now - this.fpsAccum > 1000) {
+      this.fps = (this.frameCount * 1000) / (now - this.fpsAccum);
+      this.hud.setFps(this.fps);
+      this.tuneGraphics();
+      this.frameCount = 0;
+      this.fpsAccum = now;
+    }
+    if (this.input.pressed('mute')) this.hud.toast(this.audio.toggleMute() ? 'Sound off' : 'Sound on', 'info');
+
+    if (this.state === 'title') {
+      this.titleAngle += dt * 0.05;
+      this.rig.cinematicPos.set(Math.sin(this.titleAngle) * 420, 140, Math.cos(this.titleAngle) * 420 + 40);
+      this.rig.cinematicTarget.set(0, 20, 40);
+      this.rig.update(dt, this.rig.cinematicTarget, 0, 0);
+      this.env.update(dt * 4, this.rig.cinematicTarget, this.camera);
+      this.menus.update(this.input);
+      this.graphics.render();
+      return;
+    }
+    if (this.state === 'paused' || this.state === 'complete') {
+      this.menus.update(this.input);
+      this.graphics.render();
+      return;
+    }
+
+    // --- Playing ---------------------------------------------------------------------------
+    this.sessionTime += dt;
+    this.save.stats.playSeconds += dt;
+    const input = this.input;
+    if (input.pressed('pause') && !this.phone.open) {
+      this.pause();
+      return;
+    }
+    if (input.pressed('phone') && !this.dialogue.blocking && !this.phone.open) {
+      this.phone.show();
+      this.updatePointerPolicy();
+    } else this.phone.update(input);
+    if (this.dialogue.active) this.dialogue.update(dt, input);
+
+    const locked = this.dialogue.blocking || this.phone.open || this.fading || this.runner.inConversation;
+    this.hud.root.classList.toggle('in-dialogue', this.dialogue.blocking);
+    this.touch.setContext(!this.phone.open, this.driving ? 'vehicle' : 'foot');
+
+    // Player control.
+    let prompt: string | null = null;
+    if (this.driving) {
+      const car = this.driving.car;
+      if (locked) {
+        car.throttle = 0; car.brake = 1; car.steer = 0; car.handbrake = 1;
+      } else {
+        car.throttle = input.throttle;
+        car.brake = input.brake;
+        car.steer = input.moveX;
+        car.handbrake = input.isDown('handbrake') ? 1 : 0;
+        // Turbo cheat: an extra shove along the car's nose while accelerating.
+        if (this.cheatFlags.turbo && car.throttle > 0.1 && car.speed < 70) car.addImpulse(car.forward.clone().multiplyScalar(car.spec.mass * 6 * dt * car.throttle));
+        if (input.pressed('interact')) this.exitVehicle();
+        if (input.pressed('flip') && (car.upsideDown || Math.abs(car.speed) < 2)) {
+          car.reset();
+          this.hud.toast('Car reset', 'info');
+        }
+        if (car.upsideDown && Math.abs(car.speed) < 1) prompt = 'Flip the car (R / X)';
+      }
+      this.hornOn = !locked && input.isDown('horn');
+      if (this.hornOn) this.peds.scare(car.position, 18);
+    } else {
+      this.hornOn = false;
+      const mx = locked ? 0 : input.moveX, my = locked ? 0 : input.moveY;
+      const wasGrounded = this.player.grounded;
+      const fallSpeed = -this.player.velocity.y;
+      const jumpPressed = !locked && input.pressed('jump');
+      this.player.update(dt, mx, my, this.rig.lookYaw, !locked && input.isDown('sprint'), jumpPressed);
+      this.footstepSounds(dt, wasGrounded, fallSpeed, jumpPressed);
+      if (!locked) {
+        if (this.runner.interactPrompt) {
+          prompt = this.runner.interactPrompt;
+          if (input.pressed('interact')) this.runner.requestInteract();
+        } else if (this.player.inWater && this.player.waterTime > 2.5) {
+          prompt = 'Climb out of the water';
+          if (input.pressed('interact')) this.rescueFromWater('Mara hauled herself out of the pond.');
+        } else if (this.interiors.current && this.interiors.atExit(this.player.position)) {
+          prompt = `Leave ${this.interiors.current.name}`;
+          if (input.pressed('interact')) this.leaveInterior();
+        } else if (this.interiors.current && this.interiors.interactableNear(this.player.position)) {
+          const it = this.interiors.interactableNear(this.player.position)!;
+          prompt = it.prompt;
+          if (input.pressed('interact')) this.useInteractable(it);
+        } else if (!this.interiors.current && this.player.knockdown <= 0 && this.interiors.doorNear(this.player.position.x, this.player.position.z)) {
+          const def = this.interiors.doorNear(this.player.position.x, this.player.position.z)!;
+          if (this.wanted.stars > 0) prompt = 'The door is locked while the police are after you';
+          else {
+            prompt = `Enter ${def.name}`;
+            if (input.pressed('interact')) this.enterInterior(def);
+          }
+        } else if (this.player.knockdown <= 0) {
+          const near = this.nearestEnterableCar(1.8);
+          if (near) {
+            prompt = near.car.isPolice ? 'Steal the police cruiser' : near.role === 'traffic' ? `Take the ${near.car.spec.name}` : `Drive the ${near.car.spec.name}`;
+            if (input.pressed('interact')) {
+              this.enterVehicle(near);
+              prompt = null;
+            }
+          }
+        }
+      }
+    }
+    this.hud.prompt(prompt, input.lastDevice === 'gamepad' ? 'Y' : input.lastDevice === 'touch' ? 'ACT' : 'E');
+
+    // AI.
+    const focus = this.playerPos();
+    const camFwd = new THREE.Vector3();
+    this.camera.getWorldDirection(camFwd);
+    camFwd.y = 0;
+    camFwd.normalize();
+    this.vehicles.updateTraffic(dt, focus, camFwd);
+    const obstacleList: { position: THREE.Vector3 }[] = [...this.peds.obstacles, ...this.vehicles.cars.map((c) => c.car)];
+    if (!this.driving) obstacleList.push(this.player);
+    for (const m of this.vehicles.cars) {
+      if (!m.driver) continue;
+      m.driver.update(dt, obstacleList.filter((o) => o !== m.car));
+    }
+
+    // Fixed-step physics: vehicles, cones and debris advance in exact 1/60 s steps (the same
+    // handling, suspension and crash response at any frame rate); visuals interpolate between
+    // the last two steps. At most 4 steps per frame, so a slow frame cannot spiral.
+    for (const m of this.vehicles.cars) m.car.headlightsOn = this.env.night > 0.35 || this.env.weather === 'fog' || this.env.weather === 'rain';
+    this.physAcc = Math.min(this.physAcc + dt, PHYSICS_STEP * 4);
+    while (this.physAcc >= PHYSICS_STEP) {
+      for (const m of this.vehicles.cars) m.car.prePhysics(PHYSICS_STEP);
+      this.physics.step(PHYSICS_STEP);
+      for (const m of this.vehicles.cars) m.car.postPhysics(PHYSICS_STEP);
+      this.handleImpacts();
+      this.physAcc -= PHYSICS_STEP;
+    }
+    const alpha = this.physAcc / PHYSICS_STEP;
+    for (const m of this.vehicles.cars) m.car.interpolate(alpha);
+
+    this.vehicleEffects(dt);
+    this.knocks.length = 0;
+    this.props.update(dt, this.knocks);
+    this.updateIndoor();
+    this.interiors.update(dt, this.env.day, this.env.night, this.knocks, this.driving ? undefined : this.player);
+    for (const k of this.knocks) {
+      this.audio.knock(k.strength, k.at);
+      this.particles.emit('dust', k.at, 2, 1, undefined, 0.8);
+    }
+    this.particles.update(dt);
+    if (!this.driving) this.checkPlayerHitByCars();
+    this.handleWater(dt);
+
+    const cars = this.vehicles.cars.map((m) => m.car);
+    this.peds.update(dt, focus, cars, (car, speed) => {
+      this.rig.addTrauma(car.isPlayerCar ? 0.35 : 0);
+      this.audio.thud();
+      if (car.isPlayerCar) {
+        this.wanted.add(30, 'Hit a pedestrian');
+        this.events.emit('pedHit', { speed });
+      }
+    });
+
+    // Police and wanted level.
+    const targetVel = this.driving ? this.driving.car.velocity : this.player.velocity;
+    const playerSpeed = this.driving ? this.driving.car.speed : Math.hypot(this.player.velocity.x, this.player.velocity.z);
+    const { seen, busted } = this.police.update(dt, this.wanted.stars, focus, targetVel, playerSpeed, camFwd);
+    this.wanted.update(dt, seen);
+    if (this.driving && Math.abs(this.driving.car.speed) > 27) {
+      const nearCop = this.police.units.some((u) => u.car.position.distanceTo(focus) < 40 && !u.car.isPlayerCar);
+      if (nearCop) this.wanted.add(12, 'Speeding past a patrol car', 'speeding', 6);
+    }
+    if (busted) this.onBusted();
+    if (this.player.health <= 0 && !this.fading) this.onDowned();
+
+    // Story and side jobs.
+    if (this.runner.active) this.runner.update(dt);
+    else this.updateJobs(dt);
+
+    // Markers follow cars when the objective is "get in".
+    if (this.carMarkerTag) {
+      const m = this.storyCars.get(this.carMarkerTag);
+      if (m) this.markers.follow(m.car.position);
+    }
+    const target = this.currentTarget();
+    this.hud.setDistance(target ? Math.hypot(target.x - focus.x, target.z - focus.z) : null);
+
+    // Stats.
+    if (this.driving) this.save.stats.distanceKm += this.lastPos.distanceTo(focus) / 1000;
+    this.lastPos.copy(focus);
+
+    this.updateCamera(dt);
+    // The reflection probe sits over the player: keep the player, their car and particles out of it.
+    this.probeHidden.length = 0;
+    this.probeHidden.push(this.player.model.root, ...this.particles.objects);
+    if (this.driving) this.probeHidden.push(this.driving.car.visual.root);
+    this.env.probeHidden = this.probeHidden;
+    this.renderer.info.reset();
+    this.env.update(dt, focus, this.camera);
+    this.graphics.setNight(this.env.night);
+    this.markers.update(dt, this.camera.position);
+    this.updateHeadlight();
+    this.updateHud(dt, target);
+    this.updateAudio(dt);
+    const tRender = performance.now();
+    this.simMs = this.simMs * 0.9 + (tRender - now) * 0.1;
+    this.graphics.render();
+    this.renderMs = this.renderMs * 0.9 + (performance.now() - tRender) * 0.1;
+    this.frameCalls = this.renderer.info.render.calls;
+    this.frameTriangles = this.renderer.info.render.triangles;
+  }
+
+  /** Called once a second with the measured frame rate (see autoTune). */
+  private tuneGraphics() {
+    const a = this.autoTune;
+    if (!a) return;
+    if (this.state !== 'playing' || document.hidden || this.menus.open || this.phone.open) return;
+    if (a.wait > 0) {
+      a.wait--; // let shaders compile and the city stream in first
+      return;
+    }
+    a.samples.push(this.fps);
+    if (a.samples.length < 5) return;
+    const fps = a.samples.slice().sort((x, y) => x - y)[2];
+    a.samples.length = 0;
+    a.wait = 3;
+    const order = ['low', 'medium', 'high', 'ultra'] as const;
+    const cur = this.settings.graphics.preset as (typeof order)[number];
+    const i = order.indexOf(cur);
+    let next: (typeof order)[number] | null = null;
+    if (fps < 42 && i > 0) {
+      a.rejected.add(cur);
+      next = order[i - 1];
+    } else if (fps > 58 && !a.raised && i >= 0 && i < 2 && !a.rejected.has(order[i + 1])) {
+      a.raised = true;
+      next = order[i + 1];
+    }
+    if (!next) {
+      // Settled: remember the choice so this only ever runs once.
+      SaveSystem.writeSettings(this.settings);
+      this.autoTune = null;
+      return;
+    }
+    this.applySettings({ ...this.settings, graphics: presetSettings(next, this.settings.graphics) });
+    this.toast(`Graphics set to ${next[0].toUpperCase() + next.slice(1)} for a smooth frame rate (Settings to change)`, 'info');
+  }
+
+  private updateCamera(dt: number) {
+    const input = this.input;
+    const lookX = this.phone.open || this.menus.open ? 0 : input.lookX;
+    const lookY = this.phone.open || this.menus.open ? 0 : input.lookY;
+    if (this.driving) {
+      const car = this.driving.car;
+      this.rig.update(dt, car.renderPosition, lookX, lookY, { heading: car.heading, speed: car.speed, lookBehind: input.isDown('lookBehind'), reset: input.pressed('cameraReset') });
+    } else {
+      if (input.pressed('cameraReset')) this.rig.snapBehind(this.player.facing);
+      this.rig.update(dt, this.player.position, lookX, lookY);
+    }
+  }
+
+  private updateHeadlight() {
+    const on = !!this.driving && (this.env.night > 0.35 || this.env.weather === 'fog');
+    this.headlight.intensity = on ? 60 : 0;
+    if (on && this.driving) {
+      const car = this.driving.car;
+      this.headlight.position.copy(car.position).addScaledVector(car.forward, 2).add(new THREE.Vector3(0, 0.3, 0));
+      this.headlight.target.position.copy(car.position).addScaledVector(car.forward, 20).add(new THREE.Vector3(0, -1.5, 0));
+      this.headlight.target.updateMatrixWorld();
+    }
+  }
+
+  private updateHud(dt: number, target: { x: number; z: number } | null) {
+    const car = this.driving?.car;
+    this.hud.update(dt, {
+      cash: this.save.cash,
+      stars: this.wanted.stars,
+      searching: this.wanted.searching,
+      health: this.player.health,
+      stamina: this.player.stamina,
+      vehicle: car ? { speedKmh: Math.abs(car.speed) * 3.6, gear: car.speed < -0.5 ? -1 : car.gear, health: car.health, name: car.spec.name } : null,
+      clock: this.env.clockText,
+      weather: this.env.weather,
+      bust: this.police.bustProgress,
+    });
+    const blips: { x: number; z: number; kind: 'objective' | 'police' | 'car' | 'job' | 'home' | 'poi' }[] = [];
+    if (target) blips.push({ x: target.x, z: target.z, kind: this.runner.active ? 'objective' : 'job' });
+    for (const u of this.police.units) blips.push({ x: u.car.position.x, z: u.car.position.z, kind: 'police' });
+    const courier = this.storyCars.get('courier');
+    if (courier && this.driving !== courier) blips.push({ x: courier.car.position.x, z: courier.car.position.z, kind: 'car' });
+    blips.push({ x: LOCATIONS.apartment.x, z: LOCATIONS.apartment.z, kind: 'home' });
+    if (!this.runner.active && !this.jobs.job) blips.push({ x: LOCATIONS.depot.x, z: LOCATIONS.depot.z, kind: 'job' });
+    const p = this.playerPos();
+    const heading = car ? car.heading : this.player.facing;
+    this.hud.minimap.zoom = car ? clamp(1.6 - Math.abs(car.speed) / 60, 0.9, 1.6) : 1.6;
+    this.hud.minimap.draw(p.x, p.z, heading, this.rig.lookYaw, blips, this.sessionTime);
+  }
+
+  private updateAudio(dt: number) {
+    const car = this.driving?.car;
+    const p = this.playerPos();
+    const sirenDist = this.police.units.reduce((d, u) => (u.car.sirenOn ? Math.min(d, u.car.position.distanceTo(p)) : d), Infinity);
+    this.audio.update(dt, {
+      engineOn: !!car && car.health > 0,
+      rpm: car ? car.rpm : 0,
+      throttle: car ? car.throttle : 0,
+      siren: sirenDist < 250 ? 1 - sirenDist / 250 : 0,
+      horn: this.hornOn,
+      rain: this.env.rain,
+      nearSea: this.interiors.current ? 0 : clamp((p.z - 150) / 150, 0, 1),
+      night: this.env.night,
+      inCar: !!car,
+    });
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Gameplay rules
+  // ------------------------------------------------------------------------------------------
+
+  private readonly _fx = new THREE.Vector3();
+  private readonly _fx2 = new THREE.Vector3();
+  private fxTimer = 0;
+  /** Tyre smoke when sliding, dust off-road, smoke from a wrecked engine. */
+  private vehicleEffects(dt: number) {
+    this.fxTimer -= dt;
+    if (this.fxTimer > 0) return;
+    this.fxTimer = 0.05;
+    const focus = this.playerPos();
+    for (const m of this.vehicles.cars) {
+      const car = m.car;
+      if (car.position.distanceToSquared(focus) > 120 * 120) continue;
+      const v = car.velocity;
+      const fwd = car.forward;
+      const lateral = Math.hypot(v.x - fwd.x * car.speed, v.z - fwd.z * car.speed);
+      const rightX = fwd.z, rightZ = -fwd.x;
+      const rear = this._fx.copy(car.position).addScaledVector(fwd, -1.5);
+      rear.y = terrainHeight(rear.x, rear.z) + 0.25;
+      const sliding = (lateral > 3.2 && Math.abs(car.speed) > 4) || (car.handbrake > 0 && Math.abs(car.speed) > 6);
+      if (sliding) {
+        for (const sd of [-0.8, 0.8]) {
+          this._fx2.set(rear.x + rightX * sd, rear.y, rear.z + rightZ * sd);
+          this.particles.emit('smoke', this._fx2, 1, 0.8, undefined, 0.6);
+        }
+      }
+      if (Math.abs(car.speed) > 7 && !onRoad(car.position.x, car.position.z, 0.5)) {
+        this.particles.emit('dust', rear, Math.abs(car.speed) > 15 ? 2 : 1, 1.2, this._fx2.set(-fwd.x * 2, 0.6, -fwd.z * 2), 0.8);
+      }
+      if (car.health < 25) {
+        const hood = this._fx2.copy(car.position).addScaledVector(fwd, 1.4);
+        hood.y += 0.7;
+        this.particles.emit('smoke', hood, 1, 1.2, this._fx.set(0, 1.5, 0), 0.4);
+      }
+    }
+  }
+
+  private stepTimer = 0;
+  /** Footsteps paced by speed, plus jump and landing sounds. */
+  private footstepSounds(dt: number, wasGrounded: boolean, fallSpeed: number, jumpPressed: boolean) {
+    const p = this.player;
+    if (jumpPressed && wasGrounded && !p.grounded) this.audio.jump();
+    if (!wasGrounded && p.grounded && fallSpeed > 3) {
+      this.audio.land(fallSpeed);
+      this._fx.copy(p.position);
+      this._fx.y -= 0.85;
+      this.particles.emit('dust', this._fx, 4 + fallSpeed * 0.5, 1.6, undefined, 1);
+      this.rig.addTrauma(clamp((fallSpeed - 6) / 20, 0, 0.4));
+    }
+    const v = Math.hypot(p.velocity.x, p.velocity.z);
+    if (!p.grounded || v < 0.6 || p.inWater) { this.stepTimer = 0.15; return; }
+    this.stepTimer -= dt;
+    if (this.stepTimer <= 0) {
+      this.stepTimer = clamp(0.95 / Math.sqrt(v), 0.26, 0.6);
+      this.audio.footstep(null, v > 4 ? 0.45 : 0.28);
+    }
+  }
+
+  private handleImpacts() {
+    for (const m of this.vehicles.cars) {
+      const car = m.car;
+      if (car.impact < 5.5) continue;
+      if (car.position.distanceTo(this.playerPos()) < 90) {
+        // Sparks and grit thrown back from the point of contact.
+        const at = this._fx.copy(car.position).addScaledVector(car.forward, car.speed >= 0 ? 1.9 : -1.9);
+        at.y -= 0.1;
+        const back = this._fx2.copy(car.velocity).multiplyScalar(-0.15);
+        back.y = 1.2;
+        this.particles.emit('spark', at, 10 + car.impact * 2.5, 4 + car.impact * 0.5, back, 1.2);
+        this.particles.emit('dust', at, 4 + car.impact * 0.4, 1.5, undefined, 1);
+        if (car.impact > 12) this.particles.emit('debris', at, 6, 5, back, 1);
+      }
+      if (car.isPlayerCar) {
+        this.rig.addTrauma(clamp(car.impact / 25, 0.15, 0.8));
+        this.audio.crash(car.impact, car.position);
+        this.jobs.impact(car.impact);
+        this.peds.scare(car.position, 25);
+        // What did we hit? Check nearby vehicles.
+        for (const o of this.vehicles.cars) {
+          if (o === m || o.car.position.distanceTo(car.position) > 7) continue;
+          if (o.role === 'police') this.wanted.add(30, 'Rammed a police car', 'ram', 3);
+          else if (o.role === 'traffic' && car.impact > 9) this.wanted.add(6, 'Reckless driving', 'crash', 5);
+        }
+        if (car.health <= 0) this.hud.toast('The engine is dead. Find another ride.', 'warn');
+      } else if (car.position.distanceTo(this.playerPos()) < 60) {
+        this.audio.crash(car.impact * 0.7, car.position);
+      }
+    }
+  }
+
+  private checkPlayerHitByCars() {
+    const p = this.player.position;
+    for (const m of this.vehicles.cars) {
+      const car = m.car;
+      const v = Math.abs(car.speed);
+      if (v < 4.5) continue;
+      const rel = p.clone().sub(car.position);
+      if (Math.abs(rel.y) > 2.2) continue;
+      const fz = rel.dot(car.forward);
+      const right = new THREE.Vector3(car.forward.z, 0, -car.forward.x);
+      const fx = rel.dot(right);
+      const s = car.spec.shape;
+      if (Math.abs(fz) < s.halfLength + 0.4 && Math.abs(fx) < s.halfWidth + 0.4 && this.player.knockdown <= 0) {
+        const push = car.velocity.clone().multiplyScalar(0.7).add(new THREE.Vector3(0, 4 + v * 0.15, 0));
+        this.player.knockBack(push, 1.8);
+        this.player.damage(8 + v * 2.2);
+        this.rig.addTrauma(0.6);
+        this.audio.thud();
+      }
+    }
+  }
+
+  private handleWater(dt: number) {
+    if (!this.driving) return;
+    const car = this.driving.car;
+    if (car.position.y < SEA_LEVEL - 0.4) {
+      this.carSinkTimer += dt;
+      if (this.carSinkTimer === dt) this.audio.splash();
+      if (this.carSinkTimer > 1.5) {
+        this.carSinkTimer = 0;
+        car.health = 0;
+        this.exitVehicle(true);
+        this.rescueFromWater('The car sank. Mara swam back to the quay.');
+      }
+    } else {
+      this.carSinkTimer = 0;
+      if (!isWater(car.position.x, car.position.z) && Math.abs(car.speed) < 20 && !car.upsideDown) {
+        this.player.lastSafe.copy(car.position).add(new THREE.Vector3(0, 0.5, 0));
+      }
+    }
+  }
+
+  private rescueFromWater(msg: string) {
+    this.flashFade();
+    const s = this.player.lastSafe;
+    this.player.teleport(new THREE.Vector3(s.x, this.groundY(s.x, s.z) + 0.2, s.z));
+    this.hud.toast(msg, 'info');
+  }
+
+  private onBusted() {
+    this.save.stats.busted++;
+    this.audio.fail();
+    const fine = Math.max(50, Math.round(this.save.cash * 0.1));
+    this.hud.big('BUSTED', `Bail cost you ${formatMoney(fine)}.`, 'busted', 3);
+    this.save.cash = Math.max(0, this.save.cash - fine);
+    if (this.runner.active) {
+      this.runner.fail('Mara spent the afternoon in a holding cell.');
+      return;
+    }
+    this.respawnAt('policeHQ');
+  }
+
+  private onDowned() {
+    this.audio.fail();
+    const bill = Math.min(this.save.cash, 100);
+    this.save.cash -= bill;
+    this.hud.big('DOWN AND OUT', `Vale General patched you up. Bill: ${formatMoney(bill)}.`, 'down', 3);
+    if (this.runner.active) {
+      this.player.health = 100;
+      this.runner.fail('Mara was taken to Vale General.');
+      return;
+    }
+    this.respawnAt('hospital');
+  }
+
+  private respawnAt(locId: string) {
+    const loc = LOCATIONS[locId];
+    this.fading = true;
+    this.hud.fade(true);
+    setTimeout(() => {
+      if (this.driving) this.exitVehicle(true);
+      this.wanted.clear();
+      this.police.despawnAll();
+      this.player.health = 100;
+      this.player.knockdown = 0;
+      this.player.teleport(new THREE.Vector3(loc.x, this.groundY(loc.x, loc.z) + 0.1, loc.z), loc.heading ?? 0);
+      this.rig.snapBehind(loc.heading ?? 0);
+      this.hud.fade(false);
+      this.fading = false;
+    }, 1500);
+  }
+
+  private updateJobs(dt: number) {
+    const j = this.jobs.job;
+    if (!j) {
+      this.hud.setObjective(null);
+      // Walk-up job board at the depot.
+      if (!this.driving && !this.interiors.current && this.player.position.distanceTo(new THREE.Vector3(LOCATIONS.depot.x, this.player.position.y, LOCATIONS.depot.z)) < 4 && this.wanted.stars === 0) {
+        this.hud.prompt('Take a courier job', this.input.lastDevice === 'gamepad' ? 'Y' : 'E');
+        if (this.input.pressed('interact')) {
+          const nj = this.jobs.start(this.playerPos());
+          this.hud.toast(`New job: pick up at ${nj.from.name}`, 'info');
+          this.audio.confirm();
+        }
+      }
+      if (this.markers.active && !this.carMarkerTag) this.markers.hide();
+      return;
+    }
+    const target = this.jobs.target!;
+    if (!this.markers.active || this.markers.target.x !== target.x || this.markers.target.z !== target.z) this.markers.show(target.x, this.groundY(target.x, target.z), target.z);
+    const left = j.stage === 'deliver' ? Math.max(0, j.par - j.elapsed) : null;
+    this.hud.setObjective(j.stage === 'pickup' ? `Courier job: pick up at ${j.from.name}` : `Courier job: deliver to ${j.to.name}${j.damage > 0.05 ? ` (parcel ${Math.round((1 - j.damage) * 100)}%)` : ''}`, left);
+    // Inside a building the player is nowhere near a pickup or drop (the room is underground).
+    const r = this.jobs.update(dt, this.interiors.current ? new THREE.Vector3(1e6, 0, 1e6) : this.playerPos());
+    if (r === 'picked') {
+      this.audio.confirm();
+      this.hud.toast(`Parcel collected. Beat ${Math.round(j.par)}s for a bonus.`, 'info');
+    } else if (r) {
+      this.save.stats.deliveries++;
+      this.markers.hide();
+      this.addCash(r.pay + r.bonus - r.penalty, `Delivery${r.bonus ? ' + speed bonus' : ''}${r.penalty ? ' − damage' : ''}`);
+      this.audio.objective();
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // QA hooks (enabled with ?qa=1)
+  // ------------------------------------------------------------------------------------------
+
+  debugState() {
+    const p = this.playerPos();
+    const inside = this.interiors.current?.id ?? null;
+    return {
+      state: this.state,
+      fps: Math.round(this.fps),
+      simMs: +this.simMs.toFixed(1),
+      renderMs: +this.renderMs.toFixed(1),
+      drawCalls: this.frameCalls,
+      triangles: this.frameTriangles,
+      preset: this.settings.graphics.preset,
+      player: { x: +p.x.toFixed(1), y: +p.y.toFixed(2), z: +p.z.toFixed(2) },
+      driving: this.driving ? { tag: this.driving.car.tag, speed: +this.driving.car.speed.toFixed(2), health: Math.round(this.driving.car.health) } : null,
+      onGround: this.player.grounded,
+      health: Math.round(this.player.health),
+      stars: this.wanted.stars,
+      cash: this.save.cash,
+      chapterActive: this.runner.active,
+      runner: this.runner.debug,
+      objective: (document.querySelector('.tracker-text') as HTMLElement | null)?.textContent ?? null,
+      dialogue: this.dialogue.active,
+      flags: { ...this.save.flags },
+      completed: [...this.save.completed],
+      hour: +this.env.hour.toFixed(2),
+      weather: this.env.weather,
+      cars: this.vehicles.cars.length,
+      police: this.police.units.length,
+      peds: this.peds.peds.length,
+      prompt: (document.querySelector('.prompt:not(.hidden)') as HTMLElement | null)?.textContent ?? null,
+      inside,
+    };
+  }
+  /** Interior ids with their outside door step and inside origin. */
+  debugInteriors() {
+    return Object.values(INTERIORS).map((d) => ({ id: d.id, name: d.name, step: doorStep(d), spawn: this.interiors.spawnInside(d).pos, exit: interiorPoint(d.id, 0, 0.6) }));
+  }
+  /** Walk in through a building's front door (QA). */
+  debugEnterInterior(id: string) {
+    this.enterInterior(INTERIORS[id]);
+  }
+
+  /** Story locations and chapter interaction spots (QA only). */
+  debugLocations() {
+    return { ...LOCATIONS, ...CHAPTER1_SPOTS, ...CHAPTER2_SPOTS, ...CHAPTER3_SPOTS };
+  }
+
+  /** Jump straight into a chapter, as if the earlier ones were done (QA only). */
+  debugStartChapter(n: number, flags: Record<string, string> = {}) {
+    this.runner.stop();
+    for (let i = 1; i < n; i++) if (!this.save.completed.includes(i)) this.save.completed.push(i);
+    Object.assign(this.flags, flags);
+    this.startChapter(n, null);
+  }
+
+  /** A story car's position (QA only). */
+  debugStoryCar(tag: string) {
+    const m = this.storyCars.get(tag);
+    if (!m || m.car.removed) return null;
+    return { x: m.car.position.x, z: m.car.position.z, heading: m.car.heading, speed: m.car.speed, arrived: !!m.driver?.arrived };
+  }
+
+  /** QA only: move a route-driving story car to near the end of its route. */
+  debugSkipRoute(tag: string) {
+    const m = this.storyCars.get(tag);
+    if (!m?.driver) return null;
+    const w = m.driver.skipRoute();
+    m.car.teleport(new THREE.Vector3(w.x, this.groundY(w.x, w.z) + 1, w.z), w.heading);
+    // Bring the player along (35 m behind), or a tail objective would rightly count it as lost.
+    const bx = w.x - Math.sin(w.heading) * 35, bz = w.z - Math.cos(w.heading) * 35;
+    this.debugTeleport(bx, bz, w.heading);
+    return w;
+  }
+
+  /** Teleport the player (or their car) for automated tests. */
+  debugTeleport(x: number, z: number, heading = 0) {
+    // Inside the room Mara is in, stay on its floor.
+    const room = this.interiors.current && this.interiors.containing(new THREE.Vector3(x, INTERIOR_FLOOR_Y, z));
+    const y = room === this.interiors.current && room ? INTERIOR_FLOOR_Y : this.groundY(x, z);
+    if (this.driving) this.driving.car.teleport(new THREE.Vector3(x, y + 1, z), heading);
+    else this.player.teleport(new THREE.Vector3(x, y + 0.1, z), heading);
+    this.rig.snapBehind(heading);
+  }
+}

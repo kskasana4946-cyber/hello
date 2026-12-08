@@ -1,0 +1,89 @@
+import * as THREE from 'three';
+import type { Physics } from '../physics/Physics';
+import { Car, CAR_SPECS, type CarKind } from '../vehicles/Car';
+import { DRIVE_SIDE, roadsNear, terrainHeight } from '../world/CityLayout';
+import { Driver } from './Driver';
+import type { RoadGraph } from './RoadGraph';
+
+const COLORS = [0xc0392b, 0x2c3e50, 0xecf0f1, 0x7f8c8d, 0x16a085, 0x8e44ad, 0xd35400, 0x2980b9, 0x1e1e1e, 0xb8a27a];
+
+export interface ManagedCar {
+  car: Car;
+  driver: Driver | null;
+  role: 'traffic' | 'police' | 'parked' | 'player';
+  despawnTimer: number;
+}
+
+/**
+ * Owns every vehicle in the world and keeps a ring of ambient traffic around the player.
+ */
+export class VehicleManager {
+  readonly cars: ManagedCar[] = [];
+  trafficTarget = 9;
+  private spawnTimer = 0;
+
+  constructor(private physics: Physics, private scene: THREE.Scene, readonly graph: RoadGraph) {}
+
+  spawn(kind: CarKind, pos: THREE.Vector3, heading: number, role: ManagedCar['role'], color?: number): ManagedCar {
+    const spec = { ...CAR_SPECS[kind], color: color ?? (kind === 'police' ? 0x1b2a4a : kind === 'courier' ? 0x1f7a7a : COLORS[Math.floor(Math.random() * COLORS.length)]) };
+    const car = new Car(this.physics, this.scene, spec, pos, heading);
+    const m: ManagedCar = { car, driver: null, role, despawnTimer: 0 };
+    this.cars.push(m);
+    return m;
+  }
+
+  remove(m: ManagedCar) {
+    m.car.dispose();
+    const i = this.cars.indexOf(m);
+    if (i >= 0) this.cars.splice(i, 1);
+  }
+
+  /** Find a spawn point in a lane, in a distance band from `from`, preferably off-camera. */
+  findRoadSpawn(from: THREE.Vector3, minD: number, maxD: number, camFwd?: THREE.Vector3, allowLanes = false) {
+    const segs = roadsNear(from.x, from.z, maxD).filter((r) => (allowLanes || r.cls < 6) && Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z) > 8);
+    if (!segs.length) return null;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const r = segs[Math.floor(Math.random() * segs.length)];
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      const ax = dir > 0 ? r.a.x : r.b.x, az = dir > 0 ? r.a.z : r.b.z;
+      const dx = (r.b.x - r.a.x) * dir, dz = (r.b.z - r.a.z) * dir, len = Math.hypot(dx, dz);
+      const t = 0.2 + Math.random() * 0.6;
+      const lane = DRIVE_SIDE * Math.max(1.4, r.width / 4 + 0.15);
+      const x = ax + dx * t + (-dz / len) * lane, z = az + dz * t + (dx / len) * lane;
+      const d = Math.hypot(x - from.x, z - from.z);
+      if (d < minD || d > maxD) continue;
+      if (camFwd && attempt < 30) {
+        const rel = new THREE.Vector3(x - from.x, 0, z - from.z).normalize();
+        if (rel.dot(camFwd) > 0.35 && d < 180) continue;
+      }
+      if (this.cars.some((c) => c.car.position.distanceToSquared(new THREE.Vector3(x, c.car.position.y, z)) < 15 * 15)) continue;
+      return { pos: new THREE.Vector3(x, terrainHeight(x, z) + 1.1, z), heading: Math.atan2(dx, dz) };
+    }
+    return null;
+  }
+
+  updateTraffic(dt: number, focus: THREE.Vector3, camFwd: THREE.Vector3) {
+    // Despawn distant traffic, keep the count topped up.
+    for (const m of [...this.cars]) {
+      if (m.role !== 'traffic') continue;
+      const d = m.car.position.distanceTo(focus);
+      const lost = m.car.position.y < -20 || m.car.upsideDown;
+      if (lost) m.despawnTimer += dt; else m.despawnTimer = 0;
+      if (d > 330 || (lost && m.despawnTimer > 4 && d > 40)) this.remove(m);
+    }
+    this.spawnTimer -= dt;
+    const traffic = this.cars.filter((c) => c.role === 'traffic').length;
+    if (traffic < this.trafficTarget && this.spawnTimer <= 0) {
+      this.spawnTimer = 0.4;
+      const s = this.findRoadSpawn(focus, 70, 260, camFwd);
+      if (s) {
+        const r = Math.random();
+        const kind: CarKind = r < 0.6 ? 'sedan' : r < 0.82 ? 'van' : 'coupe';
+        const m = this.spawn(kind, s.pos, s.heading, 'traffic');
+        m.driver = new Driver(m.car, this.graph, 'wander');
+        m.driver.startWander();
+        m.car.occupied = true;
+      }
+    }
+  }
+}
