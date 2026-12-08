@@ -6,6 +6,7 @@ import { DRIVE_SIDE, roadsNear, terrainHeight, type RoadSegment } from '../world
 import type { StreetLifeHandles } from '../world/StreetLife';
 import type { Car } from '../vehicles/Car';
 import { segmentsAt } from './Pedestrians';
+import { vp, scooterDetail, motorcycleDetail, autoDetail, erickDetail, hatchDetail, busDetail, truckDetail, tractorDetail } from './flowModels';
 
 /**
  * The traffic you actually see on a Bhiwadi road: swarms of scooters and motorcycles (often with
@@ -63,22 +64,6 @@ const MIX: Record<'hwy' | 'main' | 'street', [Kind, number][]> = {
 
 const SKIN = 0x8d5524;
 const HAIR = 0x161210;
-
-function vp(g: THREE.BufferGeometry, color: number, slot = 0, glow = 0) {
-  const out = g.index ? g.toNonIndexed() : g;
-  out.deleteAttribute('uv');
-  const n = out.getAttribute('position').count;
-  const c = new THREE.Color(color);
-  const col = new Float32Array(n * 3), sl = new Float32Array(n), gl = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    col[i * 3] = slot ? 1 : c.r; col[i * 3 + 1] = slot ? 1 : c.g; col[i * 3 + 2] = slot ? 1 : c.b;
-    sl[i] = slot; gl[i] = glow;
-  }
-  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  out.setAttribute('aSlot', new THREE.BufferAttribute(sl, 1));
-  out.setAttribute('aGlow', new THREE.BufferAttribute(gl, 1));
-  return out;
-}
 
 const box = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
 const cyl = (r0: number, r1: number, h: number, seg = 8) => new THREE.CylinderGeometry(r0, r1, h, seg);
@@ -240,6 +225,21 @@ function tractorGeometry() {
   return mergeGeometries(p)!;
 }
 
+/** Detailed models for vehicles near the camera. */
+const DETAIL: Record<Kind, () => THREE.BufferGeometry> = {
+  scooter: scooterDetail,
+  pillion: motorcycleDetail,
+  auto: autoDetail,
+  erick: erickDetail,
+  hatch: hatchDetail,
+  bus: busDetail,
+  truck: truckDetail,
+  tractor: tractorDetail,
+};
+/** Within this distance vehicles use the detailed model. */
+const DETAIL_RADIUS = 75;
+
+/** Simple block models for the distance. */
 const GEOMETRY: Record<Kind, () => THREE.BufferGeometry> = {
   scooter: () => twoWheelerGeometry(false),
   pillion: () => twoWheelerGeometry(true),
@@ -282,19 +282,14 @@ const segLen = (r: RoadSegment) => Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z);
 const BODY_RADIUS = 70;
 const FAR = 300;
 
-class KindMesh {
+/** One instanced mesh per level of detail for a vehicle kind. */
+class Lod {
   mesh: THREE.InstancedMesh;
   alt1: THREE.InstancedBufferAttribute;
   alt2: THREE.InstancedBufferAttribute;
   count = 0;
-  private m = new THREE.Matrix4();
-  private q = new THREE.Quaternion();
-  private s = new THREE.Vector3(1, 1, 1);
-  private e = new THREE.Euler();
 
-  constructor(scene: THREE.Scene, kind: Kind, mat: THREE.Material) {
-    const cap = KINDS[kind].cap;
-    const geo = GEOMETRY[kind]();
+  constructor(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, cap: number, shadow: boolean) {
     this.alt1 = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
     this.alt2 = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
     this.alt1.setUsage(THREE.DynamicDrawUsage);
@@ -306,22 +301,20 @@ class KindMesh {
     this.mesh.setColorAt(0, new THREE.Color(1, 1, 1));
     this.mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
-    this.mesh.castShadow = true;
+    this.mesh.castShadow = shadow;
     this.mesh.receiveShadow = true;
     this.mesh.count = 0;
-    scene.add(this.mesh);
+    parent.add(this.mesh);
   }
 
-  push(f: Flow, lean: number) {
-    if (this.count >= this.mesh.instanceMatrix.count) return;
+  push(m: THREE.Matrix4, f: Pick<Flow, 'paint' | 'alt1' | 'alt2'>) {
+    if (this.count >= this.mesh.instanceMatrix.count) return false;
     const i = this.count++;
-    this.e.set(0, f.yaw, lean, 'YXZ');
-    this.q.setFromEuler(this.e);
-    this.m.compose(f.pos, this.q, this.s);
-    this.mesh.setMatrixAt(i, this.m);
+    this.mesh.setMatrixAt(i, m);
     this.mesh.setColorAt(i, f.paint);
     this.alt1.setXYZ(i, f.alt1.r, f.alt1.g, f.alt1.b);
     this.alt2.setXYZ(i, f.alt2.r, f.alt2.g, f.alt2.b);
+    return true;
   }
 
   end() {
@@ -334,11 +327,42 @@ class KindMesh {
   }
 }
 
+class KindMesh {
+  near: Lod;
+  far: Lod;
+  private m = new THREE.Matrix4();
+  private q = new THREE.Quaternion();
+  private s = new THREE.Vector3(1, 1, 1);
+  private e = new THREE.Euler();
+
+  constructor(parent: THREE.Object3D, kind: Kind, mat: THREE.Material) {
+    const cap = KINDS[kind].cap;
+    this.near = new Lod(parent, DETAIL[kind](), mat, Math.min(cap, 60), true);
+    // Far vehicles are small on screen: their shadows are not worth a pass.
+    this.far = new Lod(parent, GEOMETRY[kind](), mat, cap, kind === 'bus' || kind === 'truck');
+  }
+
+  push(f: Flow, lean: number) {
+    this.e.set(0, f.yaw, lean, 'YXZ');
+    this.q.setFromEuler(this.e);
+    this.m.compose(f.pos, this.q, this.s);
+    if (f.dist < DETAIL_RADIUS && this.near.push(this.m, f)) return;
+    this.far.push(this.m, f);
+  }
+
+  end() {
+    this.near.end();
+    this.far.end();
+  }
+}
+
 export interface FlowObstacle {
   position: THREE.Vector3;
 }
 
 export class StreetTraffic {
+  /** Every flow vehicle, so the reflection probe can skip them in one go. */
+  readonly root = new THREE.Group();
   readonly flows: Flow[] = [];
   /** Vehicles wanted around the player (before time of day); set from the traffic setting. */
   target = 70;
@@ -358,7 +382,7 @@ export class StreetTraffic {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uNight = uNight;
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float aSlot;\nattribute float aGlow;\nattribute vec3 iAlt1;\nattribute vec3 iAlt2;\nvarying float vGlow;')
+        .replace('#include <common>', '#include <common>\nattribute float aSlot;\nattribute float aGlow;\nattribute float aSurf;\nattribute vec3 iAlt1;\nattribute vec3 iAlt2;\nvarying float vGlow;\nvarying float vSurf;')
         .replace('#include <color_vertex>', `
           vColor = vec4(1.0);
           vColor.rgb = color.rgb;
@@ -367,16 +391,49 @@ export class StreetTraffic {
           #endif
           if (aSlot > 1.5 && aSlot < 2.5) vColor.rgb = iAlt1;
           if (aSlot > 2.5) vColor.rgb = iAlt2;
-          vGlow = aGlow;`);
+          vGlow = aGlow;
+          vSurf = aSurf;`);
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;')
+        .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;\nvarying float vSurf;')
+        // Surfaces: paint (glossy), glass, chrome, and matte rubber / cloth / skin.
+        .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+          if (vSurf < 0.5) { roughnessFactor = 0.32; metalnessFactor = 0.3; }
+          else if (vSurf < 1.5) { roughnessFactor = 0.05; metalnessFactor = 0.1; }
+          else if (vSurf < 2.5) { roughnessFactor = 0.16; metalnessFactor = 1.0; }
+          else { roughnessFactor = 0.9; metalnessFactor = 0.0; }`)
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vGlow * (0.05 + uNight * 2.2);');
     };
-    mat.customProgramCacheKey = () => 'street-traffic';
-    for (const k of Object.keys(KINDS) as Kind[]) this.meshes[k] = new KindMesh(scene, k, mat);
+    mat.customProgramCacheKey = () => 'street-traffic-2';
+    scene.add(this.root);
+    for (const k of Object.keys(KINDS) as Kind[]) this.meshes[k] = new KindMesh(this.root, k, mat);
   }
 
   setStreet(s: StreetLifeHandles) { this.street = s; }
+
+  /** QA: detailed models in a row at `at`, three-quarter view to the camera looking along `facing`. */
+  showcase(at: THREE.Vector3, facing: THREE.Vector3, kinds: string[] = Object.keys(KINDS), seed = 1) {
+    const r = rng(seed);
+    const mat = this.meshes.auto.near.mesh.material as THREE.Material;
+    const group = new THREE.Group();
+    const across = new THREE.Vector3(facing.z, 0, -facing.x).normalize();
+    const list = kinds.filter((k): k is Kind => k in KINDS);
+    const total = list.reduce((a, k) => a + KINDS[k].hl * 2 + 0.8, 0);
+    let off = -total / 2;
+    const yaw = Math.atan2(across.x, across.z) + 0.45;
+    for (const k of list) {
+      const spec = KINDS[k];
+      const lod = new Lod(group, DETAIL[k](), mat, 1, true);
+      const pick = (a: number[]) => new THREE.Color(a[Math.floor(r() * a.length)]);
+      off += spec.hl + 0.4;
+      const pos = at.clone().addScaledVector(across, off);
+      pos.y = terrainHeight(pos.x, pos.z);
+      off += spec.hl + 0.4;
+      lod.push(new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), new THREE.Vector3(1, 1, 1)), { paint: pick(spec.paints), alt1: pick(spec.alt1), alt2: pick(spec.alt2) });
+      lod.end();
+    }
+    this.root.parent!.add(group);
+    return group;
+  }
 
   private dayFactor() {
     const h = this.hour;

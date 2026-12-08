@@ -120,6 +120,17 @@ Press **`** during play, type a code, press Enter (or use the phone's **Codes** 
   autos weave past slower traffic, everyone brakes for people crossing and honks when blocked, and
   there are morning and evening rush hours. The ones near you are solid, so you can't drive through
   them.
+- **Detailed vehicle models:** within about 75 m every street vehicle switches to a detailed model
+  (`src/ai/flowModels.ts`), built from bevelled side profiles with real wheel arches:
+  - an Activa-style scooter and a Splendor-style motorcycle with spoked wheels;
+  - a CNG auto with its canvas hood and an e-rickshaw with back-to-back benches;
+  - a hatchback with a tinted glasshouse and alloys, and a roadways bus with a roof carrier and ladder;
+  - a decorated goods truck with its crown, plank body and roped tarp, and a tractor with treaded tyres
+    towing a loaded trolley.
+
+  They have mirrors, indicators, white or yellow number plates and riders in helmets. Glass, chrome
+  and rubber each get their own finish, and lamps glow at night. Further out, cheap block models
+  take over.
 - **Day/night and weather:** a 16-minute day, procedural sky with clouds and stars, sun and moon
   shadows, lit windows and street lamps at night, and clear / cloudy / rain / fog weather. In rain
   the roads and kerbs darken and puddles form that mirror the street lights and sky.

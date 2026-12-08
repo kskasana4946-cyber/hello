@@ -303,9 +303,13 @@ export class Pedestrians {
   private segCache: { x: number; z: number; segs: RoadSegment[] } | null = null;
   private lastFocus = new THREE.Vector3(1e9, 0, 1e9);
 
-  constructor(private physics: Physics, private scene: THREE.Scene) {
+  /** Everyone in the crowd (near and far), so the reflection probe can skip them in one go. */
+  readonly root = new THREE.Group();
+
+  constructor(private physics: Physics, scene: THREE.Scene) {
     this.far = { man: new FarCrowd('man', 900, this.uTime), woman: new FarCrowd('woman', 700, this.uTime) };
-    scene.add(this.far.man.mesh, this.far.woman.mesh);
+    this.root.add(this.far.man.mesh, this.far.woman.mesh);
+    scene.add(this.root);
   }
 
   /** Shop fronts, carts and how busy each street is (from the street-life builder). */
@@ -540,7 +544,7 @@ export class Pedestrians {
         if (this.poolSize.man + this.poolSize.woman >= budget + 6) continue;
         h = new Humanoid({ body: p.body as BodyKind, skin: p.skin, top: p.top, bottom: p.bottom, hair: 0 });
         this.poolSize[p.body]++;
-        this.scene.add(h.root);
+        this.root.add(h.root);
       }
       h.plainClothes();
       h.setOutfit(p.top, p.bottom);

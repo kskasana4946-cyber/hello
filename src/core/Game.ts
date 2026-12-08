@@ -1181,7 +1181,7 @@ export class Game implements StoryHost {
     this.updateCamera(dt);
     // The reflection probe sits over the player: keep the player, their car and particles out of it.
     this.probeHidden.length = 0;
-    this.probeHidden.push(this.player.model.root, ...this.particles.objects);
+    this.probeHidden.push(this.player.model.root, ...this.particles.objects, this.peds.root, this.flow.root);
     if (this.driving) this.probeHidden.push(this.driving.car.visual.root);
     this.env.probeHidden = this.probeHidden;
     this.renderer.info.reset();
@@ -1578,6 +1578,16 @@ export class Game implements StoryHost {
       this.scene.add(h.root);
       h.update(0.016);
     }
+  }
+
+  /** QA: detailed traffic models parked in a row `dist` metres in front of the camera. */
+  debugVehicles(kinds?: string[], dist = 9, seed = 1) {
+    const f = new THREE.Vector3();
+    this.camera.getWorldDirection(f);
+    f.y = 0;
+    f.normalize();
+    const at = this.camera.position.clone().addScaledVector(f, dist);
+    return this.flow.showcase(at, f, kinds, seed).children.length;
   }
 
   /** Interior ids with their outside door step and inside origin. */
