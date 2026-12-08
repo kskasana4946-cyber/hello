@@ -150,11 +150,13 @@ try {
 
   // Walk back to the car (parked at the kerb) and deliver.
   cp = await courier();
-  // A passing traffic car can be the nearest one for a moment: only press E on the hatchback's prompt.
-  for (let i = 0; i < 4; i++) {
-    await tp(cp[0] + L.warehouse.nx * 2.2, cp[1] + L.warehouse.nz * 2.2, Math.atan2(-L.warehouse.nx, -L.warehouse.nz));
-    s = await until((s) => (s.prompt ?? '').startsWith('Drive the'), 6000);
-    if ((s.prompt ?? '').startsWith('Drive the')) break;
+  // Stand beside the hatchback on an open side (a kerbside lamp post can sit right where the teleport lands),
+  // and only press E on the hatchback's own prompt (a passing traffic car can be nearer for a moment).
+  for (const [ox, oz] of [[-L.warehouse.nx, -L.warehouse.nz], [L.warehouse.nz, -L.warehouse.nx], [-L.warehouse.nz, L.warehouse.nx], [L.warehouse.nx, L.warehouse.nz]]) {
+    cp = await courier();
+    await tp(cp[0] + ox * 2.2, cp[1] + oz * 2.2, Math.atan2(-ox, -oz));
+    s = await until((s) => (s.prompt ?? '').includes('Drive the'), 6000);
+    if ((s.prompt ?? '').includes('Drive the')) break;
   }
   await press('KeyE');
   s = await until((s) => !!s.driving, 8000);
