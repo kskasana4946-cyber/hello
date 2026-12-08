@@ -96,6 +96,20 @@ Press **`** during play, type a code, press Enter (or use the phone's **Codes** 
   residential lanes, service roads), the RIICO industrial area, towers, houses with rooftop water
   tanks, shop fronts with signboards, kerbs painted black and yellow, street lights, power lines,
   neem trees and ponds. The Aravalli foothills rise beyond the edge of the map.
+- **Living streets:** about 2,000 shops line the main roads and market streets in rows, the way
+  Bhiwadi's bazaars do: open fronts with goods on the shelves, a shopkeeper at the counter, rolled
+  shutters, tarps and tin awnings, Hindi and English signboards, and lights that come on at dusk.
+  Between them stand vegetable handcarts, parked scooters, stray cows, hoardings and rooftop water
+  tanks. **Hundreds of people** walk the footpaths, stop at shop fronts, shop and chat in twos, and
+  cross the road wherever they like. The nearest ~30 are full animated characters, and the rest are
+  instanced figures dressed in the same clothes. Busy streets and evenings are crowded, while late
+  nights are quiet.
+- **Indian traffic:** besides the physics cars, about 75 vehicles flow around you: scooters and
+  motorcycles (many with a pillion rider sitting side-saddle), CNG autos and e-rickshaws full of
+  passengers, hatchbacks, roadways buses, painted goods trucks and tractor-trolleys. Two-wheelers and
+  autos weave past slower traffic, everyone brakes for people crossing and honks when blocked, and
+  there are morning and evening rush hours. The ones near you are solid, so you can't drive through
+  them.
 - **Day/night and weather:** a 16-minute day, procedural sky with clouds and stars, sun and moon
   shadows, lit windows and street lamps at night, and clear / cloudy / rain / fog weather. In rain
   the roads and kerbs darken and puddles form that mirror the street lights and sky.
@@ -112,7 +126,7 @@ Press **`** during play, type a code, press Enter (or use the phone's **Codes** 
   Centre lobby. Walk up to a door with a canopy and lamp and press **E**. Furniture is solid; chairs
   and parcels are rigid bodies you can shove and knock over. You can sleep (saves), eat, drink chai
   and buy first aid inside. See [`docs/INTERIORS.md`](docs/INTERIORS.md) for the research behind each room.
-- **Sound:** a live soundscape: traffic hum and distant horns by day, crickets and dog barks at
+- **Sound:** a live soundscape: traffic hum and horns from the vehicles around you, a crowd murmur that swells in busy markets, crickets and dog barks at
   night, rain patter and thunder in storms, all muffled indoors or in a car, and a sound bed per room
   (fans, kitchen sizzle, office typing, warehouse clanks).
 - **Story:** three playable chapters. Chapter 1, “Wrong Package”: a triple-rate rush job, a case nobody

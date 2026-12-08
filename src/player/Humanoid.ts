@@ -45,6 +45,7 @@ function softTint(hex: number, amount: number) {
 function recolourOutfit(m: THREE.MeshStandardMaterial, top: number, bottom: number) {
   const uTop = { value: softTint(top, 0.85) };
   const uBottom = { value: softTint(bottom, 0.85) };
+  m.userData.outfit = { uTop, uBottom };
   m.customProgramCacheKey = () => 'outfit-recolour';
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uOutfitTop = uTop;
@@ -89,6 +90,19 @@ export class Humanoid {
   /** Skip animation updates (set by managers for distant people). */
   lodSkip = 0;
   private lodClock = 0;
+  /** Materials whose colours carry the outfit, so pooled crowd people can change clothes. */
+  private outfit: { top: THREE.Color[]; bottom: THREE.Color[]; hat: { mesh: THREE.Mesh; color: THREE.Color }[] } = { top: [], bottom: [], hat: [] };
+
+  /** Re-dress this person (crowd pooling): top and bottom colours, optional headwear. */
+  setOutfit(top: number, bottom: number, hat?: number) {
+    const man = this.body !== 'woman';
+    for (const c of this.outfit.top) c.copy(softTint(top, man ? 0.75 : 0.85));
+    for (const c of this.outfit.bottom) c.copy(softTint(bottom, man ? 0.7 : 0.85));
+    for (const h of this.outfit.hat) {
+      h.mesh.visible = hat !== undefined;
+      if (hat !== undefined) h.color.copy(softTint(hat, 0.7));
+    }
+  }
 
   constructor(look: HumanoidLook) {
     this.body = bodyFor(look);
@@ -108,8 +122,12 @@ export class Humanoid {
         const mt = m.material as THREE.MeshStandardMaterial;
         if (mt.name === 'Wolf3D_Headwear' && (look.bareHead || look.hat === undefined)) m.visible = false;
         if (tints[mt.name]) {
-          m.material = mt.clone();
-          (m.material as THREE.MeshStandardMaterial).color.copy(tints[mt.name]);
+          const nm = mt.clone();
+          nm.color.copy(tints[mt.name]);
+          m.material = nm;
+          if (mt.name === 'Wolf3D_Outfit_Top') this.outfit.top.push(nm.color);
+          else if (mt.name === 'Wolf3D_Outfit_Bottom') this.outfit.bottom.push(nm.color);
+          else if (mt.name === 'Wolf3D_Headwear') this.outfit.hat.push({ mesh: m, color: nm.color });
         }
       });
     } else if (this.body === 'woman') {
@@ -121,7 +139,12 @@ export class Humanoid {
         if (!m.isMesh) return;
         const mt = (m.material as THREE.MeshStandardMaterial).clone();
         if (look.bag) mt.color.copy(tint);
-        else recolourOutfit(mt, look.top, look.bottom || 0x34495e);
+        else {
+          recolourOutfit(mt, look.top, look.bottom || 0x34495e);
+          const o = mt.userData.outfit as { uTop: { value: THREE.Color }; uBottom: { value: THREE.Color } };
+          this.outfit.top.push(o.uTop.value);
+          this.outfit.bottom.push(o.uBottom.value);
+        }
         m.material = mt;
       });
     }

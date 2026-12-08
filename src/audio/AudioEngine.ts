@@ -30,6 +30,10 @@ export class AudioEngine {
   private outFilter!: BiquadFilterNode;
   private inBus!: GainNode;
   private trafficGain!: GainNode;
+  private crowdGain!: GainNode;
+  private engineHumGain!: GainNode;
+  /** 0..1 how busy the street around the listener is (people, shops) and how much traffic is near. */
+  street = { crowd: 0, traffic: 0 };
   private cricketGain!: GainNode;
   private patterGain!: GainNode;
   private patterFilter!: BiquadFilterNode;
@@ -199,6 +203,43 @@ export class AudioEngine {
     trF.frequency.value = 220;
     trF.Q.value = 0.6;
     tr.connect(trF).connect(this.trafficGain).connect(this.outBus);
+    // Market crowd: many voices blur into a speech-band murmur that swells and falls.
+    this.crowdGain = ctx.createGain();
+    this.crowdGain.gain.value = 0;
+    for (const [fq, rate, pan] of [[520, 0.31, -0.5], [900, 0.47, 0.45], [1350, 0.23, 0]] as const) {
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.frequency.value = fq;
+      f.Q.value = 1.4;
+      const g = ctx.createGain();
+      g.gain.value = 0.6;
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = rate;
+      const lg = ctx.createGain();
+      lg.gain.value = 0.35;
+      lfo.connect(lg).connect(g.gain);
+      lfo.start();
+      const p = ctx.createStereoPanner();
+      p.pan.value = pan;
+      this.loop(this.noiseBuf, 0.9 + Math.random() * 0.2).connect(f).connect(g).connect(p).connect(this.crowdGain);
+    }
+    this.crowdGain.connect(this.outBus);
+    // Two-stroke and CNG engines puttering past close by: a buzzy low band that follows traffic.
+    this.engineHumGain = ctx.createGain();
+    this.engineHumGain.gain.value = 0;
+    const eh = ctx.createOscillator();
+    eh.type = 'sawtooth';
+    eh.frequency.value = 58;
+    const ehLfo = ctx.createOscillator();
+    ehLfo.frequency.value = 0.37;
+    const ehLfoG = ctx.createGain();
+    ehLfoG.gain.value = 9;
+    ehLfo.connect(ehLfoG).connect(eh.frequency);
+    const ehF = ctx.createBiquadFilter();
+    ehF.type = 'lowpass';
+    ehF.frequency.value = 420;
+    eh.connect(ehF).connect(this.engineHumGain).connect(this.outBus);
+    eh.start(); ehLfo.start();
     // Crickets: a 4.6 kHz tone gated in chirps by a fast square LFO, slowly swelling.
     this.cricketGain = ctx.createGain();
     this.cricketGain.gain.value = 0;
@@ -311,7 +352,9 @@ export class AudioEngine {
     const day = 1 - night;
     this.outFilter.frequency.setTargetAtTime(inside ? 520 : inCar ? 2400 : 18000, t, 0.15);
     this.outBus.gain.setTargetAtTime(inside ? 0.45 : inCar ? 0.6 : 1, t, 0.15);
-    this.trafficGain.gain.setTargetAtTime((0.05 + day * 0.07) * (1 - rain * 0.3), t, 1);
+    this.trafficGain.gain.setTargetAtTime((0.05 + day * 0.07 + this.street.traffic * 0.05) * (1 - rain * 0.3), t, 1);
+    this.crowdGain.gain.setTargetAtTime(this.street.crowd * 0.022 * (1 - rain * 0.6) * (inside ? 0.4 : 1), t, 1.2);
+    this.engineHumGain.gain.setTargetAtTime(this.street.traffic * 0.012, t, 0.8);
     this.cricketGain.gain.setTargetAtTime(night > 0.5 ? 0.006 * (night - 0.5) * 2 * (1 - rain) : 0, t, 1.5);
     this.patterGain.gain.setTargetAtTime(rain * (inside ? 0.05 : 0.035), t, 0.6);
     this.patterFilter.frequency.setTargetAtTime(inside ? 380 : 1100, t, 0.3);
@@ -347,13 +390,26 @@ export class AudioEngine {
     node.connect(p).connect(outdoor ? this.outBus : this.inBus);
   }
 
-  private distantHorn() {
+  /** Horns from street traffic around the listener (world positions). */
+  hornsAt(points: THREE.Vector3[]) {
+    if (!this.ctx || !this.camera || !points.length) return;
+    const cam = this.camera.getWorldPosition(new THREE.Vector3());
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.getWorldQuaternion(new THREE.Quaternion()));
+    for (const p of points.slice(0, 2)) {
+      const d = p.distanceTo(cam);
+      if (d > 90) continue;
+      const rel = p.clone().sub(cam).normalize();
+      this.distantHorn(clamp(0.05 * 12 / Math.max(12, d), 0.004, 0.05), clamp(rel.dot(right), -0.9, 0.9), d < 30 ? 2600 : 1400);
+    }
+  }
+
+  private distantHorn(level = 0.006 + Math.random() * 0.006, pan = Math.random() * 2 - 1, cutoff = 900) {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
     const g = ctx.createGain();
     const f = ctx.createBiquadFilter();
     f.type = 'lowpass';
-    f.frequency.value = 900;
+    f.frequency.value = cutoff;
     const base = 330 + Math.random() * 160;
     const len = 0.18 + Math.random() * 0.5;
     const beeps = Math.random() < 0.4 ? 2 : 1;
@@ -368,12 +424,12 @@ export class AudioEngine {
     g.gain.setValueAtTime(0, t);
     for (let i = 0; i < beeps; i++) {
       const s = t + i * (len + 0.12);
-      g.gain.linearRampToValueAtTime(0.006 + Math.random() * 0.006, s + 0.02);
-      g.gain.setValueAtTime(0.006, s + len);
+      g.gain.linearRampToValueAtTime(level, s + 0.02);
+      g.gain.setValueAtTime(level, s + len);
       g.gain.linearRampToValueAtTime(0, s + len + 0.04);
     }
     f.connect(g);
-    this.toBus(g, true, Math.random() * 2 - 1);
+    this.toBus(g, true, pan);
   }
 
   private bark() {

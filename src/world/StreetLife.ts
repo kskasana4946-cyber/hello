@@ -1,0 +1,501 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { rng } from '../core/math';
+import type { Physics } from '../physics/Physics';
+import {
+  BUILDINGS, LOCATIONS, PLAY_HALF, ROAD_WAYS, addGeneratedBuilding, buildingsNear, districtAt, insideBuilding, isIndustrial, onRoad, terrainHeight,
+} from './CityLayout';
+import { HOARDINGS, R, SHOP_SIGNS, hoardingTexture, streetAtlas, uvRect, type Rect } from './streetAtlas';
+
+/**
+ * Street life that the map data does not have: the rows of small shops that line almost every
+ * road in Bhiwadi (open shutters, painted boards, goods stacked to the ceiling, tarp awnings,
+ * flats above), with handcarts, parked two-wheelers, cows, hoardings and rooftop water tanks.
+ *
+ * Shops go only on free frontage (no mapped building, road, pond or story lot), more of them where
+ * the satellite footprints are dense. Each shop is registered as a building so trees, lamps and
+ * the minimap respect it, and it gets a collider. All shops share one atlas material and are
+ * merged per 400 m cell so the camera only draws the cells it can see.
+ */
+
+export interface StreetSpot {
+  x: number;
+  z: number;
+  /** Direction a person standing here faces. */
+  heading: number;
+  kind: 'shop' | 'vendor' | 'shopper';
+}
+
+export interface StreetLifeHandles {
+  spots: StreetSpot[];
+  shopCount: number;
+  /** 0..1, how busy the street is around (x, z): shops per cell, normalised. */
+  busyness: (x: number, z: number) => number;
+}
+
+type V3 = THREE.Vector3;
+const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+
+class Geo {
+  pos: number[] = [];
+  nor: number[] = [];
+  uv: number[] = [];
+  col: number[] = [];
+  glow: number[] = [];
+  idx: number[] = [];
+
+  /** Quad p0..p3 counter-clockwise as seen from the side it faces. */
+  quad(p0: V3, p1: V3, p2: V3, p3: V3, uv: [number, number, number, number], c: THREE.Color, glow = 0) {
+    const n = new THREE.Vector3().subVectors(p1, p0).cross(new THREE.Vector3().subVectors(p3, p0)).normalize();
+    const b = this.pos.length / 3;
+    const [u0, v0, u1, v1] = uv;
+    const uvs = [u0, v0, u1, v0, u1, v1, u0, v1];
+    [p0, p1, p2, p3].forEach((p, i) => {
+      this.pos.push(p.x, p.y, p.z);
+      this.nor.push(n.x, n.y, n.z);
+      this.uv.push(uvs[i * 2], uvs[i * 2 + 1]);
+      this.col.push(c.r, c.g, c.b);
+      this.glow.push(glow);
+    });
+    this.idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+  }
+
+  build() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('aGlow', new THREE.Float32BufferAttribute(this.glow, 1));
+    g.setIndex(this.idx);
+    g.computeBoundingSphere();
+    return g;
+  }
+}
+
+/** A shop's local frame: `a` along the road, `o` away from it, `y` up from the ground. */
+class Frame {
+  constructor(readonly ox: number, readonly oz: number, readonly gy: number, readonly ux: number, readonly uz: number, readonly nx: number, readonly nz: number) {}
+  p(a: number, o: number, y: number) {
+    return v(this.ox + this.ux * a + this.nx * o, this.gy + y, this.oz + this.uz * a + this.nz * o);
+  }
+}
+
+const PASTELS = [0xf2d7a6, 0xf5b7b1, 0xaed6f1, 0xa9dfbf, 0xf9e79f, 0xe8daef, 0xfadbd8, 0xd6eaf8, 0xf0e6d2, 0xffffff, 0xe59866, 0xd5f5e3, 0xfdebd0, 0xc39bd3];
+const WHITE = new THREE.Color(1, 1, 1);
+const CONCRETE = new THREE.Color(0xb8b2a6);
+
+/** Vertical face looking toward `-n` (the road) or along any horizontal normal, viewed upright. */
+function vface(g: Geo, f: Frame, side: 'front' | 'back' | 'left' | 'right', a0: number, a1: number, o0: number, o1: number, y0: number, y1: number, uv: [number, number, number, number], c: THREE.Color, glow = 0) {
+  // Corners listed bottom-left, bottom-right, top-right, top-left as seen from outside that face.
+  if (side === 'front') g.quad(f.p(a1, o0, y0), f.p(a0, o0, y0), f.p(a0, o0, y1), f.p(a1, o0, y1), uv, c, glow);
+  else if (side === 'back') g.quad(f.p(a0, o1, y0), f.p(a1, o1, y0), f.p(a1, o1, y1), f.p(a0, o1, y1), uv, c, glow);
+  else if (side === 'left') g.quad(f.p(a0, o0, y0), f.p(a0, o1, y0), f.p(a0, o1, y1), f.p(a0, o0, y1), uv, c, glow);
+  else g.quad(f.p(a1, o1, y0), f.p(a1, o0, y0), f.p(a1, o0, y1), f.p(a1, o1, y1), uv, c, glow);
+}
+
+/** Horizontal face (up or down). */
+function hface(g: Geo, f: Frame, up: boolean, a0: number, a1: number, o0: number, o1: number, y: number, uv: [number, number, number, number], c: THREE.Color, glow = 0) {
+  const p0 = f.p(a0, o0, y), p1 = f.p(a1, o0, y), p2 = f.p(a1, o1, y), p3 = f.p(a0, o1, y);
+  const n = new THREE.Vector3().subVectors(p1, p0).cross(new THREE.Vector3().subVectors(p3, p0));
+  if ((n.y > 0) === up) g.quad(p0, p1, p2, p3, uv, c, glow);
+  else g.quad(p0, p3, p2, p1, uv, c, glow);
+}
+
+/** Sub-rectangle of the plaster region, so dirt at the bottom of the texture lands at the bottom of the wall. */
+function plasterUV(a0: number, a1: number, y0: number, y1: number, W: number, H: number): [number, number, number, number] {
+  const [x, y, w, h] = R.plaster;
+  const sub: Rect = [x + (a0 / W) * w, y + (1 - y1 / H) * h, ((a1 - a0) / W) * w, ((y1 - y0) / H) * h];
+  return uvRect(sub, 0.5);
+}
+
+interface ShopSpec { f: Frame; a0: number; W: number; o0: number; D: number; storeys: number; open: boolean; awning: number; sign: number; color: THREE.Color; balcony: boolean; rnd: () => number }
+
+/** Emit one shop unit into the geometry. Returns its total height. */
+function emitShop(g: Geo, s: ShopSpec) {
+  const { f, a0, W, o0, D, storeys, open, awning, sign, color, balcony, rnd } = s;
+  const a1 = a0 + W, o1 = o0 + D;
+  const H1 = 3.3;
+  const H = H1 + (storeys - 1) * 3.1;
+  const top = H + 0.6;
+  const kind = SHOP_SIGNS[sign].kind;
+  // Plinth step in front (chabutra), and the roof.
+  hface(g, f, true, a0, a1, o0 - 0.8, o0, 0.2, uvRect(R.floor), CONCRETE);
+  vface(g, f, 'front', a0, a1, o0 - 0.8, o0, 0, 0.2, uvRect(R.floor), CONCRETE.clone().multiplyScalar(0.8));
+  vface(g, f, 'left', a0, a1, o0 - 0.8, o0, 0, 0.2, uvRect(R.floor), CONCRETE.clone().multiplyScalar(0.8));
+  vface(g, f, 'right', a0, a1, o0 - 0.8, o0, 0, 0.2, uvRect(R.floor), CONCRETE.clone().multiplyScalar(0.8));
+  hface(g, f, true, a0, a1, o0, o1, H, uvRect(R.floor), CONCRETE.clone().multiplyScalar(0.7));
+  // Side and back walls, full height, with the roof parapet.
+  vface(g, f, 'left', a0, a1, o0, o1, 0, top, plasterUV(0, 1, 0, top, 1, top), color);
+  vface(g, f, 'right', a0, a1, o0, o1, 0, top, plasterUV(0, 1, 0, top, 1, top), color);
+  vface(g, f, 'back', a0, a1, o0, o1, 0, top, plasterUV(0, W, 0, top, W, top), color);
+  vface(g, f, 'front', a0, a1, o0, o1, H, top, plasterUV(0, W, H, top, W, top), color);
+  // Ground floor front: pillars, lintel with the signboard, shop opening.
+  const ox0 = a0 + 0.3, ox1 = a1 - 0.3, oy = 2.6;
+  vface(g, f, 'front', a0, ox0, o0, o1, 0.2, H1, plasterUV(0, 0.3, 0.2, H1, W, H), color);
+  vface(g, f, 'front', ox1, a1, o0, o1, 0.2, H1, plasterUV(W - 0.3, W, 0.2, H1, W, H), color);
+  vface(g, f, 'front', ox0, ox1, o0, o1, oy, H1, plasterUV(0.3, W - 0.3, oy, H1, W, H), color);
+  // Signboard proud of the lintel, lit at night.
+  const so = o0 - 0.1;
+  vface(g, f, 'front', a0 + 0.08, a1 - 0.08, so, o0, oy + 0.03, H1 - 0.04, uvRect(R.signs[sign]), WHITE, 0.45);
+  hface(g, f, true, a0 + 0.08, a1 - 0.08, so, o0, H1 - 0.04, uvRect(R.floor), color);
+  hface(g, f, false, a0 + 0.08, a1 - 0.08, so, o0, oy + 0.03, uvRect(R.floor), color);
+  if (open) {
+    const rd = Math.min(D - 0.6, 3.6);
+    vface(g, f, 'front', ox0, ox1, o0 + rd, o1, 0.2, oy, uvRect(R.goods[kind]), WHITE, 0.55);
+    // Inside walls face inward: the left wall of the recess is seen from its right side.
+    vface(g, f, 'right', ox0 - (ox1 - ox0), ox0, o0, o0 + rd, 0.2, oy, uvRect(R.sideShelf), WHITE, 0.45);
+    vface(g, f, 'left', ox1, ox1 + (ox1 - ox0), o0, o0 + rd, 0.2, oy, uvRect(R.sideShelf), WHITE, 0.45);
+    hface(g, f, true, ox0, ox1, o0, o0 + rd, 0.2, uvRect(R.floor), WHITE, 0.15);
+    hface(g, f, false, ox0, ox1, o0, o0 + rd, oy, uvRect(R.ceiling), WHITE, 1.0);
+    // Counter across most of the front, and the rolled-up shutter in its box.
+    const ca0 = ox0 + (ox1 - ox0) * (rnd() < 0.5 ? 0.0 : 0.35), ca1 = ca0 + (ox1 - ox0) * 0.65;
+    const co0 = o0 + 0.7, co1 = o0 + 1.25;
+    vface(g, f, 'front', ca0, ca1, co0, co1, 0.2, 1.15, uvRect(R.counter[kind]), WHITE, 0.25);
+    hface(g, f, true, ca0, ca1, co0, co1, 1.15, uvRect(R.counter[kind]), WHITE.clone().multiplyScalar(0.8), 0.2);
+    vface(g, f, 'left', ca0, ca1, co0, co1, 0.2, 1.15, uvRect(R.counter[kind]), WHITE.clone().multiplyScalar(0.7));
+    vface(g, f, 'right', ca0, ca1, co0, co1, 0.2, 1.15, uvRect(R.counter[kind]), WHITE.clone().multiplyScalar(0.7));
+    vface(g, f, 'front', ox0, ox1, o0 - 0.06, o0, oy - 0.28, oy, uvRect(R.shutter), WHITE.clone().multiplyScalar(0.85));
+    hface(g, f, false, ox0, ox1, o0 - 0.06, o0, oy - 0.28, uvRect(R.shutter), WHITE.clone().multiplyScalar(0.6));
+  } else {
+    vface(g, f, 'front', ox0, ox1, o0 + 0.05, o1, 0.2, oy, uvRect(rnd() < 0.2 ? R.shutterAd : R.shutter), WHITE);
+  }
+  // Awning: tarp or tin, sloping down toward the road.
+  if (awning > 0) {
+    const uv = uvRect(awning === 1 ? R.tarpStripe : awning === 2 ? R.tarpBlue : R.tin);
+    const p0 = f.p(a1, o0 - 1.3, oy - 0.38), p1 = f.p(a0, o0 - 1.3, oy - 0.38), p2 = f.p(a0, o0 - 0.1, oy - 0.02), p3 = f.p(a1, o0 - 0.1, oy - 0.02);
+    g.quad(p0, p1, p2, p3, uv, WHITE);
+    g.quad(p1, p0, p3, p2, uv, WHITE.clone().multiplyScalar(0.7));
+  }
+  // Upper floors: windows, and a balcony on the first floor of some.
+  for (let k = 1; k < storeys; k++) {
+    const y0 = H1 + (k - 1) * 3.1, y1 = y0 + 3.1;
+    vface(g, f, 'front', a0, a1, o0, o1, y0, y1, plasterUV(0, W, y0, y1, W, H), color);
+    const nW = W > 4.8 ? 2 : 1;
+    for (let i = 0; i < nW; i++) {
+      const cx = a0 + (W * (i + 0.5)) / nW, ww = 1.2;
+      vface(g, f, 'front', cx - ww / 2, cx + ww / 2, o0 - 0.03, o1, y0 + 0.9, y0 + 2.3, uvRect(rnd() < 0.5 ? R.window : R.window2), WHITE, rnd() < 0.55 ? 0.35 : 0);
+    }
+    if (k === 1 && balcony) {
+      const bo = o0 - 0.9;
+      hface(g, f, true, a0 + 0.1, a1 - 0.1, bo, o0, y0 + 0.12, uvRect(R.floor), CONCRETE);
+      hface(g, f, false, a0 + 0.1, a1 - 0.1, bo, o0, y0 - 0.05, uvRect(R.floor), CONCRETE.clone().multiplyScalar(0.7));
+      const pc = color.clone().multiplyScalar(0.92);
+      vface(g, f, 'front', a0 + 0.1, a1 - 0.1, bo, o0, y0 - 0.05, y0 + 1.0, plasterUV(0, W, y0, y0 + 1, W, H), pc);
+      vface(g, f, 'back', a0 + 0.1, a1 - 0.1, bo, bo + 0.08, y0 + 0.12, y0 + 1.0, plasterUV(0, W, y0, y0 + 1, W, H), pc.clone().multiplyScalar(0.85));
+      vface(g, f, 'left', a0 + 0.1, a1 - 0.1, bo, o0, y0 - 0.05, y0 + 1.0, plasterUV(0, 1, 0, 1, 1, 1), pc);
+      vface(g, f, 'right', a0 + 0.1, a1 - 0.1, bo, o0, y0 - 0.05, y0 + 1.0, plasterUV(0, 1, 0, 1, 1, 1), pc);
+    }
+  }
+  return H;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Props: low-poly merged geometries with baked vertex colours (instance colour tints the "paint").
+// ---------------------------------------------------------------------------------------------
+
+function part(g: THREE.BufferGeometry, color: number, paint = false) {
+  const n = g.getAttribute('position').count;
+  const c = new THREE.Color(color);
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { arr[i * 3] = paint ? 1 : c.r; arr[i * 3 + 1] = paint ? 1 : c.g; arr[i * 3 + 2] = paint ? 1 : c.b; }
+  const out = g.index ? g.toNonIndexed() : g;
+  out.deleteAttribute('uv');
+  if (out.getAttribute('position').count !== n) {
+    const m = out.getAttribute('position').count;
+    const a2 = new Float32Array(m * 3);
+    for (let i = 0; i < m; i++) { a2[i * 3] = paint ? 1 : c.r; a2[i * 3 + 1] = paint ? 1 : c.g; a2[i * 3 + 2] = paint ? 1 : c.b; }
+    out.setAttribute('color', new THREE.BufferAttribute(a2, 3));
+  } else out.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return out;
+}
+
+/** Scooter / motorcycle, about 1.8 m long, facing +Z, origin on the ground. */
+function bikeGeometry() {
+  const parts: THREE.BufferGeometry[] = [];
+  for (const z of [-0.62, 0.62]) {
+    parts.push(part(new THREE.TorusGeometry(0.27, 0.08, 6, 12).rotateY(Math.PI / 2).translate(0, 0.33, z), 0x151515));
+    parts.push(part(new THREE.CylinderGeometry(0.12, 0.12, 0.06, 8).rotateZ(Math.PI / 2).translate(0, 0.33, z), 0x9a9a9a));
+  }
+  parts.push(part(new THREE.BoxGeometry(0.28, 0.32, 1.0).translate(0, 0.55, -0.1), 0, true)); // body / tank
+  parts.push(part(new THREE.BoxGeometry(0.3, 0.1, 0.7).translate(0, 0.78, -0.25), 0x1b1b1b)); // seat
+  parts.push(part(new THREE.BoxGeometry(0.18, 0.45, 0.12).rotateX(-0.35).translate(0, 0.62, 0.55), 0, true)); // front fork cover
+  parts.push(part(new THREE.CylinderGeometry(0.02, 0.02, 0.7, 5).rotateZ(Math.PI / 2).translate(0, 1.0, 0.5), 0x222222)); // handlebar
+  parts.push(part(new THREE.BoxGeometry(0.16, 0.12, 0.08).translate(0, 0.9, 0.66), 0xf4f6f6)); // headlamp
+  parts.push(part(new THREE.CylinderGeometry(0.04, 0.05, 0.5, 6).rotateX(Math.PI / 2).translate(0.16, 0.32, -0.55), 0x888888)); // exhaust
+  return mergeGeometries(parts)!;
+}
+
+/** Vegetable handcart (thela) with a heap of produce, facing +Z. */
+function cartGeometry() {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(part(new THREE.BoxGeometry(0.95, 0.12, 1.8).translate(0, 0.78, 0), 0x6e4b2a));
+  parts.push(part(new THREE.BoxGeometry(1.0, 0.16, 0.06).translate(0, 0.9, 0.9), 0x5a3d22));
+  parts.push(part(new THREE.BoxGeometry(1.0, 0.16, 0.06).translate(0, 0.9, -0.9), 0x5a3d22));
+  for (const sx of [-0.52, 0.52]) parts.push(part(new THREE.TorusGeometry(0.33, 0.05, 6, 14).rotateY(Math.PI / 2).translate(sx, 0.36, 0.25), 0x2b2b2b));
+  parts.push(part(new THREE.CylinderGeometry(0.03, 0.03, 1.2, 5).rotateZ(Math.PI / 2).translate(0, 0.36, 0.25), 0x444444));
+  parts.push(part(new THREE.CylinderGeometry(0.03, 0.03, 0.75, 5).translate(0, 0.38, -0.8), 0x444444));
+  // Produce: three mounds in the instance colour and two fixed colours.
+  parts.push(part(new THREE.SphereGeometry(0.42, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.55, 1.1).translate(0, 0.84, -0.4), 0, true));
+  parts.push(part(new THREE.SphereGeometry(0.36, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2).scale(1.1, 0.6, 1).translate(0, 0.84, 0.35), 0x2e8b3a));
+  parts.push(part(new THREE.SphereGeometry(0.22, 7, 4, 0, Math.PI * 2, 0, Math.PI / 2).scale(1.5, 0.7, 0.8).translate(0.15, 0.84, 0.0), 0xe67e22));
+  // Weighing scale on a pole and a sun umbrella.
+  parts.push(part(new THREE.CylinderGeometry(0.025, 0.025, 1.7, 5).translate(0.4, 1.7, 0.85), 0x555555));
+  parts.push(part(new THREE.ConeGeometry(1.0, 0.45, 8, 1, true).translate(0.4, 2.55, 0.85), 0, true));
+  return mergeGeometries(parts)!;
+}
+
+/** Cow, standing, facing +Z (about 2 m long, 1.35 m at the hump). */
+function cowGeometry() {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(part(new THREE.CapsuleGeometry(0.36, 1.1, 4, 8).rotateX(Math.PI / 2).scale(0.95, 1.05, 1).translate(0, 1.0, 0), 0, true));
+  parts.push(part(new THREE.SphereGeometry(0.22, 8, 6).scale(0.9, 1, 1.2).translate(0, 1.35, 0.42), 0, true)); // hump
+  parts.push(part(new THREE.CapsuleGeometry(0.15, 0.32, 4, 8).rotateX(Math.PI / 2 - 0.5).translate(0, 1.18, 0.95), 0, true)); // neck/head
+  parts.push(part(new THREE.SphereGeometry(0.12, 7, 5).scale(1, 0.9, 1.3).translate(0, 1.05, 1.17), 0x6b4e3d)); // muzzle
+  for (const sx of [-1, 1]) {
+    parts.push(part(new THREE.ConeGeometry(0.035, 0.25, 5).rotateZ(-sx * 0.6).translate(sx * 0.13, 1.47, 0.98), 0xd9cfb8)); // horns
+    parts.push(part(new THREE.BoxGeometry(0.16, 0.05, 0.1).translate(sx * 0.17, 1.33, 0.96), 0, true)); // ears
+    for (const z of [-0.5, 0.5]) parts.push(part(new THREE.CylinderGeometry(0.07, 0.055, 0.75, 6).translate(sx * 0.2, 0.38, z), 0, true));
+    for (const z of [-0.5, 0.5]) parts.push(part(new THREE.CylinderGeometry(0.06, 0.06, 0.06, 6).translate(sx * 0.2, 0.03, z), 0x2b2520));
+  }
+  parts.push(part(new THREE.CylinderGeometry(0.02, 0.015, 0.7, 4).rotateX(0.25).translate(0, 0.75, -0.75), 0, true)); // tail
+  return mergeGeometries(parts)!;
+}
+
+function tankGeometry() {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(part(new THREE.CylinderGeometry(0.55, 0.6, 1.15, 12).translate(0, 0.78, 0), 0, true));
+  parts.push(part(new THREE.CylinderGeometry(0.2, 0.2, 0.08, 10).translate(0, 1.39, 0), 0x333333));
+  parts.push(part(new THREE.BoxGeometry(1.3, 0.2, 1.3).translate(0, 0.1, 0), 0x9c968a)); // brick stand
+  return mergeGeometries(parts)!;
+}
+
+function instanced(scene: THREE.Scene, geo: THREE.BufferGeometry, mat: THREE.Material, items: { m: THREE.Matrix4; c: THREE.Color }[], shadow = true) {
+  if (!items.length) return null;
+  const mesh = new THREE.InstancedMesh(geo, mat, items.length);
+  items.forEach((it, i) => { mesh.setMatrixAt(i, it.m); mesh.setColorAt(i, it.c); });
+  mesh.castShadow = shadow;
+  mesh.receiveShadow = true;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  mesh.computeBoundingSphere();
+  scene.add(mesh);
+  return mesh;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Placement
+// ---------------------------------------------------------------------------------------------
+
+const CELL = 400;
+const BUSY_CELL = 50;
+
+export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { value: number }): StreetLifeHandles {
+  const r = rng(80085);
+  const cells = new Map<string, Geo>();
+  const busy = new Map<string, number>();
+  const spots: StreetSpot[] = [];
+  const bikes: { m: THREE.Matrix4; c: THREE.Color }[] = [];
+  const carts: { m: THREE.Matrix4; c: THREE.Color; yaw: number }[] = [];
+  const cows: { m: THREE.Matrix4; c: THREE.Color }[] = [];
+  const tanks: { m: THREE.Matrix4; c: THREE.Color }[] = [];
+  const hoardings: { m: THREE.Matrix4; ad: number }[] = [];
+  const q = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const mat4 = (x: number, y: number, z: number, yaw: number, s = 1) => new THREE.Matrix4().compose(v(x, y, z), q.clone().setFromAxisAngle(up, yaw), v(s, s, s));
+  const BIKE_COLS = [0x1b1b1b, 0xc0392b, 0x2c3e50, 0xecf0f1, 0x7f8c8d, 0x1f618d, 0x922b21, 0x0e6655];
+  const COW_COLS = [0xf2efe6, 0xe8e2d0, 0xcfc6b4, 0x9a8a78, 0x5b4a3c, 0x2e2925, 0xd8d0c0];
+  const PRODUCE = [0xc0392b, 0xf39c12, 0x27ae60, 0xf1c40f, 0x8e44ad, 0xd35400];
+  const locs = Object.values(LOCATIONS);
+  let shopCount = 0;
+
+  const free = (x: number, z: number, roadMargin: number) =>
+    !insideBuilding(x, z, 0.35) && !onRoad(x, z, roadMargin) && Math.abs(terrainHeight(x, z)) < 0.3 && Math.max(Math.abs(x), Math.abs(z)) < PLAY_HALF - 60;
+  const nearLocation = (x: number, z: number) => locs.some((l) => Math.hypot(l.x - x, l.z - z) < (l.clear ?? 0) + 12);
+
+  for (const w of ROAD_WAYS) {
+    if (w.cls > 5) continue;
+    const footpath = w.cls <= 4;
+    const o0 = w.width / 2 + (footpath ? 2.85 : 1.3);
+    const kerbOut = w.width / 2 + (footpath ? 0.6 : 0.45);
+    for (let i = 0; i < w.pts.length - 1; i++) {
+      const A = w.pts[i], B = w.pts[i + 1];
+      const dx = B.x - A.x, dz = B.z - A.z, len = Math.hypot(dx, dz);
+      if (len < 14) continue;
+      const ux = dx / len, uz = dz / len;
+      const mx = (A.x + B.x) / 2, mz = (A.z + B.z) / 2;
+      // How built-up the area is: mapped footprints nearby, the town centre, the road's rank.
+      const dist = districtAt(mx, mz);
+      let density = Math.min(1, buildingsNear(mx, mz, 60).length / 30);
+      if (dist === 'central') density = Math.min(1, density * 1.3 + 0.15);
+      if (w.cls <= 3) density = Math.min(1, density * 1.15 + 0.1);
+      else if (w.cls === 5) density *= dist === 'central' ? 0.5 : 0.2;
+      if (isIndustrial(mx, mz)) density *= 0.3;
+      if (dist === 'outskirts') density *= 0.1;
+      // Markets cluster: thin stretches get nothing, busy ones get long unbroken rows.
+      density = Math.max(0, (density - 0.3) / 0.7);
+      for (const side of [-1, 1]) {
+        const nx = -uz * side, nz = ux * side;
+        // Right-handed shop frame: from the road, a shop's +a runs to the viewer's left, so the
+        // frame starts at A on one side of the road and at B on the other.
+        const fx = side > 0 ? A.x : B.x, fz = side > 0 ? A.z : B.z, fux = ux * side, fuz = uz * side;
+        let a = 4 + r() * 4;
+        let run = 0;
+        while (a < len - 8) {
+          if (run <= 0) {
+            if (r() < density * 0.85) run = 3 + Math.floor(r() * 10 * density + 2);
+            else { a += 10 + r() * 25; continue; }
+          }
+          const W = 3.6 + r() * 2.4;
+          if (a + W > len - 4) break;
+          let D = 7 + r() * 3;
+          const f = new Frame(fx, fz, 0, fux, fuz, nx, nz);
+          const ok = (DD: number) => {
+            const corners: [number, number, number][] = [[a, o0 - 0.8, 2.2], [a + W, o0 - 0.8, 2.2], [a + W / 2, o0 + DD / 2, 0.8], [a, o0 + DD, 0.8], [a + W, o0 + DD, 0.8], [a + W / 2, o0 + 0.2, 1.6]];
+            return corners.every(([ca, co, m]) => { const p = f.p(ca, co, 0); return free(p.x, p.z, Math.min(m, co - w.width / 2 - 0.3)); });
+          };
+          if (!ok(D)) { D = 6; if (!ok(D)) { run = 0; a += 3; continue; } }
+          const c = f.p(a + W / 2, o0 + D / 2, 0);
+          if (nearLocation(c.x, c.z)) { run = 0; a += 8; continue; }
+          const gy = terrainHeight(c.x, c.z);
+          const fr = new Frame(fx, fz, gy, fux, fuz, nx, nz);
+          const storeys = r() < 0.35 + density * 0.2 ? 1 : r() < 0.75 ? 2 : 3;
+          const open = r() < 0.78;
+          const sign = Math.floor(r() * SHOP_SIGNS.length);
+          const key = `${Math.floor(c.x / CELL)},${Math.floor(c.z / CELL)}`;
+          let geo = cells.get(key);
+          if (!geo) cells.set(key, (geo = new Geo()));
+          const color = new THREE.Color(PASTELS[Math.floor(r() * PASTELS.length)]).multiplyScalar(0.92 + r() * 0.08);
+          const H = emitShop(geo, { f: fr, a0: a, W, o0, D, storeys, open, awning: r() < 0.55 ? 1 + Math.floor(r() * 3) : 0, sign, color, balcony: r() < 0.5, rnd: r });
+          shopCount++;
+          // Register as a building (for placement, collisions queries and the minimap) and collide.
+          const angle = Math.atan2(uz, ux);
+          const pts = [fr.p(a, o0, 0), fr.p(a + W, o0, 0), fr.p(a + W, o0 + D, 0), fr.p(a, o0 + D, 0)].map((p) => ({ x: p.x, z: p.z }));
+          addGeneratedBuilding({ kind: 'shops', height: H, levels: storeys, osm: false, obb: { x: c.x, z: c.z, w: W, d: D, angle }, pts, generated: true });
+          const cc = fr.p(a + W / 2, o0 + (open ? 1.3 : 0) + (D - (open ? 1.3 : 0)) / 2, 0);
+          physics.addStaticBox(cc.x, gy + H / 2, cc.z, W / 2, H / 2, (D - (open ? 1.3 : 0)) / 2, Math.atan2(-uz, ux));
+          const bk = `${Math.floor(c.x / BUSY_CELL)},${Math.floor(c.z / BUSY_CELL)}`;
+          busy.set(bk, (busy.get(bk) ?? 0) + 1);
+          // Somebody minding the shop and shoppers at the counter.
+          const faceRoad = Math.atan2(-nx, -nz);
+          if (open) {
+            const sp = fr.p(a + W * (0.3 + r() * 0.4), o0 - 0.45, 0);
+            spots.push({ x: sp.x, z: sp.z, heading: faceRoad + Math.PI, kind: 'shopper' });
+            const sk = fr.p(a + W / 2, o0 + 1.6, 0);
+            spots.push({ x: sk.x, z: sk.z, heading: faceRoad, kind: 'shop' });
+          }
+          // Water tank on the roof.
+          if (r() < 0.45) {
+            const tp = fr.p(a + W * (0.25 + r() * 0.5), o0 + D * (0.5 + r() * 0.3), 0);
+            tanks.push({ m: mat4(tp.x, gy + H, tp.z, r() * 6), c: new THREE.Color(r() < 0.75 ? 0x1c1c1c : 0xd8cfa8) });
+          }
+          // Two-wheelers parked at the kerb in front.
+          if (r() < 0.55) {
+            const n = 1 + Math.floor(r() * 3);
+            for (let k = 0; k < n; k++) {
+              const bp = fr.p(a + 0.6 + k * 1.0 + r() * 0.3, kerbOut, 0);
+              bikes.push({ m: mat4(bp.x, gy + 0.02, bp.z, Math.atan2(nx, nz) + (r() - 0.5) * 0.5 + Math.PI * Math.round(r())), c: new THREE.Color(BIKE_COLS[Math.floor(r() * BIKE_COLS.length)]) });
+            }
+          } else if (density > 0.4 && r() < 0.18) {
+            // A vegetable or fruit cart at the kerb, with its seller.
+            const cp = fr.p(a + W / 2, kerbOut + 0.15, 0);
+            const yaw = Math.atan2(ux, uz);
+            carts.push({ m: mat4(cp.x, gy, cp.z, yaw), c: new THREE.Color(PRODUCE[Math.floor(r() * PRODUCE.length)]), yaw });
+            const vp = fr.p(a + W / 2 + 1.2, kerbOut + 0.9, 0);
+            spots.push({ x: vp.x, z: vp.z, heading: faceRoad, kind: 'vendor' });
+            spots.push({ x: cp.x - nx * 0.9, z: cp.z - nz * 0.9, heading: Math.atan2(nx, nz), kind: 'shopper' });
+          }
+          a += W;
+          run--;
+          if (run <= 0) {
+            // Gaps between rows: a cow, a hoarding on the big roads, or just open plot.
+            const gp = fr.p(a + 3, o0 + 1.5, 0);
+            if (r() < 0.22 && free(gp.x, gp.z, 1.5) && !nearLocation(gp.x, gp.z)) {
+              cows.push({ m: mat4(gp.x, terrainHeight(gp.x, gp.z), gp.z, r() * Math.PI * 2, 0.9 + r() * 0.2), c: new THREE.Color(COW_COLS[Math.floor(r() * COW_COLS.length)]) });
+              physics.addStaticBox(gp.x, terrainHeight(gp.x, gp.z) + 0.7, gp.z, 0.45, 0.7, 0.45);
+            } else if (w.cls <= 3 && r() < 0.25) {
+              const hp = fr.p(a + 4, o0 + 1.0, 0);
+              if (free(hp.x, hp.z, 1.5) && !nearLocation(hp.x, hp.z)) {
+                hoardings.push({ m: mat4(hp.x, terrainHeight(hp.x, hp.z), hp.z, faceRoad), ad: Math.floor(r() * HOARDINGS) });
+                for (const sa of [-2.4, 2.4]) {
+                  const pp = fr.p(a + 4 + sa, o0 + 1.0, 0);
+                  physics.addStaticBox(pp.x, terrainHeight(pp.x, pp.z) + 2.5, pp.z, 0.12, 2.5, 0.12);
+                }
+              }
+            }
+            a += 4 + r() * 10;
+          }
+        }
+      }
+    }
+  }
+
+  // Rooftop water tanks on mapped houses and blocks too: the black tank is the Bhiwadi skyline.
+  for (const b of BUILDINGS) {
+    if (b.generated || b.cleared || (b.kind !== 'house' && b.kind !== 'block') || b.height > 30 || r() > 0.35) continue;
+    const gy = terrainHeight(b.obb.x, b.obb.z);
+    const ca = Math.cos(b.obb.angle), sa = Math.sin(b.obb.angle);
+    const du = (r() - 0.5) * b.obb.w * 0.5, dv = (r() - 0.5) * b.obb.d * 0.5;
+    tanks.push({ m: mat4(b.obb.x + ca * du - sa * dv, gy + b.height, b.obb.z + sa * du + ca * dv, r() * 6, 0.9 + r() * 0.3), c: new THREE.Color(r() < 0.8 ? 0x1c1c1c : 0xd8cfa8) });
+  }
+
+  // Shop geometry, one mesh per 400 m cell, with night glow from shop lights and lit signs.
+  const mat = new THREE.MeshStandardMaterial({ map: streetAtlas(), vertexColors: true, roughness: 0.86, side: THREE.FrontSide });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uNight = uNight;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vGlow * (0.06 + uNight * 0.85);');
+  };
+  mat.customProgramCacheKey = () => 'street-shops';
+  for (const geo of cells.values()) {
+    const mesh = new THREE.Mesh(geo.build(), mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    scene.add(mesh);
+  }
+
+  const propMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.15 });
+  const matteMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
+  instanced(scene, bikeGeometry(), propMat, bikes);
+  instanced(scene, cartGeometry(), matteMat, carts);
+  instanced(scene, cowGeometry(), matteMat, cows);
+  instanced(scene, tankGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 }), tanks);
+  for (const c of carts) {
+    const p = new THREE.Vector3().setFromMatrixPosition(c.m);
+    physics.addStaticBox(p.x, p.y + 0.5, p.z, 0.5, 0.5, 0.95, c.yaw);
+  }
+
+  // Hoardings: a board on two steel posts, one instanced mesh per advert.
+  if (hoardings.length) {
+    const tex = hoardingTexture();
+    const posts = mergeGeometries([
+      part(new THREE.BoxGeometry(0.18, 5.2, 0.18).translate(-2.4, 2.6, 0.1), 0x6b6f73),
+      part(new THREE.BoxGeometry(0.18, 5.2, 0.18).translate(2.4, 2.6, 0.1), 0x6b6f73),
+      part(new THREE.BoxGeometry(6.4, 1.7, 0.12).translate(0, 4.15, 0.12), 0x4a4d50),
+    ])!;
+    instanced(scene, posts, matteMat, hoardings.map((h) => ({ m: h.m, c: new THREE.Color(1, 1, 1) })));
+    for (let ad = 0; ad < HOARDINGS; ad++) {
+      const items = hoardings.filter((h) => h.ad === ad);
+      if (!items.length) continue;
+      const g = new THREE.PlaneGeometry(6.2, 1.55).translate(0, 4.15, 0);
+      // The texture holds four boards stacked vertically.
+      const uv = g.getAttribute('uv') as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - (ad + 1 - uv.getY(i)) / HOARDINGS);
+      const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.15 });
+      // Boards face the road: the plane's +Z normal points along the hoarding's yaw.
+      instanced(scene, g, m, items.map((h) => ({ m: h.m, c: new THREE.Color(1, 1, 1) })), false);
+    }
+  }
+
+  const maxBusy = Math.max(1, ...busy.values());
+  return {
+    spots,
+    shopCount,
+    busyness: (x, z) => Math.min(1, (busy.get(`${Math.floor(x / BUSY_CELL)},${Math.floor(z / BUSY_CELL)}`) ?? 0) / Math.min(maxBusy, 10)),
+  };
+}

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PoliceForce } from '../ai/Police';
 import { Pedestrians } from '../ai/Pedestrians';
+import { StreetTraffic } from '../ai/StreetTraffic';
 import { RoadGraph } from '../ai/RoadGraph';
 import { VehicleManager, type ManagedCar } from '../ai/Traffic';
 import { Driver } from '../ai/Driver';
@@ -30,7 +31,7 @@ import { HUD } from '../ui/HUD';
 import { Menus, type Settings } from '../ui/Menus';
 import { Phone, type PhoneHost } from '../ui/Phone';
 import type { CarKind } from '../vehicles/Car';
-import { buildCity, type CityHandles } from '../world/CityBuilder';
+import { buildCity, worldUniforms, type CityHandles } from '../world/CityBuilder';
 import { LOCATIONS, PLAYER_START, SEA_LEVEL, insideBuilding, isWater, onRoad, terrainHeight } from '../world/CityLayout';
 import { Environment } from '../world/Environment';
 import { Markers } from '../world/Markers';
@@ -80,9 +81,11 @@ export class Game implements StoryHost {
   readonly player: Player;
   private probeHidden: THREE.Object3D[] = [];
   private physAcc = 0;
+  private streetAudioTimer = 0;
   readonly vehicles: VehicleManager;
   readonly police: PoliceForce;
   readonly peds: Pedestrians;
+  readonly flow: StreetTraffic;
   readonly wanted: Wanted;
   readonly audio = new AudioEngine();
   readonly hud: HUD;
@@ -201,6 +204,9 @@ export class Game implements StoryHost {
     this.vehicles = new VehicleManager(physics, this.scene, new RoadGraph());
     this.police = new PoliceForce(this.vehicles, physics);
     this.peds = new Pedestrians(physics, this.scene);
+    this.flow = new StreetTraffic(physics, this.scene, worldUniforms.uNight);
+    this.flow.setStreet(this.city.street);
+    this.peds.setStreet(this.city.street);
     this.wanted = new Wanted(this.events);
 
     this.hud = new HUD(uiRoot);
@@ -862,6 +868,7 @@ export class Game implements StoryHost {
     const g = this.settings.graphics;
     const k = this.cheatFlags.emptyStreets ? 0 : this.cheatFlags.rushHour ? 2 : 1;
     this.vehicles.trafficTarget = Math.round(9 * g.traffic * k);
+    this.flow.target = Math.round(75 * g.traffic * k);
     this.peds.target = Math.round(26 * g.crowd * (this.cheatFlags.emptyStreets ? 0 : k));
   }
 
@@ -1085,7 +1092,19 @@ export class Game implements StoryHost {
     camFwd.y = 0;
     camFwd.normalize();
     this.vehicles.updateTraffic(dt, focus, camFwd);
-    const obstacleList: { position: THREE.Vector3 }[] = [...this.peds.obstacles, ...this.vehicles.cars.map((c) => c.car)];
+    // Street traffic (scooters, autos, buses, trucks) moves first; the physics cars then treat it as obstacles.
+    const cars = this.vehicles.cars.map((m) => m.car);
+    this.flow.hour = this.env.hour;
+    this.flow.update(dt, focus, camFwd, cars, this.peds.crossing, this.driving ? null : this.player);
+    this.audio.hornsAt(this.flow.hornEvents);
+    this.streetAudioTimer -= dt;
+    if (this.streetAudioTimer <= 0) {
+      this.streetAudioTimer = 0.5;
+      const near = this.peds.countNear(35);
+      this.audio.street.crowd = Math.min(1, near / 45);
+      this.audio.street.traffic = Math.min(1, this.flow.obstaclesNear(focus, 40).length / 12);
+    }
+    const obstacleList: { position: THREE.Vector3; dir?: THREE.Vector3 }[] = [...this.peds.obstacles, ...cars, ...this.flow.obstaclesNear(focus, 160)];
     if (!this.driving) obstacleList.push(this.player);
     for (const m of this.vehicles.cars) {
       if (!m.driver) continue;
@@ -1120,7 +1139,7 @@ export class Game implements StoryHost {
     if (!this.driving) this.checkPlayerHitByCars();
     this.handleWater(dt);
 
-    const cars = this.vehicles.cars.map((m) => m.car);
+    this.peds.hour = this.env.hour;
     this.peds.update(dt, focus, cars, (car, speed) => {
       this.rig.addTrauma(car.isPlayerCar ? 0.35 : 0);
       this.audio.thud();
@@ -1128,7 +1147,7 @@ export class Game implements StoryHost {
         this.wanted.add(30, 'Hit a pedestrian');
         this.events.emit('pedHit', { speed });
       }
-    });
+    }, camFwd);
 
     // Police and wanted level.
     const targetVel = this.driving ? this.driving.car.velocity : this.player.velocity;
@@ -1531,6 +1550,7 @@ export class Game implements StoryHost {
       cars: this.vehicles.cars.length,
       police: this.police.units.length,
       peds: this.peds.peds.length,
+      streetTraffic: this.flow.count,
       prompt: (document.querySelector('.prompt:not(.hidden)') as HTMLElement | null)?.textContent ?? null,
       inside,
     };

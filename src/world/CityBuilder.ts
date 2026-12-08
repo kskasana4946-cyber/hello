@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { chunkInstances } from './chunkInstances';
+import { buildStreetLife, type StreetLifeHandles } from './StreetLife';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from '../core/math';
 import type { Physics } from '../physics/Physics';
@@ -22,6 +23,8 @@ export interface CityHandles {
   /** Ground light pools under street lamps (shown at night). */
   lampPools: THREE.InstancedMesh;
   lighthouseBeam: THREE.Object3D;
+  /** Roadside shop rows, carts and the spots where people stand around them. */
+  street: StreetLifeHandles;
 }
 
 const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
@@ -587,7 +590,7 @@ function buildBuildings(scene: THREE.Scene, physics: Physics) {
   const details: FacadeDetails = { ac: [], balcony: [] };
   const m4 = new THREE.Matrix4();
   for (const b of BUILDINGS) {
-    if (b.cleared) continue;
+    if (b.cleared || b.generated) continue;
     const r = hash01(b.obb.x, b.obb.z);
     const pal = PAINT[b.kind];
     color.setHex(pal[Math.floor(r * pal.length) % pal.length]).convertSRGBToLinear();
@@ -1246,6 +1249,7 @@ export function buildCity(scene: THREE.Scene, physics: Physics): CityHandles {
   buildAreas(scene);
   buildBuildings(scene, physics);
   buildLandmarks(scene, physics);
+  const street = buildStreetLife(scene, physics, worldUniforms.uNight);
   const lights = buildStreetLights(scene, physics);
   buildTrees(scene, physics);
   buildScrub(scene);
@@ -1253,5 +1257,5 @@ export function buildCity(scene: THREE.Scene, physics: Physics): CityHandles {
   buildBounds(physics);
   // Per-cell frustum culling for the city-wide instanced meshes (see chunkInstances).
   chunkInstances(scene);
-  return { roadMaterials, lampMaterial: lights.lampMat, lampPools: lights.pool, lighthouseBeam: new THREE.Object3D() };
+  return { roadMaterials, lampMaterial: lights.lampMat, lampPools: lights.pool, lighthouseBeam: new THREE.Object3D(), street };
 }

@@ -126,7 +126,7 @@ export class Driver {
   }
 
   /** Returns true if the driver considers itself blocked by an obstacle in front. */
-  update(dt: number, obstacles: { position: THREE.Vector3 }[]) {
+  update(dt: number, obstacles: { position: THREE.Vector3; dir?: THREE.Vector3 }[]) {
     const car = this.car;
     const pos = car.position;
     let target: THREE.Vector3 | null = null;
@@ -187,6 +187,8 @@ export class Driver {
         const rel = o.position.clone().sub(pos);
         const ahead = rel.dot(car.forward);
         if (ahead < 1 || ahead > look) continue;
+        // Oncoming street traffic keeps to its own side of the road.
+        if (o.dir && o.dir.x * car.forward.x + o.dir.z * car.forward.z < -0.3) continue;
         const side = Math.abs(rel.x * car.forward.z - rel.z * car.forward.x);
         if (side < 2.4) {
           blocked = true;

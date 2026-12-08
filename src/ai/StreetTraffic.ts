@@ -1,0 +1,669 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { rng, wrapAngle } from '../core/math';
+import { LAYER_MOVING, type Physics } from '../physics/Physics';
+import { DRIVE_SIDE, roadsNear, terrainHeight, type RoadSegment } from '../world/CityLayout';
+import type { StreetLifeHandles } from '../world/StreetLife';
+import type { Car } from '../vehicles/Car';
+import { segmentsAt } from './Pedestrians';
+
+/**
+ * The traffic you actually see on a Bhiwadi road: swarms of scooters and motorcycles (often with
+ * a pillion), CNG autos and battery e-rickshaws full of passengers, hatchbacks, roadways buses,
+ * painted goods trucks and tractor-trolleys, all sharing the road loosely.
+ *
+ * These are "flow" vehicles: they follow the road network on rails with simple car-following
+ * (two-wheelers and autos weave past slower traffic), drawn as one instanced mesh per kind, so a
+ * hundred or more cost a handful of draw calls. The ones near the player get kinematic Jolt
+ * bodies, so the player's car (and Mara) collide with them for real; they brake for the player,
+ * for people crossing and for the physics cars, and lean on the horn when blocked.
+ */
+
+type Kind = 'scooter' | 'pillion' | 'auto' | 'erick' | 'hatch' | 'bus' | 'truck' | 'tractor';
+
+interface KindSpec {
+  hw: number; // half width
+  hl: number; // half length
+  hh: number; // half height
+  speed: number; // cruise on a main road, m/s
+  lane: number; // 0 = road centre .. 1 = kerb
+  weave: boolean;
+  paints: number[];
+  alt1: number[];
+  alt2: number[];
+  cap: number;
+}
+
+const SHIRTS = [0xf4f4f0, 0x2e86c1, 0x1b2631, 0x922b21, 0x7d6608, 0x5d6d7e, 0xd5d8dc, 0x145a32, 0x6c3483, 0xe67e22, 0x85c1e9];
+const SARIS = [0xc0392b, 0xe91e63, 0xf1c40f, 0x16a085, 0x8e44ad, 0xff7043, 0x2874a6, 0xd35400, 0xf06292];
+
+const KINDS: Record<Kind, KindSpec> = {
+  scooter: { hw: 0.4, hl: 0.95, hh: 0.8, speed: 11.5, lane: 0.85, weave: true, paints: [0x1c1c1c, 0xb03a2e, 0x1f618d, 0xf2f3f4, 0x7b7d7d, 0x922b21, 0x2e4053, 0x0e6655], alt1: SHIRTS, alt2: [0x111111, 0x1a1a1a, 0x7b241c, 0x1f3a93, 0xf4f6f6], cap: 160 },
+  pillion: { hw: 0.42, hl: 0.95, hh: 0.85, speed: 10.5, lane: 0.8, weave: true, paints: [0x1c1c1c, 0xb03a2e, 0x1f618d, 0x7b7d7d, 0x17202a], alt1: SHIRTS, alt2: SARIS, cap: 110 },
+  auto: { hw: 0.72, hl: 1.4, hh: 0.95, speed: 9, lane: 0.7, weave: true, paints: [0x1e8449, 0x239b56, 0x1c1c1c, 0x186a3b], alt1: [0xf4d03f, 0xf1c40f, 0xf4d03f, 0x1c1c1c], alt2: SHIRTS, cap: 70 },
+  erick: { hw: 0.55, hl: 1.35, hh: 0.95, speed: 6.5, lane: 0.9, weave: false, paints: [0x2874a6, 0xf4f6f6, 0x1e8449, 0xb03a2e, 0xd4ac0d], alt1: SARIS, alt2: SHIRTS, cap: 60 },
+  hatch: { hw: 0.83, hl: 1.85, hh: 0.75, speed: 13, lane: 0.45, weave: false, paints: [0xf4f6f6, 0xc0c4c8, 0x7f8c8d, 0xb03a2e, 0x1b2631, 0x2471a3, 0xd0d3d4, 0x6e2c00, 0xf4f6f6], alt1: SHIRTS, alt2: SHIRTS, cap: 60 },
+  bus: { hw: 1.25, hl: 5.6, hh: 1.6, speed: 10, lane: 0.45, weave: false, paints: [0x1f4e9e, 0x2471a3, 0xf4f6f6, 0xc0392b], alt1: [0xf4f6f6, 0xf1c40f, 0x1c1c1c], alt2: SHIRTS, cap: 16 },
+  truck: { hw: 1.2, hl: 4.0, hh: 1.6, speed: 9, lane: 0.45, weave: false, paints: [0xe67e22, 0xf1c40f, 0xc0392b, 0x1f618d, 0x27ae60], alt1: [0x7e5109, 0x1e8449, 0x154360, 0x6e2c00], alt2: [0xf1c40f, 0xe74c3c, 0x2ecc71], cap: 26 },
+  tractor: { hw: 1.0, hl: 3.5, hh: 1.3, speed: 6, lane: 0.8, weave: false, paints: [0x1f4e9e, 0xc0392b, 0x1e8449], alt1: [0x7e5109, 0xd4ac0d, 0x6e2c00], alt2: SHIRTS, cap: 16 },
+};
+
+/** Mix of vehicle kinds by road class (highway, main road, street). */
+const MIX: Record<'hwy' | 'main' | 'street', [Kind, number][]> = {
+  hwy: [['scooter', 26], ['pillion', 12], ['auto', 9], ['erick', 2], ['hatch', 20], ['bus', 8], ['truck', 18], ['tractor', 5]],
+  main: [['scooter', 30], ['pillion', 16], ['auto', 16], ['erick', 10], ['hatch', 17], ['bus', 4], ['truck', 4], ['tractor', 3]],
+  street: [['scooter', 36], ['pillion', 20], ['auto', 14], ['erick', 14], ['hatch', 11], ['tractor', 3], ['truck', 2]],
+};
+
+// ---------------------------------------------------------------------------------------------
+// Models. Built facing +Z with the origin on the ground. Each vertex carries a colour slot:
+// 0 fixed, 1 paint (instance colour), 2 alt1, 3 alt2 (instance attributes), and a glow amount
+// for head and tail lamps at night.
+// ---------------------------------------------------------------------------------------------
+
+const SKIN = 0x8d5524;
+const HAIR = 0x161210;
+
+function vp(g: THREE.BufferGeometry, color: number, slot = 0, glow = 0) {
+  const out = g.index ? g.toNonIndexed() : g;
+  out.deleteAttribute('uv');
+  const n = out.getAttribute('position').count;
+  const c = new THREE.Color(color);
+  const col = new Float32Array(n * 3), sl = new Float32Array(n), gl = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    col[i * 3] = slot ? 1 : c.r; col[i * 3 + 1] = slot ? 1 : c.g; col[i * 3 + 2] = slot ? 1 : c.b;
+    sl[i] = slot; gl[i] = glow;
+  }
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  out.setAttribute('aSlot', new THREE.BufferAttribute(sl, 1));
+  out.setAttribute('aGlow', new THREE.BufferAttribute(gl, 1));
+  return out;
+}
+
+const box = (w: number, h: number, d: number, x: number, y: number, z: number) => new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+const cyl = (r0: number, r1: number, h: number, seg = 8) => new THREE.CylinderGeometry(r0, r1, h, seg);
+const wheel = (r: number, w: number, x: number, y: number, z: number) => new THREE.CylinderGeometry(r, r, w, 12).rotateZ(Math.PI / 2).translate(x, y, z);
+
+/** A seated person (rider, driver, passenger): shirt in `shirtSlot`, facing +Z. */
+function seated(parts: THREE.BufferGeometry[], x: number, y: number, z: number, shirtSlot: number, opts: { helmet?: boolean; sari?: boolean; side?: boolean; arms?: 'bar' | 'lap' } = {}) {
+  const yaw = opts.side ? Math.PI / 2 : 0;
+  const tr = (g: THREE.BufferGeometry) => g.rotateY(yaw).translate(x, y, z);
+  parts.push(vp(tr(new THREE.CapsuleGeometry(0.17, 0.36, 3, 8).scale(1, 1, 0.75).translate(0, 0.38, 0)), 0xffffff, shirtSlot)); // torso
+  parts.push(vp(tr(new THREE.SphereGeometry(0.115, 8, 6).translate(0, 0.78, 0.02)), SKIN));
+  if (opts.helmet) parts.push(vp(tr(new THREE.SphereGeometry(0.15, 8, 6, 0, Math.PI * 2, 0, Math.PI * 0.62).translate(0, 0.8, 0)), 0xffffff, 3));
+  else parts.push(vp(tr(new THREE.SphereGeometry(0.12, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.5).translate(0, 0.8, -0.01)), opts.sari ? 0xffffff : HAIR, opts.sari ? shirtSlot : 0));
+  // Thighs forward, shins down.
+  const legC = opts.sari ? 0xffffff : 0x2c2c34, legS = opts.sari ? shirtSlot : 0;
+  for (const sx of [-0.1, 0.1]) {
+    parts.push(vp(tr(new THREE.CapsuleGeometry(0.075, 0.34, 3, 6).rotateX(Math.PI / 2).translate(sx, 0.12, 0.2)), legC, legS));
+    parts.push(vp(tr(new THREE.CapsuleGeometry(0.065, 0.34, 3, 6).translate(sx, -0.12, 0.4)), legC, legS));
+  }
+  // Arms reaching forward to the bars, or resting.
+  for (const sx of [-0.21, 0.21]) {
+    if (opts.arms === 'bar') parts.push(vp(tr(new THREE.CapsuleGeometry(0.055, 0.42, 3, 6).rotateX(Math.PI / 2 - 0.5).translate(sx, 0.5, 0.22)), 0xffffff, shirtSlot));
+    else parts.push(vp(tr(new THREE.CapsuleGeometry(0.055, 0.34, 3, 6).rotateX(0.5).translate(sx, 0.4, 0.08)), 0xffffff, shirtSlot));
+  }
+}
+
+function lamps(parts: THREE.BufferGeometry[], hw: number, y: number, zf: number, zr: number, single = false) {
+  if (single) parts.push(vp(box(0.16, 0.12, 0.05, 0, y, zf), 0xfff6d5, 0, 1));
+  else for (const sx of [-1, 1]) parts.push(vp(box(0.2, 0.12, 0.05, sx * (hw - 0.18), y, zf), 0xfff6d5, 0, 1));
+  for (const sx of single ? [0] : [-1, 1]) parts.push(vp(box(single ? 0.12 : 0.18, 0.1, 0.05, sx * (hw - 0.16), y, zr), 0xd01a1a, 0, 0.75));
+}
+
+function twoWheelerGeometry(pillion: boolean) {
+  const p: THREE.BufferGeometry[] = [];
+  for (const z of [-0.62, 0.62]) {
+    p.push(vp(new THREE.TorusGeometry(0.27, 0.075, 6, 14).rotateY(Math.PI / 2).translate(0, 0.33, z), 0x141414));
+    p.push(vp(cyl(0.12, 0.12, 0.07).rotateZ(Math.PI / 2).translate(0, 0.33, z), 0x9a9a9a));
+  }
+  p.push(vp(box(0.3, 0.34, 1.0, 0, 0.56, -0.1), 0xffffff, 1)); // body panels
+  p.push(vp(box(0.3, 0.1, 0.75, 0, 0.78, -0.22), 0x1b1b1b)); // seat
+  p.push(vp(box(0.2, 0.5, 0.14, 0, 0.66, 0.55).rotateX(-0.3), 0xffffff, 1)); // front apron
+  p.push(vp(cyl(0.02, 0.02, 0.66).rotateZ(Math.PI / 2).translate(0, 1.0, 0.48), 0x222222)); // bars
+  p.push(vp(cyl(0.04, 0.05, 0.5, 6).rotateX(Math.PI / 2).translate(0.17, 0.32, -0.55), 0x888888)); // exhaust
+  p.push(vp(box(0.15, 0.12, 0.06, 0, 0.92, 0.64), 0xfff6d5, 0, 1));
+  p.push(vp(box(0.14, 0.08, 0.05, 0, 0.72, -0.62), 0xd01a1a, 0, 0.75));
+  seated(p, 0, 0.66, -0.12, 2, { helmet: true, arms: 'bar' });
+  if (pillion) seated(p, 0, 0.7, -0.52, 3, { sari: true, side: true });
+  return mergeGeometries(p)!;
+}
+
+function autoGeometry() {
+  const p: THREE.BufferGeometry[] = [];
+  p.push(vp(wheel(0.22, 0.12, 0, 0.22, 1.05), 0x141414));
+  for (const sx of [-0.6, 0.6]) p.push(vp(wheel(0.22, 0.14, sx, 0.22, -0.75), 0x141414));
+  p.push(vp(box(1.3, 0.42, 1.9, 0, 0.55, -0.25), 0xffffff, 1)); // lower tub
+  p.push(vp(box(0.62, 0.5, 0.7, 0, 0.6, 0.95).rotateX(-0.08), 0xffffff, 1)); // nose
+  p.push(vp(box(0.95, 0.04, 0.04, 0, 1.2, 1.0), 0x222222)); // windscreen frame
+  p.push(vp(box(0.9, 0.5, 0.03, 0, 1.38, 0.98).rotateX(-0.15), 0x2c3e50)); // windscreen
+  p.push(vp(new THREE.CylinderGeometry(0.68, 0.68, 2.05, 12, 1, false, -Math.PI / 2, Math.PI).rotateX(Math.PI / 2).rotateZ(0).scale(1, 0.55, 1).translate(0, 1.47, -0.1), 0xffffff, 2)); // canopy
+  p.push(vp(box(1.34, 0.55, 0.05, 0, 1.15, -1.18), 0xffffff, 2)); // back
+  for (const sx of [-0.62, 0.62]) p.push(vp(cyl(0.025, 0.025, 0.75).translate(sx, 1.05, 0.92), 0x333333));
+  p.push(vp(box(1.0, 0.12, 0.6, 0, 0.82, -0.55), 0x3b2a20)); // rear bench
+  seated(p, 0, 0.82, 0.45, 3, { arms: 'bar' });
+  seated(p, -0.3, 0.9, -0.6, 2, { sari: true, arms: 'lap' });
+  seated(p, 0.3, 0.9, -0.6, 3, { arms: 'lap' });
+  p.push(vp(box(0.2, 0.12, 0.05, 0, 0.85, 1.3), 0xfff6d5, 0, 1));
+  for (const sx of [-0.5, 0.5]) p.push(vp(box(0.14, 0.1, 0.05, sx, 0.65, -1.22), 0xd01a1a, 0, 0.75));
+  return mergeGeometries(p)!;
+}
+
+function erickGeometry() {
+  const p: THREE.BufferGeometry[] = [];
+  p.push(vp(wheel(0.25, 0.1, 0, 0.25, 1.0), 0x141414));
+  for (const sx of [-0.5, 0.5]) p.push(vp(wheel(0.25, 0.12, sx, 0.25, -0.75), 0x141414));
+  p.push(vp(box(1.05, 0.14, 2.2, 0, 0.55, -0.2), 0x2b2b2b)); // chassis
+  p.push(vp(box(1.05, 0.3, 2.2, 0, 0.78, -0.2), 0xffffff, 1)); // side panels
+  p.push(vp(box(1.1, 0.06, 2.4, 0, 2.0, -0.15), 0xffffff, 1)); // roof
+  for (const [sx, z] of [[-0.5, 0.95], [0.5, 0.95], [-0.5, -1.25], [0.5, -1.25]]) p.push(vp(cyl(0.025, 0.025, 1.1).translate(sx, 1.45, z), 0xbdc3c7));
+  p.push(vp(box(0.9, 0.55, 0.03, 0, 1.55, 1.0).rotateX(-0.1), 0x34495e)); // screen
+  // Back-to-back benches with passengers both ways.
+  seated(p, 0, 0.95, 0.55, 3, { arms: 'bar' });
+  seated(p, -0.28, 1.0, -0.15, 2, { sari: true, arms: 'lap' });
+  seated(p, 0.28, 1.0, -0.15, 3, { arms: 'lap' });
+  p.push(...[-0.28, 0.28].map((sx) => {
+    const g: THREE.BufferGeometry[] = [];
+    seated(g, sx, 1.0, -0.85, sx < 0 ? 3 : 2, { arms: 'lap', sari: sx > 0 });
+    return mergeGeometries(g)!.rotateY(Math.PI).translate(sx * 2, 0, -1.7);
+  }));
+  p.push(vp(box(0.16, 0.12, 0.05, 0, 1.0, 1.15), 0xfff6d5, 0, 1));
+  for (const sx of [-0.45, 0.45]) p.push(vp(box(0.12, 0.1, 0.05, sx, 0.75, -1.32), 0xd01a1a, 0, 0.75));
+  return mergeGeometries(p)!;
+}
+
+function hatchGeometry() {
+  const p: THREE.BufferGeometry[] = [];
+  for (const sx of [-0.75, 0.75]) for (const z of [-1.2, 1.2]) p.push(vp(wheel(0.3, 0.2, sx, 0.3, z), 0x161616));
+  p.push(vp(box(1.62, 0.62, 3.6, 0, 0.62, 0), 0xffffff, 1));
+  p.push(vp(box(1.48, 0.5, 2.0, 0, 1.18, -0.25), 0xffffff, 1));
+  p.push(vp(box(1.5, 0.4, 1.5, 0, 1.2, -0.2), 0x1d2731)); // glass band
+  p.push(vp(box(1.3, 0.42, 0.06, 0, 1.16, 0.77).rotateX(-0.55), 0x1d2731));
+  p.push(vp(box(1.66, 0.14, 0.1, 0, 0.42, 1.82), 0x2b2b2b));
+  p.push(vp(box(1.66, 0.14, 0.1, 0, 0.42, -1.82), 0x2b2b2b));
+  lamps(p, 0.81, 0.78, 1.81, -1.81);
+  return mergeGeometries(p)!;
+}
+
+function busGeometry() {
+  const p: THREE.BufferGeometry[] = [];
+  for (const sx of [-1.05, 1.05]) for (const z of [-3.4, 3.6]) p.push(vp(wheel(0.5, 0.32, sx, 0.5, z), 0x161616));
+  p.push(vp(box(2.5, 1.1, 11.2, 0, 1.15, 0), 0xffffff, 1)); // lower body
+  p.push(vp(box(2.5, 1.0, 11.2, 0, 2.2, 0), 0xffffff, 1)); // window level
+  p.push(vp(box(2.52, 0.82, 10.2, 0, 2.22, -0.3), 0x1f2a33)); // windows
+  for (let z = -5; z <= 4.4; z += 1.2) p.push(vp(box(2.54, 0.82, 0.12, 0, 2.22, z), 0xffffff, 1)); // pillars
+  p.push(vp(box(2.54, 0.22, 11.24, 0, 1.55, 0), 0xffffff, 2)); // stripe
+  p.push(vp(box(2.4, 0.18, 11.0, 0, 2.8, 0), 0xffffff, 1)); // roof
+  p.push(vp(box(2.2, 0.85, 0.06, 0, 2.15, 5.61), 0x1f2a33)); // windscreen
+  p.push(vp(box(2.2, 0.32, 0.06, 0, 2.8, 5.6), 0x111111)); // destination board
+  p.push(vp(box(1.4, 0.18, 0.07, 0, 2.8, 5.62), 0xffb03b, 0, 1)); // board text glow
+  p.push(vp(box(2.0, 0.6, 0.06, 0, 2.16, -5.61), 0x1f2a33));
+  // Passengers' heads in the windows.
+  for (let z = -4.4; z <= 3.8; z += 1.25) for (const sx of [-0.85, 0.85]) if ((z * 7 + sx * 3) % 2 > -0.6) p.push(vp(new THREE.SphereGeometry(0.13, 6, 5).translate(sx, 2.3, z), HAIR));
+  lamps(p, 1.25, 0.95, 5.61, -5.61);
+  return mergeGeometries(p)!;
+}
+
+function truckGeometry() {
+  const p: THREE.BufferGeometry[] = [];
+  for (const sx of [-1.0, 1.0]) for (const z of [-2.6, -1.5, 2.6]) p.push(vp(wheel(0.5, 0.34, sx, 0.5, z), 0x161616));
+  p.push(vp(box(2.1, 0.3, 8.0, 0, 0.85, 0), 0x2b2b2b)); // chassis
+  // Cab: painted, with a decorated crown above the windscreen.
+  p.push(vp(box(2.3, 1.55, 1.8, 0, 1.8, 3.05), 0xffffff, 1));
+  p.push(vp(box(2.1, 0.75, 0.06, 0, 2.15, 3.96), 0x1f2a33));
+  p.push(vp(box(2.35, 0.42, 0.25, 0, 2.85, 3.9), 0xffffff, 3)); // crown
+  p.push(vp(box(2.3, 0.2, 0.1, 0, 1.2, 4.0), 0x9a9a9a)); // bumper
+  // Wooden cargo body with a tarp-covered load.
+  p.push(vp(box(2.4, 1.5, 5.6, 0, 1.75, -1.0), 0xffffff, 2));
+  for (let z = -3.4; z <= 1.4; z += 0.8) p.push(vp(box(2.44, 1.5, 0.08, 0, 1.75, z), 0x5a3d22));
+  p.push(vp(new THREE.CylinderGeometry(1.15, 1.15, 5.4, 10, 1, false, -Math.PI / 2, Math.PI).rotateX(Math.PI / 2).scale(1, 0.55, 1).translate(0, 2.5, -1.0), 0xffffff, 3));
+  p.push(vp(box(2.3, 0.6, 0.06, 0, 1.4, -3.82), 0xffffff, 3)); // tailboard paint
+  lamps(p, 1.15, 1.35, 3.97, -3.85);
+  return mergeGeometries(p)!;
+}
+
+function tractorGeometry() {
+  const p: THREE.BufferGeometry[] = [];
+  // Tractor in front, trolley behind.
+  for (const sx of [-0.7, 0.7]) p.push(vp(wheel(0.65, 0.4, sx, 0.65, 1.6), 0x161616));
+  for (const sx of [-0.55, 0.55]) p.push(vp(wheel(0.33, 0.2, sx, 0.33, 3.05), 0x161616));
+  p.push(vp(box(0.75, 0.6, 1.6, 0, 0.95, 2.6), 0xffffff, 1)); // bonnet
+  p.push(vp(box(1.2, 0.18, 0.95, 0, 1.0, 1.6), 0xffffff, 1)); // mudguards
+  p.push(vp(cyl(0.05, 0.05, 0.9).translate(0.25, 1.6, 2.9), 0x333333)); // exhaust
+  seated(p, 0, 1.2, 1.55, 3, { arms: 'bar' });
+  p.push(vp(box(0.16, 0.12, 0.05, 0, 1.0, 3.42), 0xfff6d5, 0, 1));
+  for (const sx of [-0.9, 0.9]) p.push(vp(wheel(0.42, 0.26, sx, 0.42, -1.6), 0x161616));
+  p.push(vp(box(2.0, 0.85, 3.0, 0, 1.15, -1.6), 0xffffff, 1)); // trolley
+  p.push(vp(new THREE.SphereGeometry(1.0, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2).scale(0.95, 0.6, 1.45).translate(0, 1.55, -1.6), 0xffffff, 2)); // load (fodder, bricks, sand)
+  p.push(vp(cyl(0.05, 0.05, 1.3).rotateX(Math.PI / 2).translate(0, 0.7, 0.3), 0x333333)); // drawbar
+  for (const sx of [-0.85, 0.85]) p.push(vp(box(0.14, 0.1, 0.05, sx, 0.9, -3.12), 0xd01a1a, 0, 0.75));
+  return mergeGeometries(p)!;
+}
+
+const GEOMETRY: Record<Kind, () => THREE.BufferGeometry> = {
+  scooter: () => twoWheelerGeometry(false),
+  pillion: () => twoWheelerGeometry(true),
+  auto: autoGeometry,
+  erick: erickGeometry,
+  hatch: hatchGeometry,
+  bus: busGeometry,
+  truck: truckGeometry,
+  tractor: tractorGeometry,
+};
+
+// ---------------------------------------------------------------------------------------------
+
+interface Flow {
+  kind: Kind;
+  spec: KindSpec;
+  seg: RoadSegment;
+  fwd: boolean;
+  s: number;
+  /** Lateral offset from the centreline (on the driving side), current and wanted. */
+  lat: number;
+  latWant: number;
+  baseLat: number;
+  speed: number;
+  cruise: number;
+  pos: THREE.Vector3;
+  yaw: number;
+  dir: THREE.Vector3;
+  paint: THREE.Color;
+  alt1: THREE.Color;
+  alt2: THREE.Color;
+  body?: ReturnType<Physics['bi']['CreateBody']>;
+  blocked: number;
+  honk: number;
+  dist: number;
+  bob: number;
+}
+
+const segLen = (r: RoadSegment) => Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z);
+const BODY_RADIUS = 70;
+const FAR = 300;
+
+class KindMesh {
+  mesh: THREE.InstancedMesh;
+  alt1: THREE.InstancedBufferAttribute;
+  alt2: THREE.InstancedBufferAttribute;
+  count = 0;
+  private m = new THREE.Matrix4();
+  private q = new THREE.Quaternion();
+  private s = new THREE.Vector3(1, 1, 1);
+  private e = new THREE.Euler();
+
+  constructor(scene: THREE.Scene, kind: Kind, mat: THREE.Material) {
+    const cap = KINDS[kind].cap;
+    const geo = GEOMETRY[kind]();
+    this.alt1 = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+    this.alt2 = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
+    this.alt1.setUsage(THREE.DynamicDrawUsage);
+    this.alt2.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('iAlt1', this.alt1);
+    geo.setAttribute('iAlt2', this.alt2);
+    this.mesh = new THREE.InstancedMesh(geo, mat, cap);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.setColorAt(0, new THREE.Color(1, 1, 1));
+    this.mesh.instanceColor!.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.frustumCulled = false;
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+    this.mesh.count = 0;
+    scene.add(this.mesh);
+  }
+
+  push(f: Flow, lean: number) {
+    if (this.count >= this.mesh.instanceMatrix.count) return;
+    const i = this.count++;
+    this.e.set(0, f.yaw, lean, 'YXZ');
+    this.q.setFromEuler(this.e);
+    this.m.compose(f.pos, this.q, this.s);
+    this.mesh.setMatrixAt(i, this.m);
+    this.mesh.setColorAt(i, f.paint);
+    this.alt1.setXYZ(i, f.alt1.r, f.alt1.g, f.alt1.b);
+    this.alt2.setXYZ(i, f.alt2.r, f.alt2.g, f.alt2.b);
+  }
+
+  end() {
+    this.mesh.count = this.count;
+    this.mesh.instanceMatrix.needsUpdate = true;
+    this.mesh.instanceColor!.needsUpdate = true;
+    this.alt1.needsUpdate = true;
+    this.alt2.needsUpdate = true;
+    this.count = 0;
+  }
+}
+
+export interface FlowObstacle {
+  position: THREE.Vector3;
+}
+
+export class StreetTraffic {
+  readonly flows: Flow[] = [];
+  /** Vehicles wanted around the player (before time of day); set from the traffic setting. */
+  target = 70;
+  hour = 12;
+  /** Seconds since a nearby horn; read by the audio mix. */
+  hornEvents: THREE.Vector3[] = [];
+  private r = rng(4242);
+  private meshes = {} as Record<Kind, KindMesh>;
+  private filled = false;
+  private lastFocus = new THREE.Vector3(1e9, 0, 1e9);
+  private tmp = new THREE.Vector3();
+  private street: StreetLifeHandles | null = null;
+  private grid = new Map<number, Flow[]>();
+
+  constructor(private physics: Physics, scene: THREE.Scene, uNight: { value: number }) {
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.15 });
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uNight = uNight;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float aSlot;\nattribute float aGlow;\nattribute vec3 iAlt1;\nattribute vec3 iAlt2;\nvarying float vGlow;')
+        .replace('#include <color_vertex>', `
+          vColor = color;
+          #ifdef USE_INSTANCING_COLOR
+            if (aSlot > 0.5 && aSlot < 1.5) vColor = instanceColor.rgb;
+          #endif
+          if (aSlot > 1.5 && aSlot < 2.5) vColor = iAlt1;
+          if (aSlot > 2.5) vColor = iAlt2;
+          vGlow = aGlow;`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;')
+        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vGlow * (0.05 + uNight * 2.2);');
+    };
+    mat.customProgramCacheKey = () => 'street-traffic';
+    for (const k of Object.keys(KINDS) as Kind[]) this.meshes[k] = new KindMesh(scene, k, mat);
+  }
+
+  setStreet(s: StreetLifeHandles) { this.street = s; }
+
+  private dayFactor() {
+    const h = this.hour;
+    if (h < 5) return 0.12;
+    if (h < 7.5) return 0.12 + (h - 5) * 0.3;
+    if (h < 10.5) return 1.15; // morning rush
+    if (h < 17) return 0.85;
+    if (h < 21) return 1.2; // evening rush
+    if (h < 23.5) return 1.2 - (h - 21) * 0.42;
+    return 0.15;
+  }
+
+  private pickKind(seg: RoadSegment): Kind {
+    const mix = MIX[seg.cls <= 1 ? 'hwy' : seg.cls <= 3 ? 'main' : 'street'];
+    const night = this.hour < 6 || this.hour > 22;
+    let total = 0;
+    for (const [k, w] of mix) total += k === 'truck' && night ? w * 3 : w;
+    let x = this.r() * total;
+    for (const [k, w] of mix) {
+      x -= k === 'truck' && night ? w * 3 : w;
+      if (x <= 0) return k;
+    }
+    return 'scooter';
+  }
+
+  private laneFor(seg: RoadSegment, spec: KindSpec) {
+    const hw = seg.width / 2;
+    const max = Math.max(0.35, hw - spec.hw - 0.25);
+    const min = Math.min(max, seg.width >= 6 ? Math.max(1.2, spec.hw + 0.3) : 0.4);
+    return min + (max - min) * spec.lane;
+  }
+
+  private segCache: { x: number; z: number; segs: RoadSegment[] } | null = null;
+
+  private spawn(focus: THREE.Vector3, camFwd: THREE.Vector3 | null) {
+    // Candidate roads, refreshed when the player has moved a fair way.
+    if (!this.segCache || Math.hypot(this.segCache.x - focus.x, this.segCache.z - focus.z) > 25) {
+      this.segCache = { x: focus.x, z: focus.z, segs: roadsNear(focus.x, focus.z, FAR - 30).filter((r) => r.cls <= 6 && segLen(r) > 8) };
+    }
+    const segs = this.segCache.segs;
+    if (!segs.length) return;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const seg = segs[Math.floor(this.r() * segs.length)];
+      // Bigger roads carry far more traffic.
+      const w = seg.cls <= 1 ? 1 : seg.cls <= 3 ? 0.85 : seg.cls <= 5 ? 0.38 : 0.12;
+      const busy = this.street ? this.street.busyness((seg.a.x + seg.b.x) / 2, (seg.a.z + seg.b.z) / 2) : 0.3;
+      if (this.r() > w * (0.6 + busy * 0.6)) continue;
+      const kind = this.pickKind(seg);
+      const spec = KINDS[kind];
+      const fwd = this.r() < 0.5;
+      const s = this.r() * segLen(seg);
+      const baseLat = this.laneFor(seg, spec) + (spec.weave ? (this.r() - 0.5) * 0.8 : 0);
+      const f: Flow = {
+        kind, spec, seg, fwd, s, lat: baseLat, latWant: baseLat, baseLat, speed: 0, cruise: 0,
+        pos: new THREE.Vector3(), yaw: 0, dir: new THREE.Vector3(0, 0, 1),
+        paint: new THREE.Color(spec.paints[Math.floor(this.r() * spec.paints.length)]),
+        alt1: new THREE.Color(spec.alt1[Math.floor(this.r() * spec.alt1.length)]),
+        alt2: new THREE.Color(spec.alt2[Math.floor(this.r() * spec.alt2.length)]),
+        blocked: 0, honk: 2 + this.r() * 6, dist: 0, bob: this.r() * 10,
+      };
+      f.cruise = this.cruiseFor(f);
+      f.speed = f.cruise * 0.8;
+      this.place(f, f.pos);
+      f.yaw = Math.atan2(f.dir.x, f.dir.z);
+      const d = f.pos.distanceTo(focus);
+      if (d > FAR - 20) continue;
+      if (this.filled && camFwd && d < 140) {
+        const dx = f.pos.x - focus.x, dz = f.pos.z - focus.z;
+        if ((dx * camFwd.x + dz * camFwd.z) / Math.max(1, d) > -0.25) continue;
+      }
+      if (this.tooClose(f)) continue;
+      this.flows.push(f);
+      return;
+    }
+  }
+
+  private cruiseFor(f: Flow) {
+    const c = f.seg.cls;
+    const roadK = c <= 1 ? 1.25 : c <= 3 ? 1 : c <= 5 ? 0.72 : 0.5;
+    return f.spec.speed * roadK * (0.85 + this.r() * 0.3);
+  }
+
+  private tooClose(f: Flow) {
+    for (const o of this.flows) {
+      if (o.seg === f.seg && o.fwd === f.fwd && Math.abs(o.s - f.s) < f.spec.hl + o.spec.hl + 2) return true;
+    }
+    return false;
+  }
+
+  /** Point on the lane at the current arc length, and the travel direction. */
+  private place(f: Flow, out: THREE.Vector3) {
+    const r = f.seg;
+    const a = f.fwd ? r.a : r.b, b = f.fwd ? r.b : r.a;
+    const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len, uz = dz / len;
+    const t = Math.min(len, Math.max(0, f.s));
+    // Left-hand traffic: DRIVE_SIDE flips the offset to the left of the travel direction.
+    const off = DRIVE_SIDE * f.lat;
+    out.set(a.x + ux * t - uz * off, 0, a.z + uz * t + ux * off);
+    out.y = terrainHeight(out.x, out.z);
+    f.dir.set(ux, 0, uz);
+    return out;
+  }
+
+  private advance(f: Flow) {
+    const end = f.fwd ? f.seg.b : f.seg.a;
+    const options = segmentsAt(end).filter((r) => r !== f.seg && r.cls <= 6);
+    if (!options.length) {
+      // Dead end: turn round.
+      f.fwd = !f.fwd;
+      f.s = 0;
+      return;
+    }
+    // Prefer carrying on along the same road, and bigger roads over lanes.
+    const same = options.filter((r) => r.way === f.seg.way);
+    let next: RoadSegment;
+    if (same.length && this.r() < 0.75) next = same[0];
+    else {
+      const weighted = options.map((r) => ({ r, w: r.cls <= 3 ? 3 : r.cls <= 5 ? 1.2 : 0.4 }));
+      let x = this.r() * weighted.reduce((a, o) => a + o.w, 0);
+      next = weighted[0].r;
+      for (const o of weighted) { x -= o.w; if (x <= 0) { next = o.r; break; } }
+    }
+    f.fwd = next.a.x === end.x && next.a.z === end.z;
+    if (next.cls !== f.seg.cls || next.width !== f.seg.width) {
+      f.seg = next;
+      f.baseLat = this.laneFor(next, f.spec) + (f.spec.weave ? (this.r() - 0.5) * 0.8 : 0);
+      f.cruise = this.cruiseFor(f);
+    } else f.seg = next;
+    f.s = 0;
+  }
+
+  private cellKey(x: number, z: number) {
+    return (Math.floor(x / 20) + 512) * 4096 + (Math.floor(z / 20) + 512);
+  }
+
+  private addBody(f: Flow) {
+    const J = this.physics.J;
+    const s = f.spec;
+    const shape = new J.BoxShape(new J.Vec3(s.hw, s.hh, s.hl), 0.05);
+    const q = new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, f.yaw);
+    const bcs = new J.BodyCreationSettings(shape, new J.RVec3(f.pos.x, f.pos.y + s.hh, f.pos.z), new J.Quat(q.x, q.y, q.z, q.w), J.EMotionType_Kinematic, LAYER_MOVING);
+    bcs.mFriction = 0.6;
+    f.body = this.physics.bi.CreateBody(bcs);
+    this.physics.bi.AddBody(f.body.GetID(), J.EActivation_Activate);
+    J.destroy(bcs);
+  }
+
+  private removeBody(f: Flow) {
+    if (!f.body) return;
+    this.physics.bi.RemoveBody(f.body.GetID());
+    this.physics.bi.DestroyBody(f.body.GetID());
+    f.body = undefined;
+  }
+
+  private remove(f: Flow) {
+    this.removeBody(f);
+    const i = this.flows.indexOf(f);
+    if (i >= 0) this.flows.splice(i, 1);
+  }
+
+  /** Everything the flow vehicles should not drive into. */
+  update(dt: number, focus: THREE.Vector3, camFwd: THREE.Vector3 | null, cars: Car[], others: FlowObstacle[], player: { position: THREE.Vector3 } | null) {
+    dt = Math.min(dt, 0.1);
+    this.hornEvents.length = 0;
+    const want = Math.round(this.target * this.dayFactor());
+    if (this.lastFocus.distanceToSquared(focus) > 60 * 60) {
+      this.filled = false;
+      for (const f of [...this.flows]) if (f.pos.distanceTo(focus) > FAR) this.remove(f);
+    }
+    this.lastFocus.copy(focus);
+    const spawns = !this.filled ? want * 2 : this.flows.length < want * 0.6 ? 6 : 2;
+    for (let i = 0; i < spawns && this.flows.length < want; i++) this.spawn(focus, camFwd);
+    this.filled = true;
+
+    // Spatial grid of flows for car-following.
+    this.grid.clear();
+    for (const f of this.flows) {
+      const k = this.cellKey(f.pos.x, f.pos.z);
+      let l = this.grid.get(k);
+      if (!l) this.grid.set(k, (l = []));
+      l.push(f);
+    }
+
+    const playerPos = player?.position;
+    for (const f of [...this.flows]) {
+      f.dist = f.pos.distanceTo(focus);
+      if (f.dist > FAR + 20 || (this.flows.length > want * 1.2 && f.dist > 160 && this.r() < 0.01)) { this.remove(f); continue; }
+
+      // Car-following: the nearest thing in our path decides our speed.
+      const look = 5 + f.speed * 1.7 + f.spec.hl;
+      let gap = Infinity;
+      let gapLeftLane = Infinity;
+      const fx = f.dir.x, fz = f.dir.z;
+      const consider = (px: number, pz: number, hw: number, hl: number, ofx: number, ofz: number, oncomingStops: boolean) => {
+        const rx = px - f.pos.x, rz = pz - f.pos.z;
+        const ahead = rx * fx + rz * fz;
+        if (ahead < 0.3 || ahead > look + hl) return;
+        const lat = rx * -fz * DRIVE_SIDE + rz * fx * DRIVE_SIDE; // + towards the kerb side
+        const head = ofx * fx + ofz * fz;
+        if (head < -0.3 && !oncomingStops) return;
+        const g = ahead - f.spec.hl - hl;
+        if (Math.abs(lat) < f.spec.hw + hw + 0.3) gap = Math.min(gap, g);
+        // Is the line one weave-width further out (toward the centre) clear?
+        const latOut = lat + 1.5;
+        if (Math.abs(latOut) < f.spec.hw + hw + 0.3) gapLeftLane = Math.min(gapLeftLane, g);
+      };
+      const cx = Math.floor(f.pos.x / 20), cz = Math.floor(f.pos.z / 20);
+      for (let gx = cx - 1; gx <= cx + 1; gx++) {
+        for (let gz = cz - 1; gz <= cz + 1; gz++) {
+          for (const o of this.grid.get((gx + 512) * 4096 + (gz + 512)) ?? []) {
+            if (o === f) continue;
+            consider(o.pos.x, o.pos.z, o.spec.hw, o.spec.hl, o.dir.x, o.dir.z, false);
+          }
+        }
+      }
+      if (f.dist < 120) {
+        for (const c of cars) {
+          if (c.position.distanceToSquared(f.pos) > 40 * 40) continue;
+          consider(c.position.x, c.position.z, c.spec.shape.halfWidth, c.spec.shape.halfLength, c.forward.x, c.forward.z, true);
+        }
+        for (const o of others) {
+          if (o.position.distanceToSquared(f.pos) > 30 * 30) continue;
+          consider(o.position.x, o.position.z, 0.35, 0.35, 0, 0, true);
+        }
+        if (playerPos && playerPos.distanceToSquared(f.pos) < 30 * 30) consider(playerPos.x, playerPos.z, 0.4, 0.4, 0, 0, true);
+      }
+
+      let target = f.cruise;
+      if (gap < Infinity) target = Math.min(target, Math.max(0, (gap - 1.0) * 1.4));
+      // Weave: two-wheelers and autos slip past slower traffic on the outside.
+      if (f.spec.weave) {
+        if (gap < look * 0.7 && gapLeftLane > gap + 4 && f.speed < f.cruise * 0.9) f.latWant = Math.max(0.3, f.baseLat - 1.5);
+        else if (gap > look * 0.9) f.latWant = f.baseLat;
+      } else f.latWant = f.baseLat;
+      f.lat += (f.latWant - f.lat) * Math.min(1, dt * 1.2);
+
+      const accel = target > f.speed ? 2.2 : 7;
+      f.speed += Math.sign(target - f.speed) * Math.min(Math.abs(target - f.speed), accel * dt);
+      if (f.speed < 0.5 && target < 0.5) f.blocked += dt; else f.blocked = 0;
+      // Blocked for a while: honk (and nudge on, the Indian way, once the way clears).
+      f.honk -= dt;
+      if (f.blocked > 1.2 && f.honk < 0 && f.dist < 90) {
+        f.honk = 1.5 + this.r() * 4;
+        this.hornEvents.push(f.pos);
+      } else if (f.honk < -6 && f.dist < 70 && this.r() < dt * 0.05) {
+        f.honk = 3 + this.r() * 8;
+        this.hornEvents.push(f.pos);
+      }
+      // Stuck behind something that never moves (a parked car, a wreck): give up and turn back.
+      if (f.blocked > 25) { f.fwd = !f.fwd; f.s = segLen(f.seg) - f.s; f.blocked = 0; }
+
+      f.s += f.speed * dt;
+      if (f.s >= segLen(f.seg)) { f.s -= segLen(f.seg); this.advance(f); }
+      this.place(f, this.tmp);
+      // Smooth the corner (the lane point jumps when switching segment).
+      const k = Math.min(1, dt * 7);
+      f.pos.x += (this.tmp.x - f.pos.x) * k;
+      f.pos.z += (this.tmp.z - f.pos.z) * k;
+      f.pos.y = terrainHeight(f.pos.x, f.pos.z);
+      const wantYaw = Math.atan2(this.tmp.x - f.pos.x + f.dir.x * 2, this.tmp.z - f.pos.z + f.dir.z * 2);
+      f.yaw += wrapAngle(wantYaw - f.yaw) * Math.min(1, dt * 5);
+
+      // Physics presence near the player.
+      if (f.dist < BODY_RADIUS && !f.body) this.addBody(f);
+      else if (f.dist > BODY_RADIUS + 10 && f.body) this.removeBody(f);
+      if (f.body) {
+        const J = this.physics.J;
+        const q = new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, f.yaw);
+        this.physics.bi.MoveKinematic(f.body.GetID(), this.physics.rvec(f.pos.x, f.pos.y + f.spec.hh + 0.05, f.pos.z), this.physics.quat(q), Math.max(dt, 1 / 60));
+        void J;
+      }
+    }
+
+    // Draw.
+    for (const f of this.flows) {
+      if (f.dist > FAR) continue;
+      const two = f.kind === 'scooter' || f.kind === 'pillion';
+      const lean = two ? (f.lat - f.latWant) * 0.12 : 0;
+      this.meshes[f.kind].push(f, lean);
+    }
+    for (const m of Object.values(this.meshes)) m.end();
+  }
+
+  /** Flow vehicles near a point, as obstacles for the AI drivers and the crowd. */
+  obstaclesNear(at: THREE.Vector3, radius: number) {
+    return this.flows.filter((f) => f.dist < radius + 20 && f.pos.distanceToSquared(at) < radius * radius).map((f) => ({ position: f.pos, dir: f.dir }));
+  }
+
+  get count() { return this.flows.length; }
+}

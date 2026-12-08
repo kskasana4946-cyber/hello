@@ -60,6 +60,8 @@ export interface Building {
   pts: Vec2[];
   /** Hidden to make room for a story location. */
   cleared?: boolean;
+  /** Generated at load time (shop rows); drawn by StreetLife, not the building builder. */
+  generated?: boolean;
 }
 
 export type AreaKind = 'industrial' | 'residential' | 'retail' | 'park' | 'pitch' | 'water' | 'scree' | 'farmland' | 'wood' | 'lot';
@@ -196,6 +198,23 @@ const buildingGrid = gridOf(BUILDINGS, (b) => {
   const r = Math.hypot(b.obb.w, b.obb.d) / 2;
   return [b.obb.x - r, b.obb.z - r, b.obb.x + r, b.obb.z + r];
 });
+
+/**
+ * Add a building generated at load time (roadside shop rows) so later placement (trees, lamps,
+ * props), collision queries and the minimap all treat it like a mapped building.
+ */
+export function addGeneratedBuilding(b: Building) {
+  BUILDINGS.push(b);
+  const r = Math.hypot(b.obb.w, b.obb.d) / 2;
+  for (let gx = Math.floor((b.obb.x - r) / CELL); gx <= Math.floor((b.obb.x + r) / CELL); gx++) {
+    for (let gz = Math.floor((b.obb.z - r) / CELL); gz <= Math.floor((b.obb.z + r) / CELL); gz++) {
+      const k = cellKey(gx, gz);
+      let arr = buildingGrid.get(k);
+      if (!arr) buildingGrid.set(k, (arr = []));
+      arr.push(b);
+    }
+  }
+}
 
 /** Buildings whose bounds touch the square around (x, z). */
 export function buildingsNear(x: number, z: number, radius: number): Building[] {
