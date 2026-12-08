@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { HEIGHTS, getTemplate, type BodyKind } from './HumanAssets';
+import { PersonaRig, type Persona } from './Persona';
 
 export interface HumanoidLook {
   /** Which rigged body to use. Defaults from the colours if omitted. */
@@ -94,6 +95,29 @@ export class Humanoid {
   private outfit: { top: THREE.Color[]; bottom: THREE.Color[]; hat: { mesh: THREE.Mesh; color: THREE.Color }[] } = { top: [], bottom: [], hat: [] };
 
   /** Re-dress this person (crowd pooling): top and bottom colours, optional headwear. */
+  /**
+   * Crowd clothes: the man body's baked outfit is a wedding suit (lapels, bow tie, buttonhole
+   * rose). Street people wear plain shirts, kurtas and trousers, so drop the printed detail and
+   * keep only the cloth folds.
+   */
+  plainClothes() {
+    if (this.plain || this.body !== 'man') return;
+    this.plain = true;
+    this.inner.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const mt = m.material as THREE.MeshStandardMaterial;
+      if (mt.name === 'Wolf3D_Outfit_Top' || mt.name === 'Wolf3D_Outfit_Bottom') {
+        mt.map = null;
+        mt.metalnessMap = null;
+        mt.metalness = 0;
+        mt.roughness = 0.9;
+        mt.needsUpdate = true;
+      }
+    });
+  }
+  private plain = false;
+
   setOutfit(top: number, bottom: number, hat?: number) {
     const man = this.body !== 'woman';
     for (const c of this.outfit.top) c.copy(softTint(top, man ? 0.75 : 0.85));
@@ -104,10 +128,21 @@ export class Humanoid {
     }
   }
 
+  private personaRig: PersonaRig | null = null;
+  private model!: THREE.Object3D;
+
+  /** Give this person their own face, skin tone, build, hair/headwear and facial hair. */
+  setPersona(p: Persona) {
+    if (this.body === 'officer') return;
+    if (!this.personaRig) this.personaRig = new PersonaRig(this.model, this.body);
+    this.personaRig.apply(p);
+  }
+
   constructor(look: HumanoidLook) {
     this.body = bodyFor(look);
     const tpl = getTemplate(this.body);
     const model = SkeletonUtils.clone(tpl.scene);
+    this.model = model;
     // Per-person outfit colours on the bodies that have separate outfit materials.
     if (tpl.tintable.length) {
       const tints: Record<string, THREE.Color> = {

@@ -104,6 +104,16 @@ Press **`** during play, type a code, press Enter (or use the phone's **Codes** 
   cross the road wherever they like. The nearest ~30 are full animated characters, and the rest are
   instanced figures dressed in the same clothes. Busy streets and evenings are crowded, while late
   nights are quiet.
+- **Everyone looks different:** each person is generated with their own face (jaw, cheeks, nose,
+  face length, brow, chin and eye spacing are reshaped per person), skin tone, build (thin to
+  pot-bellied), head size, hair (short, side-parted, grey, balding, bun or plait) or headwear
+  (Rajasthani safa, Gandhi topi, cap, dupatta over the head) and facial hair (moustache, beard,
+  stubble). Men wear plain shirts and kurtas, and women wear salwar kameez.
+- **Bhiwadi, not a generic town:** a hazy smog-tinted sky that fades the far buildings, dusty
+  road edges and sand-blown footpaths with litter, faded black-and-yellow kerbs, half-finished brick
+  top floors with steel rebar sticking out of the roof columns, painted wall adverts, garbage heaps,
+  sand and gravel heaps and brick stacks at the roadside, and whitewashed factory compound walls
+  with steel gates along the RIICO roads.
 - **Indian traffic:** besides the physics cars, about 75 vehicles flow around you: scooters and
   motorcycles (many with a pillion rider sitting side-saddle), CNG autos and e-rickshaws full of
   passengers, hatchbacks, roadways buses, painted goods trucks and tractor-trolleys. Two-wheelers and

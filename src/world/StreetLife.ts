@@ -5,7 +5,7 @@ import type { Physics } from '../physics/Physics';
 import {
   BUILDINGS, LOCATIONS, PLAY_HALF, ROAD_WAYS, addGeneratedBuilding, buildingsNear, districtAt, insideBuilding, isIndustrial, onRoad, terrainHeight,
 } from './CityLayout';
-import { HOARDINGS, R, SHOP_SIGNS, hoardingTexture, streetAtlas, uvRect, type Rect } from './streetAtlas';
+import { HOARDINGS, R, SHOP_SIGNS, WALL_ADS, hoardingTexture, streetAtlas, uvRect, type Rect } from './streetAtlas';
 
 /**
  * Street life that the map data does not have: the rows of small shops that line almost every
@@ -109,15 +109,37 @@ function plasterUV(a0: number, a1: number, y0: number, y1: number, W: number, H:
   return uvRect(sub, 0.5);
 }
 
-interface ShopSpec { f: Frame; a0: number; W: number; o0: number; D: number; storeys: number; open: boolean; awning: number; sign: number; color: THREE.Color; balcony: boolean; rnd: () => number }
+/** A wall in exposed brick, tiled in ~2 m squares so the bricks keep their real size. */
+function brickFace(g: Geo, f: Frame, side: 'front' | 'back' | 'left' | 'right', a0: number, a1: number, o0: number, o1: number, y0: number, y1: number, c: THREE.Color) {
+  const [x, y, w, h] = R.brick;
+  const along = side === 'front' || side === 'back';
+  const s0 = along ? a0 : o0, s1 = along ? a1 : o1;
+  const T = 2.0;
+  for (let ys = y0; ys < y1 - 1e-3; ys += T) {
+    const ye = Math.min(y1, ys + T);
+    for (let ss = s0; ss < s1 - 1e-3; ss += T) {
+      const se = Math.min(s1, ss + T);
+      const sub: Rect = [x, y + (1 - (ye - ys) / T) * h, ((se - ss) / T) * w, ((ye - ys) / T) * h];
+      const uv = uvRect(sub, 0.5);
+      if (along) vface(g, f, side, ss, se, o0, o1, ys, ye, uv, c);
+      else vface(g, f, side, a0, a1, ss, se, ys, ye, uv, c);
+    }
+  }
+}
+
+interface ShopSpec { f: Frame; a0: number; W: number; o0: number; D: number; storeys: number; open: boolean; awning: number; sign: number; color: THREE.Color; balcony: boolean; rnd: () => number; brickTop: boolean; adLeft: number; adRight: number }
 
 /** Emit one shop unit into the geometry. Returns its total height. */
 function emitShop(g: Geo, s: ShopSpec) {
-  const { f, a0, W, o0, D, storeys, open, awning, sign, color, balcony, rnd } = s;
+  const { f, a0, W, o0, D, storeys, open, awning, sign, color, balcony, rnd, brickTop, adLeft, adRight } = s;
   const a1 = a0 + W, o1 = o0 + D;
   const H1 = 3.3;
   const H = H1 + (storeys - 1) * 3.1;
-  const top = H + 0.6;
+  // An unplastered brick top floor (built, never finished) has no parapet: the slab is bare.
+  const brick = brickTop && storeys >= 2;
+  const top = brick ? H : H + 0.6;
+  const wallTop = brick ? H - 3.1 : top;
+  const BRICK = new THREE.Color(1, 1, 1).multiplyScalar(0.9 + rnd() * 0.1);
   const kind = SHOP_SIGNS[sign].kind;
   // Plinth step in front (chabutra), and the roof.
   hface(g, f, true, a0, a1, o0 - 0.8, o0, 0.2, uvRect(R.floor), CONCRETE);
@@ -126,10 +148,20 @@ function emitShop(g: Geo, s: ShopSpec) {
   vface(g, f, 'right', a0, a1, o0 - 0.8, o0, 0, 0.2, uvRect(R.floor), CONCRETE.clone().multiplyScalar(0.8));
   hface(g, f, true, a0, a1, o0, o1, H, uvRect(R.floor), CONCRETE.clone().multiplyScalar(0.7));
   // Side and back walls, full height, with the roof parapet.
-  vface(g, f, 'left', a0, a1, o0, o1, 0, top, plasterUV(0, 1, 0, top, 1, top), color);
-  vface(g, f, 'right', a0, a1, o0, o1, 0, top, plasterUV(0, 1, 0, top, 1, top), color);
-  vface(g, f, 'back', a0, a1, o0, o1, 0, top, plasterUV(0, W, 0, top, W, top), color);
-  vface(g, f, 'front', a0, a1, o0, o1, H, top, plasterUV(0, W, H, top, W, top), color);
+  vface(g, f, 'left', a0, a1, o0, o1, 0, wallTop, plasterUV(0, 1, 0, wallTop, 1, top), color);
+  vface(g, f, 'right', a0, a1, o0, o1, 0, wallTop, plasterUV(0, 1, 0, wallTop, 1, top), color);
+  vface(g, f, 'back', a0, a1, o0, o1, 0, wallTop, plasterUV(0, W, 0, wallTop, W, top), color);
+  if (brick) {
+    for (const sd of ['left', 'right', 'back'] as const) brickFace(g, f, sd, a0, a1, o0, o1, wallTop, top, BRICK);
+  } else vface(g, f, 'front', a0, a1, o0, o1, H, top, plasterUV(0, W, H, top, W, top), color);
+  // Painted adverts on the side walls left bare at the ends of a row.
+  for (const [ad, sd] of [[adLeft, 'left'], [adRight, 'right']] as const) {
+    if (ad < 0) continue;
+    const ay0 = Math.min(1.2, wallTop - 1.6), ay1 = Math.min(wallTop - 0.25, ay0 + (D - 1.2) / 3);
+    if (ay1 - ay0 < 1) continue;
+    const e = sd === 'left' ? -0.02 : 0.02;
+    vface(g, f, sd, a0 + e, a1 + e, o0 + 0.6, o1 - 0.6, ay0, ay1, uvRect(R.wallAds[ad]), WHITE.clone().multiplyScalar(0.95));
+  }
   // Ground floor front: pillars, lintel with the signboard, shop opening.
   const ox0 = a0 + 0.3, ox1 = a1 - 0.3, oy = 2.6;
   vface(g, f, 'front', a0, ox0, o0, o1, 0.2, H1, plasterUV(0, 0.3, 0.2, H1, W, H), color);
@@ -170,11 +202,15 @@ function emitShop(g: Geo, s: ShopSpec) {
   // Upper floors: windows, and a balcony on the first floor of some.
   for (let k = 1; k < storeys; k++) {
     const y0 = H1 + (k - 1) * 3.1, y1 = y0 + 3.1;
-    vface(g, f, 'front', a0, a1, o0, o1, y0, y1, plasterUV(0, W, y0, y1, W, H), color);
+    const bare = brick && k === storeys - 1;
+    if (bare) brickFace(g, f, 'front', a0, a1, o0, o1, y0, y1, BRICK);
+    else vface(g, f, 'front', a0, a1, o0, o1, y0, y1, plasterUV(0, W, y0, y1, W, H), color);
     const nW = W > 4.8 ? 2 : 1;
     for (let i = 0; i < nW; i++) {
       const cx = a0 + (W * (i + 0.5)) / nW, ww = 1.2;
-      vface(g, f, 'front', cx - ww / 2, cx + ww / 2, o0 - 0.03, o1, y0 + 0.9, y0 + 2.3, uvRect(rnd() < 0.5 ? R.window : R.window2), WHITE, rnd() < 0.55 ? 0.35 : 0);
+      // Bare floors have empty openings (dark, no glass); finished ones windows, often lit.
+      if (bare) vface(g, f, 'front', cx - ww / 2, cx + ww / 2, o0 - 0.02, o1, y0 + 0.9, y0 + 2.3, uvRect(R.window2), WHITE.clone().multiplyScalar(0.18));
+      else vface(g, f, 'front', cx - ww / 2, cx + ww / 2, o0 - 0.03, o1, y0 + 0.9, y0 + 2.3, uvRect(rnd() < 0.5 ? R.window : R.window2), WHITE, rnd() < 0.55 ? 0.35 : 0);
     }
     if (k === 1 && balcony) {
       const bo = o0 - 0.9;
@@ -270,6 +306,62 @@ function tankGeometry() {
   return mergeGeometries(parts)!;
 }
 
+/** Roadside garbage heap: a dark mound of waste, plastic bags and paper in bright colours. */
+function garbageGeometry() {
+  const parts: THREE.BufferGeometry[] = [];
+  const rr = rng(11);
+  const mound = new THREE.SphereGeometry(1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+  const pos = mound.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const k = 0.75 + rr() * 0.4;
+    pos.setXYZ(i, pos.getX(i) * k, pos.getY(i) * (0.85 + rr() * 0.3), pos.getZ(i) * k);
+  }
+  mound.computeVertexNormals();
+  parts.push(part(mound.scale(1.3, 0.45, 1.0), 0, true));
+  const bits = [0xf4f4f0, 0x2e86c1, 0xc0392b, 0xf1c40f, 0x1b1b1b, 0x27ae60, 0xe8e2d0, 0xff69b4];
+  for (let i = 0; i < 26; i++) {
+    const a = rr() * Math.PI * 2, d = rr() * 1.25;
+    const x = Math.cos(a) * d * 1.2, z = Math.sin(a) * d;
+    const y = Math.max(0.03, 0.42 * Math.sqrt(Math.max(0, 1 - d * d / 1.6)));
+    const g = rr() < 0.5 ? new THREE.SphereGeometry(0.06 + rr() * 0.08, 5, 4) : new THREE.BoxGeometry(0.12 + rr() * 0.15, 0.02, 0.1 + rr() * 0.12);
+    parts.push(part(g.rotateY(rr() * 3).translate(x, y, z), bits[Math.floor(rr() * bits.length)]));
+  }
+  return mergeGeometries(parts)!;
+}
+
+/** A heap of building sand or gravel (paint tints it), dumped at the roadside for a house going up. */
+function heapGeometry() {
+  const g = new THREE.ConeGeometry(1.2, 0.95, 14, 3);
+  const pos = g.getAttribute('position');
+  const rr = rng(5);
+  for (let i = 0; i < pos.count; i++) {
+    if (pos.getY(i) < 0.47) pos.setXYZ(i, pos.getX(i) * (0.9 + rr() * 0.25), pos.getY(i), pos.getZ(i) * (0.9 + rr() * 0.25));
+  }
+  g.translate(0, 0.475, 0).scale(1.2, 1, 1);
+  g.computeVertexNormals();
+  return mergeGeometries([part(g, 0, true)])!;
+}
+
+/** A stack of red bricks with a few loose ones lying around. */
+function brickStackGeometry() {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(part(new THREE.BoxGeometry(1.6, 0.9, 0.8).translate(0, 0.45, 0), 0, true));
+  parts.push(part(new THREE.BoxGeometry(1.0, 0.3, 0.8).translate(-0.3, 1.05, 0), 0, true));
+  const rr = rng(9);
+  for (let i = 0; i < 7; i++) parts.push(part(new THREE.BoxGeometry(0.23, 0.075, 0.11).rotateY(rr() * 3).translate(-1.2 + rr() * 2.4, 0.04, 0.6 + rr() * 0.5), 0, true));
+  return mergeGeometries(parts)!;
+}
+
+/** A concrete column stub on a roof with four rusty rebars sticking up out of it. */
+function stubGeometry() {
+  const parts: THREE.BufferGeometry[] = [];
+  parts.push(part(new THREE.BoxGeometry(0.28, 0.45, 0.28).translate(0, 0.225, 0), 0, true));
+  for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+    parts.push(part(new THREE.CylinderGeometry(0.011, 0.011, 1.0, 4).rotateX(sz * 0.06).rotateZ(-sx * 0.07).translate(sx * 0.09, 0.9, sz * 0.09), 0x5a3a28));
+  }
+  return mergeGeometries(parts)!;
+}
+
 function instanced(scene: THREE.Scene, geo: THREE.BufferGeometry, mat: THREE.Material, items: { m: THREE.Matrix4; c: THREE.Color }[], shadow = true) {
   if (!items.length) return null;
   const mesh = new THREE.InstancedMesh(geo, mat, items.length);
@@ -299,6 +391,10 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
   const carts: { m: THREE.Matrix4; c: THREE.Color; yaw: number }[] = [];
   const cows: { m: THREE.Matrix4; c: THREE.Color }[] = [];
   const tanks: { m: THREE.Matrix4; c: THREE.Color }[] = [];
+  const stubs: { m: THREE.Matrix4; c: THREE.Color }[] = [];
+  const garbage: { m: THREE.Matrix4; c: THREE.Color }[] = [];
+  const heaps: { m: THREE.Matrix4; c: THREE.Color }[] = [];
+  const brickStacks: { m: THREE.Matrix4; c: THREE.Color }[] = [];
   const hoardings: { m: THREE.Matrix4; ad: number }[] = [];
   const q = new THREE.Quaternion();
   const up = new THREE.Vector3(0, 1, 0);
@@ -341,8 +437,10 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
         const fx = side > 0 ? A.x : B.x, fz = side > 0 ? A.z : B.z, fux = ux * side, fuz = uz * side;
         let a = 4 + r() * 4;
         let run = 0;
+        let first = false;
         while (a < len - 8) {
           if (run <= 0) {
+            first = true;
             if (r() < density * 0.85) run = 3 + Math.floor(r() * 10 * density + 2);
             else { a += 10 + r() * 25; continue; }
           }
@@ -366,7 +464,19 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
           let geo = cells.get(key);
           if (!geo) cells.set(key, (geo = new Geo()));
           const color = new THREE.Color(PASTELS[Math.floor(r() * PASTELS.length)]).multiplyScalar(0.92 + r() * 0.08);
-          const H = emitShop(geo, { f: fr, a0: a, W, o0, D, storeys, open, awning: r() < 0.55 ? 1 + Math.floor(r() * 3) : 0, sign, color, balcony: r() < 0.5, rnd: r });
+          const brickTop = r() < 0.3;
+          const adLeft = first && r() < 0.4 ? Math.floor(r() * WALL_ADS.length) : -1;
+          const adRight = run === 1 && r() < 0.4 ? Math.floor(r() * WALL_ADS.length) : -1;
+          first = false;
+          const H = emitShop(geo, { f: fr, a0: a, W, o0, D, storeys, open, awning: r() < 0.55 ? 1 + Math.floor(r() * 3) : 0, sign, color, balcony: r() < 0.5, rnd: r, brickTop, adLeft, adRight });
+          // Columns left standing on the roof with their steel sticking out, ready for the next
+          // floor: on bare-brick buildings and plenty of finished ones.
+          if ((brickTop && storeys >= 2) || r() < 0.22) {
+            for (const [ca, co] of [[0.2, 0.3], [W - 0.2, 0.3], [0.2, D - 0.3], [W - 0.2, D - 0.3]]) {
+              const sp = fr.p(a + ca, o0 + co, 0);
+              stubs.push({ m: mat4(sp.x, gy + H, sp.z, Math.atan2(ux, uz) + (r() - 0.5) * 0.2, 0.9 + r() * 0.25), c: new THREE.Color(0xa49e92).multiplyScalar(0.85 + r() * 0.2) });
+            }
+          }
           shopCount++;
           // Register as a building (for placement, collisions queries and the minimap) and collide.
           const angle = Math.atan2(uz, ux);
@@ -413,6 +523,19 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
             if (r() < 0.22 && free(gp.x, gp.z, 1.5) && !nearLocation(gp.x, gp.z)) {
               cows.push({ m: mat4(gp.x, terrainHeight(gp.x, gp.z), gp.z, r() * Math.PI * 2, 0.9 + r() * 0.2), c: new THREE.Color(COW_COLS[Math.floor(r() * COW_COLS.length)]) });
               physics.addStaticBox(gp.x, terrainHeight(gp.x, gp.z) + 0.7, gp.z, 0.45, 0.7, 0.45);
+            } else if (r() < 0.3 && free(gp.x, gp.z, 1.2) && !nearLocation(gp.x, gp.z)) {
+              // Garbage dumped in the gap between rows (markets make a lot of it).
+              garbage.push({ m: mat4(gp.x, terrainHeight(gp.x, gp.z) - 0.05, gp.z, r() * 6, 0.8 + r() * 0.6), c: new THREE.Color(0x4a3f33).multiplyScalar(0.8 + r() * 0.4) });
+            } else if (r() < 0.25 && free(gp.x, gp.z, 1.2) && !nearLocation(gp.x, gp.z)) {
+              // Building material at the roadside: sand, gravel or a brick stack.
+              const y = terrainHeight(gp.x, gp.z);
+              if (r() < 0.6) {
+                heaps.push({ m: mat4(gp.x, y - 0.05, gp.z, r() * 6, 0.8 + r() * 0.5), c: new THREE.Color(r() < 0.6 ? 0xc9a877 : 0x8d8a85) });
+                physics.addStaticBox(gp.x, y + 0.3, gp.z, 0.9, 0.3, 0.9);
+              } else {
+                brickStacks.push({ m: mat4(gp.x, y, gp.z, faceRoad + (r() - 0.5) * 0.4), c: new THREE.Color(0xb5603c).multiplyScalar(0.85 + r() * 0.2) });
+                physics.addStaticBox(gp.x, y + 0.6, gp.z, 0.8, 0.6, 0.4, faceRoad);
+              }
             } else if (w.cls <= 3 && r() < 0.25) {
               const hp = fr.p(a + 4, o0 + 1.0, 0);
               if (free(hp.x, hp.z, 1.5) && !nearLocation(hp.x, hp.z)) {
@@ -430,6 +553,85 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
     }
   }
 
+  // RIICO: factory compound walls along the industrial roads, whitewashed with a painted band
+  // at the foot, broken by steel gates, with adverts painted on the long stretches.
+  const WALL_WASH = [0xece4d0, 0xf0e2b6, 0xe8d9c4, 0xdedad0];
+  const WALL_BAND = [0x7b241c, 0x34495e, 0x6e2c00, 0x1e8449];
+  for (const w of ROAD_WAYS) {
+    if (w.cls > 5 || w.cls < 1) continue;
+    const off = w.width / 2 + (w.cls <= 4 ? 3.2 : 1.6);
+    for (let i = 0; i < w.pts.length - 1; i++) {
+      const A = w.pts[i], B = w.pts[i + 1];
+      const dx = B.x - A.x, dz = B.z - A.z, len = Math.hypot(dx, dz);
+      if (len < 20 || !isIndustrial((A.x + B.x) / 2, (A.z + B.z) / 2)) continue;
+      const ux = dx / len, uz = dz / len;
+      for (const side of [-1, 1]) {
+        const nx = -uz * side, nz = ux * side;
+        const fx = side > 0 ? A.x : B.x, fz = side > 0 ? A.z : B.z;
+        const fr0 = new Frame(fx, fz, 0, ux * side, uz * side, nx, nz);
+        const wash = new THREE.Color(WALL_WASH[Math.floor(r() * WALL_WASH.length)]);
+        const band = new THREE.Color(WALL_BAND[Math.floor(r() * WALL_BAND.length)]);
+        // Walk in 3 m steps, collecting runs where the wall line is clear.
+        const STEP = 3;
+        let start = -1;
+        const flush = (a0: number, a1: number) => {
+          if (a1 - a0 < 8) return;
+          const mid = fr0.p((a0 + a1) / 2, off, 0);
+          const gy = terrainHeight(mid.x, mid.z);
+          const fr = new Frame(fx, fz, gy, ux * side, uz * side, nx, nz);
+          const key = `${Math.floor(mid.x / CELL)},${Math.floor(mid.z / CELL)}`;
+          let geo = cells.get(key);
+          if (!geo) cells.set(key, (geo = new Geo()));
+          // Gate somewhere along longer runs.
+          const gate = a1 - a0 > 24 ? a0 + 6 + r() * (a1 - a0 - 14) : -1;
+          const pieces: [number, number][] = gate > 0 ? [[a0, gate], [gate + 5, a1]] : [[a0, a1]];
+          const Hh = 2.3, T = 0.23;
+          for (const [p0, p1] of pieces) {
+            if (p1 - p0 < 1) continue;
+            const L = p1 - p0;
+            vface(geo, fr, 'front', p0, p1, off, off + T, 0.45, Hh, plasterUV(0, Math.min(L, 6), 0.45, Hh, 6, Hh), wash);
+            vface(geo, fr, 'front', p0, p1, off, off + T, 0, 0.45, plasterUV(0, Math.min(L, 6), 0, 0.45, 6, Hh), band);
+            vface(geo, fr, 'back', p0, p1, off, off + T, 0, Hh, plasterUV(0, Math.min(L, 6), 0, Hh, 6, Hh), wash.clone().multiplyScalar(0.92));
+            hface(geo, fr, true, p0, p1, off, off + T, Hh, uvRect(R.floor), CONCRETE);
+            vface(geo, fr, 'left', p0, p1, off, off + T, 0, Hh, uvRect(R.floor), wash);
+            vface(geo, fr, 'right', p0, p1, off, off + T, 0, Hh, uvRect(R.floor), wash);
+            // Pillars every 3 m, slightly proud.
+            for (let pa = p0; pa <= p1 - 0.3; pa += 3) vface(geo, fr, 'front', pa, pa + 0.3, off - 0.05, off, 0, Hh + 0.08, plasterUV(0, 0.3, 0, Hh, 6, Hh), wash.clone().multiplyScalar(0.97));
+            // A painted advert on long stretches.
+            if (L > 9 && r() < 0.4) {
+              const aa = p0 + 1 + r() * (L - 8.5);
+              vface(geo, fr, 'front', aa, aa + 6.9, off - 0.015, off, 0.5, 2.2, uvRect(R.wallAds[Math.floor(r() * WALL_ADS.length)]), WHITE.clone().multiplyScalar(0.95));
+            }
+            const cc = fr.p((p0 + p1) / 2, off + T / 2, 0);
+            physics.addStaticBox(cc.x, gy + Hh / 2, cc.z, L / 2, Hh / 2, T / 2, Math.atan2(-uz * side, ux * side));
+          }
+          if (gate > 0) {
+            // Steel gate (dark grey sheet, shut) between two gate pillars.
+            const steel = new THREE.Color(0x3d4347);
+            vface(geo, fr, 'front', gate, gate + 5, off + 0.05, off + 0.1, 0.05, 2.1, uvRect(R.shutter), steel);
+            vface(geo, fr, 'back', gate, gate + 5, off + 0.05, off + 0.1, 0.05, 2.1, uvRect(R.shutter), steel);
+            for (const ga of [gate - 0.25, gate + 5]) {
+              vface(geo, fr, 'front', ga, ga + 0.25, off - 0.08, off + 0.3, 0, 2.7, uvRect(R.floor), wash);
+              vface(geo, fr, 'left', ga, ga + 0.25, off - 0.08, off + 0.3, 0, 2.7, uvRect(R.floor), wash.clone().multiplyScalar(0.9));
+              vface(geo, fr, 'right', ga, ga + 0.25, off - 0.08, off + 0.3, 0, 2.7, uvRect(R.floor), wash.clone().multiplyScalar(0.9));
+              hface(geo, fr, true, ga, ga + 0.25, off - 0.08, off + 0.3, 2.7, uvRect(R.floor), CONCRETE);
+            }
+            const gc = fr.p(gate + 2.5, off + 0.075, 0);
+            physics.addStaticBox(gc.x, gy + 1.05, gc.z, 2.5, 1.05, 0.05, Math.atan2(-uz * side, ux * side));
+          }
+        };
+        for (let a = 4; a < len - 4; a += STEP) {
+          const p0 = fr0.p(a, off, 0), p1 = fr0.p(a + STEP, off, 0), pi = fr0.p(a + STEP / 2, off + 1.5, 0);
+          const pm = fr0.p(a + STEP / 2, off, 0);
+          const ok = free(p0.x, p0.z, 0.6) && free(p1.x, p1.z, 0.6) && free(pm.x, pm.z, 0.6) && !insideBuilding(pi.x, pi.z, 0.2) && !nearLocation(p0.x, p0.z) && isIndustrial(p0.x, p0.z);
+          if (ok && start < 0) start = a;
+          if (!ok && start >= 0) { flush(start, a); start = -1; }
+        }
+        if (start >= 0) flush(start, len - 4);
+      }
+    }
+  }
+
   // Rooftop water tanks on mapped houses and blocks too: the black tank is the Bhiwadi skyline.
   for (const b of BUILDINGS) {
     if (b.generated || b.cleared || (b.kind !== 'house' && b.kind !== 'block') || b.height > 30 || r() > 0.35) continue;
@@ -437,6 +639,12 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
     const ca = Math.cos(b.obb.angle), sa = Math.sin(b.obb.angle);
     const du = (r() - 0.5) * b.obb.w * 0.5, dv = (r() - 0.5) * b.obb.d * 0.5;
     tanks.push({ m: mat4(b.obb.x + ca * du - sa * dv, gy + b.height, b.obb.z + sa * du + ca * dv, r() * 6, 0.9 + r() * 0.3), c: new THREE.Color(r() < 0.8 ? 0x1c1c1c : 0xd8cfa8) });
+    if (b.height < 14 && r() < 0.45) {
+      for (const [su, sv] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const lu = su * (b.obb.w / 2 - 0.25), lv = sv * (b.obb.d / 2 - 0.25);
+        stubs.push({ m: mat4(b.obb.x + ca * lu - sa * lv, gy + b.height, b.obb.z + sa * lu + ca * lv, b.obb.angle, 0.9 + r() * 0.25), c: new THREE.Color(0xa49e92).multiplyScalar(0.85 + r() * 0.2) });
+      }
+    }
   }
 
   // Shop geometry, one mesh per 400 m cell, with night glow from shop lights and lit signs.
@@ -465,6 +673,10 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
   instanced(scene, cartGeometry(), matteMat, carts);
   instanced(scene, cowGeometry(), matteMat, cows);
   instanced(scene, tankGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 }), tanks);
+  instanced(scene, stubGeometry(), matteMat, stubs);
+  instanced(scene, garbageGeometry(), matteMat, garbage);
+  instanced(scene, heapGeometry(), matteMat, heaps);
+  instanced(scene, brickStackGeometry(), matteMat, brickStacks);
   for (const c of carts) {
     const p = new THREE.Vector3().setFromMatrixPosition(c.m);
     physics.addStaticBox(p.x, p.y + 0.5, p.z, 0.5, 0.5, 0.95, c.yaw);

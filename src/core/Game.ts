@@ -13,7 +13,8 @@ import { Input } from '../input/Input';
 import { TouchControls } from '../input/TouchControls';
 import { Physics } from '../physics/Physics';
 import { Player } from '../player/Player';
-import type { HumanoidLook } from '../player/Humanoid';
+import { Humanoid, type HumanoidLook } from '../player/Humanoid';
+import { randomPersona } from '../player/Persona';
 import { loadHumanAssets } from '../player/HumanAssets';
 import { loadCarModels } from '../vehicles/GltfCar';
 import { CHAPTER1_SPOTS } from '../story/chapters/chapter01';
@@ -1555,6 +1556,30 @@ export class Game implements StoryHost {
       inside,
     };
   }
+  /** QA: a row of random people (own faces, builds, hair and headwear) in front of Mara, facing her. */
+  debugLineup(n = 8, seed = 1) {
+    let x = seed * 9301 + 49297;
+    const r = () => ((x = (x * 9301 + 49297) % 233280) / 233280);
+    const f = new THREE.Vector3();
+    this.camera.getWorldDirection(f);
+    f.y = 0;
+    f.normalize();
+    const p = this.camera.position.clone();
+    p.y = this.player.position.y;
+    const side = new THREE.Vector3(f.z, 0, -f.x);
+    for (let i = 0; i < n; i++) {
+      const body = i % 2 ? 'woman' : 'man';
+      const h = new Humanoid({ body, skin: 0x8d5524, top: [0xf4f4f0, 0x1f618d, 0xc0392b, 0x16a085][i % 4], bottom: [0x2c3e50, 0xf5f5f5, 0x5b2c6f][i % 3], hair: 0 });
+      h.plainClothes();
+      h.setPersona(randomPersona(body, r));
+      const at = p.clone().addScaledVector(f, 2.3).addScaledVector(side, (i - (n - 1) / 2) * 0.62);
+      h.root.position.set(at.x, p.y, at.z);
+      h.root.rotation.y = Math.atan2(-f.x, -f.z);
+      this.scene.add(h.root);
+      h.update(0.016);
+    }
+  }
+
   /** Interior ids with their outside door step and inside origin. */
   debugInteriors() {
     return Object.values(INTERIORS).map((d) => ({ id: d.id, name: d.name, step: doorStep(d), spawn: this.interiors.spawnInside(d).pos, exit: interiorPoint(d.id, 0, 0.6) }));

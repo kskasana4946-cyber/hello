@@ -4,7 +4,8 @@ import { rng, wrapAngle } from '../core/math';
 import { LAYER_DEBRIS, type Physics } from '../physics/Physics';
 import { Humanoid } from '../player/Humanoid';
 import type { BodyKind } from '../player/HumanAssets';
-import { ROADS, roadsNear, terrainHeight, type RoadSegment, type Vec2 } from '../world/CityLayout';
+import { randomPersona, type Persona } from '../player/Persona';
+import { ROADS, onRoad, roadsNear, terrainHeight, type RoadSegment, type Vec2 } from '../world/CityLayout';
 import type { StreetLifeHandles, StreetSpot } from '../world/StreetLife';
 import type { Car } from '../vehicles/Car';
 
@@ -29,6 +30,8 @@ interface Ped {
   skin: number;
   hair: number;
   hat?: number;
+  /** Face, skin tone, build, hair or headwear, facial hair. */
+  persona: Persona;
   height: number;
   phase: number;
   mode: 'walk' | 'stand';
@@ -76,6 +79,39 @@ export function segmentsAt(v: Vec2) {
 const walkOffset = (r: RoadSegment) => r.width / 2 + (r.cls <= 4 ? 1.9 : 0.55);
 const segLen = (r: RoadSegment) => Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z);
 
+/**
+ * Which sides of a segment have a footpath line that is not on another road: on a divided road
+ * the inner side is the median (or the other carriageway), where nobody walks along.
+ * Bit 1 = side +1 usable, bit 2 = side -1 usable.
+ */
+const sideCache = new Map<RoadSegment, number>();
+function usableSides(r: RoadSegment) {
+  let v = sideCache.get(r);
+  if (v !== undefined) return v;
+  v = 0;
+  const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z, len = Math.hypot(dx, dz) || 1;
+  const ux = dx / len, uz = dz / len, w = walkOffset(r);
+  for (const [bit, side] of [[1, 1], [2, -1]] as const) {
+    let bad = 0;
+    for (const t of [0.25, 0.5, 0.75]) {
+      const x = r.a.x + dx * t - uz * w * side, z = r.a.z + dz * t + ux * w * side;
+      if (onRoad(x, z, 0.3)) bad++;
+    }
+    if (bad < 2) v |= bit;
+  }
+  if (!v) v = 3;
+  sideCache.set(r, v);
+  return v;
+}
+
+/** Keep a walker off the median: flip to the usable side of the segment. */
+function fixSide(p: { seg: RoadSegment; fwd: boolean; side: number }) {
+  const v = usableSides(p.seg);
+  // walkPoint's offset sign flips with the travel direction.
+  const geomSide = p.side * (p.fwd ? 1 : -1);
+  if ((geomSide > 0 && !(v & 1)) || (geomSide < 0 && !(v & 2))) p.side = -p.side;
+}
+
 function walkPoint(p: Ped, s: number, out: THREE.Vector3) {
   const r = p.seg;
   const a = p.fwd ? r.a : r.b, b = p.fwd ? r.b : r.a;
@@ -98,7 +134,6 @@ const MEN_TOPS = [0xf4f4f0, 0x9cc3e6, 0x34495e, 0x7f8c8d, 0xc0392b, 0x1f618d, 0x
 const MEN_BOTTOMS = [0x2c3e50, 0x1b1b1b, 0x5d6d7e, 0x7b6a58, 0x3e2723, 0xf0ead6, 0x283747, 0x4d5656];
 const WOMEN_TOPS = [0xc0392b, 0xe67e22, 0x8e44ad, 0x16a085, 0xf1c40f, 0xd81b60, 0x1abc9c, 0x2e86c1, 0xff7043, 0x9b59b6, 0xe91e63, 0x00897b, 0xfbc02d];
 const WOMEN_BOTTOMS = [0xf5f5f5, 0x2c3e50, 0xe8daef, 0x1b1b1b, 0xf9e79f, 0xfadbd8, 0x5b2c6f];
-const HATS = [0xe67e22, 0xc0392b, 0xf5f5f5, 0xf1c40f];
 
 // ---------------------------------------------------------------------------------------------
 // Far LOD: instanced low-poly people with a vertex-shader walk cycle.
@@ -146,6 +181,7 @@ class FarCrowd {
   private bottom: THREE.InstancedBufferAttribute;
   private skin: THREE.InstancedBufferAttribute;
   private anim: THREE.InstancedBufferAttribute;
+  private head: THREE.InstancedBufferAttribute;
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
   private sv = new THREE.Vector3();
@@ -158,7 +194,9 @@ class FarCrowd {
     this.bottom = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
     this.skin = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
     this.anim = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4);
-    for (const a of [this.top, this.bottom, this.skin, this.anim]) a.setUsage(THREE.DynamicDrawUsage);
+    this.head = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
+    for (const a of [this.top, this.bottom, this.skin, this.anim, this.head]) a.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('iHead', this.head);
     geo.setAttribute('iTop', this.top);
     geo.setAttribute('iBottom', this.bottom);
     geo.setAttribute('iSkin', this.skin);
@@ -169,7 +207,7 @@ class FarCrowd {
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>
           attribute float aPart; attribute float aLimb;
-          attribute vec3 iTop; attribute vec3 iBottom; attribute vec3 iSkin; attribute vec4 iAnim;
+          attribute vec3 iTop; attribute vec3 iBottom; attribute vec3 iSkin; attribute vec4 iAnim; attribute vec3 iHead;
           uniform float uTime;
           varying vec3 vCrowd;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -190,7 +228,7 @@ class FarCrowd {
               transformed = p + vec3(0.0, piv, 0.0);
             }
             transformed.y += abs(cos(t)) * 0.035 * min(stride, 1.5);
-            vec3 hair = vec3(0.03, 0.025, 0.02) * (1.0 + iAnim.w * 3.0);
+            vec3 hair = iHead;
             vCrowd = aPart < 0.5 ? iSkin : aPart < 1.5 ? iTop : aPart < 2.5 ? iBottom : aPart < 3.5 ? hair : vec3(0.06);
           }`);
       shader.fragmentShader = shader.fragmentShader
@@ -222,12 +260,16 @@ class FarCrowd {
     this.c.setHex(p.skin).convertSRGBToLinear();
     this.skin.setXYZ(i, this.c.r, this.c.g, this.c.b);
     this.anim.setXYZW(i, p.phase, stride, cadence, p.hair);
+    // Hair, or the safa / dupatta / cap on top.
+    const ps = p.persona;
+    this.c.setHex(ps.wear !== 'none' ? ps.wearColor : ps.hairColor).convertSRGBToLinear();
+    this.head.setXYZ(i, this.c.r, this.c.g, this.c.b);
   }
 
   end() {
     this.mesh.count = this.count;
     this.mesh.instanceMatrix.needsUpdate = true;
-    for (const a of [this.top, this.bottom, this.skin, this.anim]) a.needsUpdate = true;
+    for (const a of [this.top, this.bottom, this.skin, this.anim, this.head]) a.needsUpdate = true;
   }
 }
 
@@ -296,7 +338,7 @@ export class Pedestrians {
     return Math.max(6, Math.min(34, Math.round(this.target * 1.15)));
   }
 
-  private dress(p: Pick<Ped, 'body' | 'top' | 'bottom' | 'skin' | 'hair' | 'hat' | 'height' | 'phase'>, rand: () => number) {
+  private dress(p: Pick<Ped, 'body' | 'top' | 'bottom' | 'skin' | 'hair' | 'hat' | 'height' | 'phase' | 'persona'>, rand: () => number) {
     p.body = rand() < 0.42 ? 'woman' : 'man';
     const pick = (a: number[]) => a[Math.floor(rand() * a.length)];
     p.top = pick(p.body === 'man' ? MEN_TOPS : WOMEN_TOPS);
@@ -305,7 +347,10 @@ export class Pedestrians {
     if (p.body === 'man' && rand() < 0.15) p.top = p.bottom = pick([0xf4f4f0, 0xe8e2d0, 0xd6eaf8]);
     p.skin = pick(SKINS);
     p.hair = rand() * 0.6;
-    p.hat = p.body === 'man' && rand() < 0.12 ? pick(HATS) : undefined;
+    p.hat = undefined;
+    // A face and look of their own; the far figure's skin follows the same tone.
+    p.persona = randomPersona(p.body, rand);
+    p.skin = new THREE.Color(0x5a3822).lerp(new THREE.Color(0xc99a74), p.persona.tone).getHex();
     p.height = (p.body === 'man' ? 1.0 : 0.94) * (0.93 + rand() * 0.12);
     p.phase = rand();
   }
@@ -328,6 +373,7 @@ export class Pedestrians {
     for (let attempt = 0; attempt < 6; attempt++) {
       const seg = segs[Math.floor(this.r() * segs.length)];
       const p = this.newPed(seg);
+      fixSide(p);
       walkPoint(p, p.s, p.position);
       const d = p.position.distanceTo(focus);
       if (d > FAR_RADIUS - 10) continue;
@@ -411,8 +457,17 @@ export class Pedestrians {
     p.fwd = next.a.x === end.x && next.a.z === end.z;
     p.seg = next;
     p.s = 0;
-    // Cross the road now and then (there are no zebra crossings to wait for).
-    if (this.r() < 0.12 && next.cls >= 2) { p.side = -p.side; p.cross = 0.001; }
+    const before = p.side;
+    fixSide(p);
+    // Changing sides at a junction means walking across.
+    if (p.side !== before) p.cross = 0.001;
+    // Cross the road now and then (there are no zebra crossings to wait for), unless the far side is a median.
+    else if (this.r() < 0.12 && next.cls >= 2) {
+      p.side = -p.side;
+      const v = usableSides(next), g = p.side * (p.fwd ? 1 : -1);
+      if ((g > 0 && v & 1) || (g < 0 && v & 2)) p.cross = 0.001;
+      else p.side = -p.side;
+    }
   }
 
   private release(p: Ped) {
@@ -483,11 +538,13 @@ export class Pedestrians {
       let h = this.pool[p.body].pop();
       if (!h) {
         if (this.poolSize.man + this.poolSize.woman >= budget + 6) continue;
-        h = new Humanoid({ body: p.body as BodyKind, skin: p.skin, top: p.top, bottom: p.bottom, hair: 0, hat: p.hat });
+        h = new Humanoid({ body: p.body as BodyKind, skin: p.skin, top: p.top, bottom: p.bottom, hair: 0 });
         this.poolSize[p.body]++;
         this.scene.add(h.root);
       }
-      h.setOutfit(p.top, p.bottom, p.hat);
+      h.plainClothes();
+      h.setOutfit(p.top, p.bottom);
+      h.setPersona(p.persona);
       h.root.visible = true;
       h.root.position.copy(p.position);
       h.root.rotation.set(0, p.yaw, 0);

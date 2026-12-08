@@ -86,6 +86,32 @@ export function makeRoadTexture(kind: RoadTextureKind): THREE.CanvasTexture {
       }
     }
     blotch(18, '70,62,50', 0.1, 0.25, 20, 70);
+    // Bhiwadi footpaths: a few red pavers in the grey, missing and sunken ones, and fine sand
+    // blown over everything, drifting thick along the edges.
+    for (let i = 0; i < 16; i++) {
+      const y = Math.floor(r() * (H / 32)) * 32, x = Math.floor(r() * (W / 48)) * 48 + ((y / 32) % 2 ? -24 : 0);
+      g.fillStyle = r() < 0.6 ? `rgba(150,85,65,${0.25 + r() * 0.2})` : 'rgba(70,62,50,0.5)';
+      g.fillRect(x + 2, y + 2, 44, 28);
+    }
+    blotch(26, '176,150,112', 0.25, 0.55, 30, 120);
+    for (const [x0, x1] of [[0, 90], [W - 70, W]]) {
+      const gr = g.createLinearGradient(x0, 0, x1, 0);
+      const outer = x0 === 0;
+      gr.addColorStop(outer ? 0 : 1, 'rgba(170,145,108,0.75)');
+      gr.addColorStop(outer ? 1 : 0, 'rgba(170,145,108,0)');
+      g.fillStyle = gr;
+      g.fillRect(x0, 0, x1 - x0, H);
+    }
+    // Litter: paper, wrappers, the odd plastic bag.
+    for (let i = 0; i < 90; i++) {
+      const cols = ['240,240,235', '200,60,50', '60,120,200', '230,200,60', '40,40,40', '90,160,90'];
+      g.fillStyle = `rgba(${cols[Math.floor(r() * cols.length)]},${0.5 + r() * 0.4})`;
+      g.save();
+      g.translate(r() * W, r() * H);
+      g.rotate(r() * 3);
+      g.fillRect(-2, -1.5, 3 + r() * 7, 2 + r() * 4);
+      g.restore();
+    }
     speckle(g, W, H, 12000, 0.15, 12);
   } else if (kind === 'lane') {
     // Concrete slabs with joints, patches and hairline cracks.
@@ -138,6 +164,23 @@ export function makeRoadTexture(kind: RoadTextureKind): THREE.CanvasTexture {
       g.fillRect(r() * W * 0.8, r() * H, 40 + r() * 90, 30 + r() * 70);
     }
     for (let i = 0; i < 6; i++) crack(r() * W, r() * H, 40 + r() * 140, r() * 6.28, 'rgba(20,20,22,0.4)', 0.8 + r() * 0.8);
+    // Dust and sand along both edges, where no tyre sweeps it away, and a scatter of grit.
+    for (const [x0, x1] of [[0, 0.11 * W], [0.89 * W, W]]) {
+      const gr = g.createLinearGradient(x0, 0, x1, 0);
+      const left = x0 === 0;
+      gr.addColorStop(left ? 0 : 1, 'rgba(160,138,104,0.7)');
+      gr.addColorStop(left ? 1 : 0, 'rgba(160,138,104,0)');
+      g.fillStyle = gr;
+      g.fillRect(x0, 0, x1 - x0, H);
+    }
+    for (let i = 0; i < 30; i++) {
+      const x = r() < 0.5 ? r() * 0.12 * W : W - r() * 0.12 * W, y = r() * H, rad = 15 + r() * 45;
+      const gr = g.createRadialGradient(x, y, 0, x, y, rad);
+      gr.addColorStop(0, `rgba(165,140,105,${0.25 + r() * 0.3})`);
+      gr.addColorStop(1, 'rgba(165,140,105,0)');
+      g.fillStyle = gr;
+      g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+    }
     // Dusty edges where traffic does not sweep the road clean.
     const grad = g.createLinearGradient(0, 0, W, 0);
     grad.addColorStop(0, 'rgba(160,140,105,0.6)');
@@ -306,17 +349,28 @@ export function makeRunwayTexture(): THREE.CanvasTexture {
 
 /** Painted kerb stones: alternating black and yellow blocks, as on Indian main roads. */
 export function makeKerbTexture(): THREE.CanvasTexture {
-  const { c, g } = canvas(16, 128);
-  for (let y = 0; y < 128; y += 32) {
-    g.fillStyle = (y / 32) % 2 ? '#1c1c1c' : '#e8c23a';
-    g.fillRect(0, y, 16, 32);
+  // Painted once, years ago: faded yellow, chipped to bare concrete, dusty along the bottom.
+  const { c, g } = canvas(32, 256);
+  const r = rng(77);
+  for (let y = 0; y < 256; y += 64) {
+    const yellow = (y / 64) % 2 === 0;
+    g.fillStyle = yellow ? `rgb(${205 + r() * 25 | 0},${170 + r() * 20 | 0},${70 + r() * 25 | 0})` : `rgb(${38 + r() * 15 | 0},${36 + r() * 12 | 0},${34 + r() * 10 | 0})`;
+    g.fillRect(0, y, 32, 64);
   }
-  g.fillStyle = 'rgba(120,110,90,0.35)';
-  g.fillRect(0, 0, 16, 2);
+  for (let i = 0; i < 160; i++) {
+    g.fillStyle = `rgba(${150 + r() * 40 | 0},${145 + r() * 35 | 0},${130 + r() * 30 | 0},${0.5 + r() * 0.4})`;
+    g.fillRect(r() * 32, r() * 256, 2 + r() * 6, 2 + r() * 8);
+  }
+  speckle(g, 32, 256, 2500, 0.25, 21);
+  const dust = g.createLinearGradient(0, 0, 32, 0);
+  dust.addColorStop(0, 'rgba(150,128,96,0.45)');
+  dust.addColorStop(0.5, 'rgba(150,128,96,0.12)');
+  dust.addColorStop(1, 'rgba(150,128,96,0.3)');
+  g.fillStyle = dust;
+  g.fillRect(0, 0, 32, 256);
   const t = new THREE.CanvasTexture(c);
   t.wrapS = THREE.ClampToEdgeWrapping;
   t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
-  t.magFilter = THREE.NearestFilter;
   return t;
 }

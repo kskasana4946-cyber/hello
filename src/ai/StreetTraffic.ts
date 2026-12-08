@@ -360,12 +360,13 @@ export class StreetTraffic {
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nattribute float aSlot;\nattribute float aGlow;\nattribute vec3 iAlt1;\nattribute vec3 iAlt2;\nvarying float vGlow;')
         .replace('#include <color_vertex>', `
-          vColor = color;
+          vColor = vec4(1.0);
+          vColor.rgb = color.rgb;
           #ifdef USE_INSTANCING_COLOR
-            if (aSlot > 0.5 && aSlot < 1.5) vColor = instanceColor.rgb;
+            if (aSlot > 0.5 && aSlot < 1.5) vColor.rgb = instanceColor.rgb;
           #endif
-          if (aSlot > 1.5 && aSlot < 2.5) vColor = iAlt1;
-          if (aSlot > 2.5) vColor = iAlt2;
+          if (aSlot > 1.5 && aSlot < 2.5) vColor.rgb = iAlt1;
+          if (aSlot > 2.5) vColor.rgb = iAlt2;
           vGlow = aGlow;`);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;')

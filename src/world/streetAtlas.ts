@@ -11,6 +11,8 @@ import { rng } from '../core/math';
 export type Rect = [number, number, number, number];
 
 export const ATLAS = 2048;
+/** The atlas is taller than wide: an extra band for brick and painted wall adverts. */
+export const ATLAS_H = 2560;
 
 export const R = {
   plaster: [0, 0, 512, 512] as Rect,
@@ -27,12 +29,23 @@ export const R = {
   goods: Array.from({ length: 8 }, (_, i) => [i * 256, 512, 256, 256] as Rect),
   counter: Array.from({ length: 8 }, (_, i) => [i * 256, 768, 256, 256] as Rect),
   signs: Array.from({ length: 32 }, (_, i) => [(i % 4) * 512, 1024 + Math.floor(i / 4) * 128, 512, 128] as Rect),
+  brick: [0, 2048, 512, 512] as Rect,
+  wallAds: [[512, 2048, 768, 256], [1280, 2048, 768, 256], [512, 2304, 768, 256], [1280, 2304, 768, 256]] as Rect[],
 };
+
+// Adverts painted straight onto side walls and boundary walls (fictional brands, the usual
+// subjects: cement, steel bars, schools, clinics, pipes).
+export const WALL_ADS: { title: string; hi?: string; sub: string; bg: string; fg: string; band: string }[] = [
+  { title: 'MAHAVIR CEMENT', hi: 'मज़बूत नींव, मज़बूत घर', sub: 'Dealer: Gupta Traders, Bhiwadi', bg: '#f4f1ea', fg: '#b03a2e', band: '#1f4e9e' },
+  { title: 'RAJ TMT SARIYA', hi: 'जंग रहित · भूकंप रोधी', sub: 'Since 1998 · Alwar Bypass', bg: '#1f4e9e', fg: '#ffffff', band: '#f1c40f' },
+  { title: 'ARAVALI PUBLIC SCHOOL', hi: 'प्रवेश प्रारंभ', sub: 'Nursery to XII · English Medium · UIT Sector 4', bg: '#f1c40f', fg: '#7b241c', band: '#7b241c' },
+  { title: 'DR. VERMA CLINIC', hi: 'हर रोग का इलाज', sub: 'Bhagat Singh Colony · 9 am - 9 pm', bg: '#f4f1ea', fg: '#145a32', band: '#c0392b' },
+];
 
 /** UV corners for a rect, inset half a texel so mip levels do not bleed in neighbours. */
 export function uvRect(r: Rect, inset = 2): [number, number, number, number] {
   const u0 = (r[0] + inset) / ATLAS, u1 = (r[0] + r[2] - inset) / ATLAS;
-  const v1 = 1 - (r[1] + inset) / ATLAS, v0 = 1 - (r[1] + r[3] - inset) / ATLAS;
+  const v1 = 1 - (r[1] + inset) / ATLAS_H, v0 = 1 - (r[1] + r[3] - inset) / ATLAS_H;
   return [u0, v0, u1, v1];
 }
 
@@ -91,7 +104,8 @@ let cached: THREE.CanvasTexture | null = null;
 export function streetAtlas(): THREE.CanvasTexture {
   if (cached) return cached;
   const c = document.createElement('canvas');
-  c.width = c.height = ATLAS;
+  c.width = ATLAS;
+  c.height = ATLAS_H;
   const g = c.getContext('2d')!;
   const r = rng(2024);
   const deva = hasDevanagari(g);
@@ -485,6 +499,67 @@ export function streetAtlas(): THREE.CanvasTexture {
       // Sun-faded and dusty.
       noise(rect, 500, 0.18, false);
       noise(rect, 400, 0.12);
+    });
+  });
+
+  // Exposed brick (the unplastered top floor nearly every second house has): red-orange bricks
+  // in stretcher bond, uneven grey mortar, lime splashes and soot.
+  clip(R.brick, () => {
+    const [x, y, w, h] = R.brick;
+    fill(R.brick, '#8f8a80');
+    const bw = 58, bh = 21;
+    for (let row = 0; row * bh < h + bh; row++) {
+      const off = row % 2 ? bw / 2 : 0;
+      for (let col = -1; col * bw < w + bw; col++) {
+        const t = r();
+        const rr = 150 + t * 45, gg = 70 + t * 30 + r() * 10, bb = 45 + t * 20;
+        g.fillStyle = `rgb(${rr | 0},${gg | 0},${bb | 0})`;
+        const bx = x + col * bw + off + 2 + r() * 1.5, by = y + row * bh + 2 + r() * 1.2;
+        g.fillRect(bx, by, bw - 4 - r() * 2, bh - 4 - r() * 1.5);
+        if (r() < 0.25) { g.fillStyle = `rgba(60,30,20,${0.1 + r() * 0.2})`; g.fillRect(bx, by, bw - 4, bh - 4); }
+      }
+    }
+    noise(R.brick, 9000, 0.12);
+    for (let i = 0; i < 30; i++) {
+      g.fillStyle = `rgba(230,225,215,${0.05 + r() * 0.12})`;
+      g.beginPath();
+      g.ellipse(x + r() * w, y + r() * h, 6 + r() * 26, 3 + r() * 10, r() * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+  });
+  // Painted wall adverts: flat paint on plaster, a border band, faded and flaking.
+  WALL_ADS.forEach((ad, i) => {
+    const rect = R.wallAds[i];
+    clip(rect, () => {
+      const [x, y, w, h] = rect;
+      fill(rect, '#e9e4d8');
+      g.fillStyle = ad.bg;
+      g.fillRect(x + 10, y + 10, w - 20, h - 20);
+      g.fillStyle = ad.band;
+      g.fillRect(x + 10, y + h - 52, w - 20, 42);
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillStyle = ad.fg;
+      fitFont(g, ad.title, 74, w - 60);
+      g.fillText(ad.title, x + w / 2, y + (deva && ad.hi ? 64 : 90));
+      if (deva && ad.hi) {
+        fitFont(g, ad.hi, 50, w - 80);
+        g.fillText(ad.hi, x + w / 2, y + 140);
+      }
+      g.fillStyle = ad.band === ad.fg ? '#ffffff' : ad.bg === '#ffffff' ? '#1b1b1b' : '#ffffff';
+      fitFont(g, ad.sub, 26, w - 60, 'normal');
+      g.fillText(ad.sub, x + w / 2, y + h - 31);
+      // Weathering: flaked paint, rain streaks, dust.
+      noise(rect, 2500, 0.25, false);
+      noise(rect, 1800, 0.2);
+      for (let k = 0; k < 10; k++) {
+        const sx = x + r() * w;
+        const gr = g.createLinearGradient(0, y, 0, y + h);
+        gr.addColorStop(0, 'rgba(80,70,55,0.25)');
+        gr.addColorStop(1, 'rgba(80,70,55,0)');
+        g.fillStyle = gr;
+        g.fillRect(sx, y, 6 + r() * 20, h * (0.4 + r() * 0.6));
+      }
     });
   });
 

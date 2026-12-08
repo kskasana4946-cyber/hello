@@ -84,6 +84,10 @@ const PALETTE = {
   dusk: { zenith: C(0x24345f), horizon: C(0xf08a58), sun: C(0xffa25c) },
   day: { zenith: C(0x2f73c9), horizon: C(0xa9d2ef), sun: C(0xfff1d6) },
 };
+const HAZE_ZENITH = C(0x8aa6c0);
+const HAZE_HORIZON = C(0xcdc3ad);
+const HAZE_SUN = C(0xffd9a8);
+const NIGHT_GLOW = C(0x3a2f22);
 
 export class Environment {
   /** Hours, 0-24. */
@@ -111,6 +115,12 @@ export class Environment {
   private weatherTimer = 0;
   private cloud = 0.2;
   private fogAmount = 0;
+  /**
+   * Bhiwadi's air: industrial smoke, road dust and crop-burning haze hang over the town most of
+   * the year, so even a clear day is a pale, milky blue overhead, beige-grey at the horizon, and
+   * far buildings fade out within a kilometre. 0 = clean air, 1 = a bad smog day.
+   */
+  smog = 0.6;
   /** Fog never extends past the draw distance. */
   maxFogFar = 1350;
   private zenith = new THREE.Color();
@@ -373,6 +383,13 @@ export class Environment {
     this.cloud = lerp(this.cloud, target.cloud, k);
     this.rain = lerp(this.rain, target.rain, k);
     this.fogAmount = lerp(this.fogAmount, target.fog, k);
+    // Haze: washes the blue out of the sky and turns the horizon dusty.
+    const smog = this.smog * (1 - this.rain * 0.6);
+    this.zenith.lerp(HAZE_ZENITH, smog * 0.5 * this.day);
+    this.horizon.lerp(HAZE_HORIZON, smog * 0.75 * this.day + smog * 0.35 * (1 - this.day) * (1 - this.night));
+    // Sodium sky-glow over the town at night, thicker in smog.
+    this.horizon.lerp(NIGHT_GLOW, this.night * (0.25 + smog * 0.35));
+    this.sunColor.lerp(HAZE_SUN, smog * 0.35);
     const overcast = smoothstep(0.4, 0.95, this.cloud);
     const grey = this.grey.setHex(0x8a939c).multiplyScalar(0.25 + 0.75 * this.day);
     this.zenith.lerp(grey, overcast * 0.6);
@@ -392,7 +409,7 @@ export class Environment {
     const lightDir = this.lightDir.copy(this.sunDir).multiplyScalar(moon ? -1 : 1);
     if (lightDir.y < 0.15) lightDir.y = 0.15;
     lightDir.normalize();
-    const sunI = (moon ? 0.5 * this.night : 2.8 * smoothstep(-0.02, 0.25, sy)) * (1 - overcast * 0.7);
+    const sunI = (moon ? 0.5 * this.night : 2.8 * smoothstep(-0.02, 0.25, sy)) * (1 - overcast * 0.7) * (1 - smog * 0.15);
     this.sun.intensity = sunI;
     if (moon) this.sun.color.setHex(0x9fb4e8); else this.sun.color.copy(this.sunColor);
     this.hemi.intensity = lerp(0.42, 0.7, this.day) * (1 + overcast * 0.3);
@@ -404,8 +421,8 @@ export class Environment {
 
     this.fog.color.copy(this.horizon);
     const fogF = this.fogAmount;
-    this.fog.far = Math.min(lerp(1350, 380, fogF), this.maxFogFar);
-    this.fog.near = Math.min(lerp(220, 25, fogF), this.fog.far * 0.35);
+    this.fog.far = Math.min(lerp(1350, 380, fogF) * (1 - smog * 0.45), this.maxFogFar);
+    this.fog.near = Math.min(lerp(220, 25, fogF) * (1 - smog * 0.65), this.fog.far * 0.35);
 
     this.renderer.toneMappingExposure = lerp(1.0, 1.3, this.night);
     worldUniforms.uNight.value = this.night;
