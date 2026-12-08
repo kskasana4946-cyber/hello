@@ -2,13 +2,14 @@
   "name": "harbor-vale",
   "version": "0.1.0",
   "private": true,
-  "description": "Harbor Vale — an original open-world action game for the browser (Three.js + Jolt Physics).",
+  "description": "Harbor Vale \u2014 an original open-world action game for the browser (Three.js + Jolt Physics).",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "qa": "node tests/qa/smoke.mjs"
+    "qa": "node tests/qa/smoke.mjs",
+    "qa:ch2": "node tests/qa/chapter2.mjs"
   },
   "dependencies": {
     "jolt-physics": "1.1.2",

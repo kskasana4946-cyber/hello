@@ -66,9 +66,9 @@ export class Physics {
     bpInterface.MapObjectToBroadPhaseLayer(LAYER_DEBRIS, BP_MOVING);
 
     const settings = new J.JoltSettings();
-    settings.mMaxBodies = 4096;
-    settings.mMaxBodyPairs = 8192;
-    settings.mMaxContactConstraints = 4096;
+    settings.mMaxBodies = 40000;
+    settings.mMaxBodyPairs = 32768;
+    settings.mMaxContactConstraints = 8192;
     settings.mObjectLayerPairFilter = objectFilter;
     settings.mBroadPhaseLayerInterface = bpInterface;
     settings.mObjectVsBroadPhaseLayerFilter = new J.ObjectVsBroadPhaseLayerFilterTable(
@@ -121,6 +121,46 @@ export class Physics {
     this.bi.AddBody(body.GetID(), J.EActivation_DontActivate);
     J.destroy(settings);
     return body;
+  }
+
+  /**
+   * Many small static colliders (tree trunks, bollards) as one static compound body per grid
+   * cell: thousands of obstacles for the price of a few dozen bodies in the broad phase.
+   */
+  addStaticCylinders(parts: { x: number; y: number; z: number; halfHeight: number; radius: number }[], cell = 200) {
+    const J = this.J;
+    const cells = new Map<string, typeof parts>();
+    for (const p of parts) {
+      const k = `${Math.floor(p.x / cell)},${Math.floor(p.z / cell)}`;
+      if (!cells.has(k)) cells.set(k, []);
+      cells.get(k)!.push(p);
+    }
+    const shapes = new Map<string, InstanceType<JoltModule['CylinderShape']>>();
+    const shapeFor = (h: number, r: number) => {
+      const k = `${h.toFixed(1)}:${r.toFixed(2)}`;
+      let sh = shapes.get(k);
+      if (!sh) {
+        sh = new J.CylinderShape(Math.round(h * 10) / 10, Math.round(r * 100) / 100, 0.02);
+        sh.AddRef(); // shared by many compounds
+        shapes.set(k, sh);
+      }
+      return sh;
+    };
+    const ident = J.Quat.prototype.sIdentity();
+    for (const list of cells.values()) {
+      const cx = list.reduce((a, p) => a + p.x, 0) / list.length;
+      const cz = list.reduce((a, p) => a + p.z, 0) / list.length;
+      const cy = list.reduce((a, p) => a + p.y, 0) / list.length;
+      const settings = new J.StaticCompoundShapeSettings();
+      for (const p of list) settings.AddShapeShape(new J.Vec3(p.x - cx, p.y - cy, p.z - cz), ident, shapeFor(p.halfHeight, p.radius), 0);
+      const res = settings.Create();
+      if (res.HasError()) continue;
+      const bcs = new J.BodyCreationSettings(res.Get(), new J.RVec3(cx, cy, cz), ident, J.EMotionType_Static, LAYER_NON_MOVING);
+      bcs.mFriction = 0.7;
+      const body = this.bi.CreateBody(bcs);
+      this.bi.AddBody(body.GetID(), J.EActivation_DontActivate);
+      J.destroy(bcs);
+    }
   }
 
   /**

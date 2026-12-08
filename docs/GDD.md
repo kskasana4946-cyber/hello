@@ -41,7 +41,7 @@ is never sure which side she is on.
 | # | Act | Title | Summary |
 | --- | --- | --- | --- |
 | 1 | I | **Wrong Package** ✅ playable | A rush job, a sealed case, a fake recipient, and a call from Silas Crane. |
-| 2 | I | Low Tide | Tracing "Halvorsen Freight" to a shell company and the container-yard night shift. |
+| 2 | I | Night Shift | A tracker in the case leads to a van that leaves Bay 7 every night. Tail it, photograph the crates, and meet the clerk who is really Inspector Ines Varga. (Playable.) |
 | 3 | I | Second Signature | A council aide makes an offer. Juno is followed home. |
 | 4 | I | Gull Rock | First boat run to the lighthouse island, where the ledgers were printed. |
 | 5 | II | Ballast | "Clean" deliveries for Crane, each route passing a police checkpoint. |

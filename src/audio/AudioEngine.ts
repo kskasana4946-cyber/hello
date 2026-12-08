@@ -1,4 +1,9 @@
+import * as THREE from 'three';
 import { clamp } from '../core/math';
+
+/** Sound files in public/audio (MIT, generated with remarkablegames/game-sounds). */
+const SAMPLES = ['hit_heavy', 'hit_medium', 'hit_light', 'land_01', 'jump_01', 'walk_01', 'walk_02', 'walk_03', 'walk_04', 'pickup_01', 'achievement_01', 'splash_01', 'explosion_01', 'hurt_01', 'defeat_01'] as const;
+type SampleName = (typeof SAMPLES)[number];
 
 /**
  * Fully procedural WebAudio sound: engine, sirens, horn, impacts, UI blips, phone ring and an
@@ -21,9 +26,69 @@ export class AudioEngine {
   private sirenT = 0;
   muted = false;
   volume = 0.8;
+  /** Spatial layer: a THREE.AudioListener on the camera and a pool of PositionalAudio voices. */
+  private listener: THREE.AudioListener | null = null;
+  private voices: THREE.PositionalAudio[] = [];
+  private voiceIx = 0;
+  private buffers = new Map<SampleName, AudioBuffer>();
+  private voiceRoot = new THREE.Group();
 
   get ready() {
     return !!this.ctx;
+  }
+
+  /**
+   * Attach the spatial listener to the camera and put the voice pool in the scene. Call once at
+   * start-up; sounds start after init() (which needs a user gesture).
+   */
+  attach(camera: THREE.Camera, scene: THREE.Scene) {
+    this.camera = camera;
+    scene.add(this.voiceRoot);
+  }
+  private camera: THREE.Camera | null = null;
+
+  private setupSpatial(ctx: AudioContext) {
+    if (!this.camera || this.listener) return;
+    THREE.AudioContext.setContext(ctx);
+    this.listener = new THREE.AudioListener();
+    this.listener.setMasterVolume(this.muted ? 0 : this.volume);
+    this.camera.add(this.listener);
+    for (let i = 0; i < 14; i++) {
+      const v = new THREE.PositionalAudio(this.listener);
+      v.setRefDistance(5);
+      v.setRolloffFactor(1.4);
+      v.setDistanceModel('inverse');
+      v.panner.panningModel = 'HRTF';
+      this.voiceRoot.add(v);
+      this.voices.push(v);
+    }
+    const base = import.meta.env.BASE_URL ?? '/';
+    for (const name of SAMPLES) {
+      fetch(`${base}audio/${name}.ogg`)
+        .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(r.statusText))))
+        .then((b) => ctx.decodeAudioData(b))
+        .then((buf) => this.buffers.set(name, buf))
+        .catch(() => { /* procedural fallback stays in use */ });
+    }
+  }
+
+  /**
+   * Play a sample at a world position (or at the listener when pos is omitted). Volume and pitch
+   * vary a little per play so repeats do not sound mechanical. Returns false if not loaded yet.
+   */
+  playAt(name: SampleName, pos: THREE.Vector3 | null, volume = 1, rate = 1): boolean {
+    const buf = this.buffers.get(name);
+    if (!buf || !this.listener || !this.ctx || this.muted) return false;
+    const v = this.voices[this.voiceIx++ % this.voices.length];
+    if (v.isPlaying) v.stop();
+    v.setBuffer(buf);
+    v.setVolume(clamp(volume, 0, 2));
+    v.setPlaybackRate(rate * (0.94 + Math.random() * 0.12));
+    if (pos) v.position.copy(pos);
+    else this.listener.getWorldPosition(v.position);
+    v.updateMatrixWorld();
+    v.play();
+    return true;
   }
 
   init() {
@@ -34,6 +99,7 @@ export class AudioEngine {
     const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!Ctx) return;
     const ctx = (this.ctx = new Ctx());
+    this.setupSpatial(ctx);
     this.master = ctx.createGain();
     this.master.gain.value = this.volume;
     this.master.connect(ctx.destination);
@@ -112,6 +178,7 @@ export class AudioEngine {
   setVolume(v: number) {
     this.volume = clamp(v, 0, 1);
     if (this.ctx) this.master.gain.value = this.muted ? 0 : this.volume;
+    this.listener?.setMasterVolume(this.muted ? 0 : this.volume);
   }
 
   toggleMute() {
@@ -181,13 +248,33 @@ export class AudioEngine {
     o.stop(t + duration + 0.05);
   }
 
-  crash(strength: number) {
+  /** Collision: sample chosen and scaled by impact strength (delta-v), placed at the contact. */
+  crash(strength: number, pos: THREE.Vector3 | null = null) {
     const s = clamp(strength / 20, 0.1, 1);
-    this.noiseBurst(0.25 + s * 0.4, 500 + s * 900, 0.25 + s * 0.4);
+    const name: SampleName = strength > 14 ? 'hit_heavy' : strength > 8 ? 'hit_medium' : 'hit_light';
+    const played = this.playAt(name, pos, 0.5 + s * 1.3, 1.1 - s * 0.3);
+    // Procedural crunch layer (quieter when the sample played).
+    this.noiseBurst(0.25 + s * 0.4, 500 + s * 900, (0.25 + s * 0.4) * (played ? 0.45 : 1));
     this.tone(80, 0.3, 0.2 * s, 'sine', 0, 40);
   }
-  thud() {
-    this.noiseBurst(0.18, 320, 0.35);
+  thud(pos: THREE.Vector3 | null = null) {
+    if (!this.playAt('hit_light', pos, 0.8, 0.8)) this.noiseBurst(0.18, 320, 0.35);
+  }
+  /** Engine-off scrape / small knocks (cones, bins). */
+  knock(strength: number, pos: THREE.Vector3) {
+    this.playAt('hit_light', pos, clamp(strength / 8, 0.15, 1), 1.3);
+  }
+  jump() {
+    this.playAt('jump_01', null, 0.35);
+  }
+  land(strength: number) {
+    this.playAt('land_01', null, clamp(strength / 8, 0.2, 1));
+  }
+  hurt() {
+    this.playAt('hurt_01', null, 0.7);
+  }
+  explosion(pos: THREE.Vector3) {
+    this.playAt('explosion_01', pos, 1.6, 0.9);
   }
   ui() {
     this.tone(880, 0.07, 0.06, 'triangle');
@@ -197,15 +284,18 @@ export class AudioEngine {
     this.tone(990, 0.12, 0.07, 'triangle', 0.07);
   }
   cash() {
+    if (this.playAt('pickup_01', null, 0.6)) return;
     this.tone(1318, 0.09, 0.08, 'square');
     this.tone(1760, 0.18, 0.06, 'square', 0.08);
   }
   objective() {
+    if (this.playAt('achievement_01', null, 0.55)) return;
     this.tone(523, 0.12, 0.08, 'triangle');
     this.tone(659, 0.12, 0.08, 'triangle', 0.1);
     this.tone(784, 0.25, 0.08, 'triangle', 0.2);
   }
   fail() {
+    if (this.playAt('defeat_01', null, 0.6)) return;
     this.tone(330, 0.3, 0.09, 'sawtooth', 0, 220);
     this.tone(220, 0.5, 0.08, 'sawtooth', 0.25, 110);
   }
@@ -225,9 +315,12 @@ export class AudioEngine {
     this.tone(120, 0.1, 0.12, 'sine');
   }
   splash() {
+    if (this.playAt('splash_01', null, 1)) return;
     this.noiseBurst(0.8, 1200, 0.3, 'lowpass');
   }
-  footstep() {
-    this.noiseBurst(0.05, 700, 0.04, 'bandpass');
+  private stepIx = 0;
+  footstep(pos: THREE.Vector3 | null = null, loud = 0.3) {
+    const names: SampleName[] = ['walk_01', 'walk_02', 'walk_03', 'walk_04'];
+    if (!this.playAt(names[this.stepIx++ % 4], pos, loud)) this.noiseBurst(0.05, 700, 0.04, 'bandpass');
   }
 }

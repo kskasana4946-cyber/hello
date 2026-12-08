@@ -1,298 +1,412 @@
-import { clamp, fbm, lerp, rng, smoothstep } from '../core/math';
+import { clamp, fbm, smoothstep } from '../core/math';
+import data from './data/bhiwadi.json';
 
 /**
- * Harbor Vale layout. Pure data + pure functions, no Three.js: shared by the world builder,
- * physics, minimap, AI road graph and mission scripting.
+ * Bhiwadi, Rajasthan, built from real map data (see tools/bhiwadi): the street network and land use
+ * come from OpenStreetMap, building footprints from satellite-derived open data. Heights are
+ * estimated from footprint size and context because the sources do not record them.
  *
- * Axes: +X east, -Z north, +Z south (toward the sea). Units are metres.
+ * Coordinates are metres with +X east and -Z north; the origin is the city centre node.
  */
-export const WORLD_SIZE = 1600;
+
+export const MAP_ATTRIBUTION = data.attribution;
+export const PLAY_HALF = data.half; // 1950
+export const WORLD_SIZE = 4400;
 export const WORLD_HALF = WORLD_SIZE / 2;
-export const WORLD_LIMIT = 785;
+export const WORLD_LIMIT = PLAY_HALF - 10;
 export const SEA_LEVEL = -1.2;
-export const TERRAIN_SAMPLES = 256;
+export const TERRAIN_SAMPLES = 512;
+/** India drives on the left: lane offsets are applied to the left of travel. */
+export const DRIVE_SIDE = -1;
 
-export const AVENUES_X = [-480, -360, -240, -120, 0, 120, 240, 360, 480];
-export const STREETS_Z = [-280, -160, -40, 80, 200, 280];
-export const ROAD_WIDTH = 12;
-export const HIGHWAY_WIDTH = 18;
-export const ISLAND = { x: 430, z: 600, r: 170 };
-
-export type District = 'downtown' | 'harbor' | 'westside' | 'eastside' | 'hillcrest' | 'airfield' | 'beach';
+export type District = 'central' | 'industrial' | 'residential' | 'outskirts';
 
 export interface Vec2 { x: number; z: number }
+
+export type RoadKind = 'highway' | 'main' | 'street' | 'lane';
 
 export interface RoadSegment {
   a: Vec2;
   b: Vec2;
   width: number;
-  kind: 'street' | 'highway' | 'hill' | 'pier';
+  kind: RoadKind;
+  /** OSM highway class: 0 trunk, 1 primary, 2 secondary, 3 tertiary, 4 unclassified, 5 residential, 6 service, 7 track. */
+  cls: number;
   name: string;
+  /** Index of the source polyline. */
+  way: number;
 }
+
+export interface RoadWay {
+  cls: number;
+  kind: RoadKind;
+  width: number;
+  name: string;
+  pts: Vec2[];
+}
+
+export type BuildingKind = 'house' | 'block' | 'tower' | 'shed' | 'shops';
+const BUILDING_KINDS: BuildingKind[] = ['house', 'block', 'tower', 'shed', 'shops'];
+
+export interface Building {
+  kind: BuildingKind;
+  height: number;
+  levels: number;
+  /** True when mapped in OpenStreetMap, false when traced from satellite imagery. */
+  osm: boolean;
+  /** Oriented bounding box: centre, width (along angle), depth, angle (radians, from +X toward +Z). */
+  obb: { x: number; z: number; w: number; d: number; angle: number };
+  /** Footprint, counter-clockwise in (x, z). */
+  pts: Vec2[];
+  /** Hidden to make room for a story location. */
+  cleared?: boolean;
+}
+
+export type AreaKind = 'industrial' | 'residential' | 'retail' | 'park' | 'pitch' | 'water' | 'scree' | 'farmland' | 'wood' | 'lot';
+const AREA_KINDS: AreaKind[] = ['industrial', 'residential', 'retail', 'park', 'pitch', 'water', 'scree', 'farmland', 'wood', 'lot'];
+
+export interface Area { kind: AreaKind; pts: Vec2[]; minX: number; maxX: number; minZ: number; maxZ: number }
+
+export interface Poi { name: string; kind: string; x: number; z: number }
 
 export interface Location {
   id: string;
   name: string;
+  /** Pavement spot just off the road (where the player walks to / NPCs stand near). */
   x: number;
   z: number;
-  /** Heading (radians, rotation about +Y) used when placing the player or a car here. */
-  heading?: number;
+  /** Road direction at this spot (rotation about +Y, 0 = facing +Z). */
+  heading: number;
+  /** Unit normal pointing away from the road into the lot. */
+  nx: number;
+  nz: number;
+  /** A point in the near (left-hand) lane, for parking a car. */
+  carX: number;
+  carZ: number;
   district: District;
-  /** Radius kept free of procedural buildings. */
+  /** Radius of the lot behind the spot cleared of buildings. */
   clear?: number;
-  /** Whether courier side jobs can start or end here. */
   courier?: boolean;
+  /** Landmark to build in the cleared lot. */
+  landmark?: 'depot' | 'warehouse' | 'yard' | 'factory' | 'tower' | 'police' | 'hospital' | 'shop' | 'dhaba' | 'temple' | 'busstand';
+}
+
+// ---------------------------------------------------------------------------------------------
+// Decoding
+// ---------------------------------------------------------------------------------------------
+
+const ROAD_KIND_BY_CLASS: RoadKind[] = ['highway', 'highway', 'main', 'main', 'street', 'street', 'lane', 'lane'];
+
+const pairs = (flat: number[]): Vec2[] => {
+  const out: Vec2[] = [];
+  for (let i = 0; i < flat.length; i += 2) out.push({ x: flat[i], z: flat[i + 1] });
+  return out;
+};
+
+export const ROAD_WAYS: RoadWay[] = (data.roads as [number, number, number, string, number[]][]).map(([cls, width, , name, flat]) => ({
+  cls,
+  kind: ROAD_KIND_BY_CLASS[cls] ?? 'lane',
+  width,
+  name,
+  pts: pairs(flat),
+}));
+
+export const ROADS: RoadSegment[] = [];
+ROAD_WAYS.forEach((w, wi) => {
+  for (let i = 0; i < w.pts.length - 1; i++) {
+    const a = w.pts[i], b = w.pts[i + 1];
+    if (a.x === b.x && a.z === b.z) continue;
+    ROADS.push({ a, b, width: w.width, kind: w.kind, cls: w.cls, name: w.name, way: wi });
+  }
+});
+
+export const BUILDINGS: Building[] = (data.buildings as [number, number, number, number, number[], number[]][]).map(([k, h, levels, src, ob, flat]) => ({
+  kind: BUILDING_KINDS[k] ?? 'house',
+  height: h,
+  levels,
+  osm: src === 1,
+  obb: { x: ob[0], z: ob[1], w: ob[2], d: ob[3], angle: ob[4] },
+  pts: pairs(flat),
+}));
+
+export const AREAS: Area[] = (data.areas as [number, number[]][]).map(([k, flat]) => {
+  const pts = pairs(flat);
+  return {
+    kind: AREA_KINDS[k] ?? 'lot',
+    pts,
+    minX: Math.min(...pts.map((p) => p.x)),
+    maxX: Math.max(...pts.map((p) => p.x)),
+    minZ: Math.min(...pts.map((p) => p.z)),
+    maxZ: Math.max(...pts.map((p) => p.z)),
+  };
+});
+
+export const POIS: Poi[] = (data.pois as [string, string, number, number][]).map(([name, kind, x, z]) => ({ name, kind, x, z }));
+
+export function pointInPoly(x: number, z: number, p: Vec2[]) {
+  let ins = false;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const a = p[i], b = p[j];
+    if (a.z > z !== b.z > z && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) ins = !ins;
+  }
+  return ins;
+}
+
+function areaAt(x: number, z: number, kind?: AreaKind) {
+  for (const a of AREAS) {
+    if (kind && a.kind !== kind) continue;
+    if (x < a.minX || x > a.maxX || z < a.minZ || z > a.maxZ) continue;
+    if (pointInPoly(x, z, a.pts)) return a;
+  }
+  return null;
+}
+
+const WATER = AREAS.filter((a) => a.kind === 'water');
+
+// ---------------------------------------------------------------------------------------------
+// Spatial grids
+// ---------------------------------------------------------------------------------------------
+
+const CELL = 50;
+const cellKey = (gx: number, gz: number) => gx * 65536 + gz;
+
+function gridOf<T>(items: T[], bounds: (t: T) => [number, number, number, number]) {
+  const g = new Map<number, T[]>();
+  for (const it of items) {
+    const [x0, z0, x1, z1] = bounds(it);
+    for (let gx = Math.floor(x0 / CELL); gx <= Math.floor(x1 / CELL); gx++) {
+      for (let gz = Math.floor(z0 / CELL); gz <= Math.floor(z1 / CELL); gz++) {
+        const k = cellKey(gx, gz);
+        let arr = g.get(k);
+        if (!arr) g.set(k, (arr = []));
+        arr.push(it);
+      }
+    }
+  }
+  return g;
+}
+
+const roadGrid = gridOf(ROADS, (r) => [Math.min(r.a.x, r.b.x) - r.width, Math.min(r.a.z, r.b.z) - r.width, Math.max(r.a.x, r.b.x) + r.width, Math.max(r.a.z, r.b.z) + r.width]);
+const buildingGrid = gridOf(BUILDINGS, (b) => {
+  const r = Math.hypot(b.obb.w, b.obb.d) / 2;
+  return [b.obb.x - r, b.obb.z - r, b.obb.x + r, b.obb.z + r];
+});
+
+/** Buildings whose bounds touch the square around (x, z). */
+export function buildingsNear(x: number, z: number, radius: number): Building[] {
+  const out = new Set<Building>();
+  for (let gx = Math.floor((x - radius) / CELL); gx <= Math.floor((x + radius) / CELL); gx++) {
+    for (let gz = Math.floor((z - radius) / CELL); gz <= Math.floor((z + radius) / CELL); gz++) {
+      for (const b of buildingGrid.get(cellKey(gx, gz)) ?? []) out.add(b);
+    }
+  }
+  return [...out];
+}
+
+/** Road segments whose bounds touch the square around (x, z). */
+export function roadsNear(x: number, z: number, radius: number): RoadSegment[] {
+  const out = new Set<RoadSegment>();
+  for (let gx = Math.floor((x - radius) / CELL); gx <= Math.floor((x + radius) / CELL); gx++) {
+    for (let gz = Math.floor((z - radius) / CELL); gz <= Math.floor((z + radius) / CELL); gz++) {
+      for (const r of roadGrid.get(cellKey(gx, gz)) ?? []) out.add(r);
+    }
+  }
+  return [...out];
+}
+
+function segDist(x: number, z: number, r: RoadSegment) {
+  const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z;
+  const len2 = dx * dx + dz * dz || 1e-9;
+  const t = clamp(((x - r.a.x) * dx + (z - r.a.z) * dz) / len2, 0, 1);
+  return { d: Math.hypot(x - r.a.x - dx * t, z - r.a.z - dz * t), t };
+}
+
+/** Distance from a point to the nearest road centreline, and that road. Searches outward. */
+export function nearestRoad(x: number, z: number, filter?: (r: RoadSegment) => boolean): { dist: number; road: RoadSegment; t: number } {
+  for (const radius of [30, 120, 500, 2500]) {
+    let best: { dist: number; road: RoadSegment; t: number } | null = null;
+    for (const r of roadsNear(x, z, radius)) {
+      if (filter && !filter(r)) continue;
+      const { d, t } = segDist(x, z, r);
+      if (!best || d < best.dist) best = { dist: d, road: r, t };
+    }
+    if (best && best.dist <= radius) return best;
+  }
+  return { dist: Infinity, road: ROADS[0], t: 0 };
+}
+
+export function onRoad(x: number, z: number, margin = 0) {
+  for (const r of roadsNear(x, z, 12)) {
+    if (segDist(x, z, r).d < r.width / 2 + margin) return true;
+  }
+  return false;
+}
+
+/** True if (x, z) is inside a building footprint (with an optional margin via the OBB). */
+export function insideBuilding(x: number, z: number, margin = 0) {
+  for (const b of buildingsNear(x, z, 2)) {
+    if (b.cleared) continue;
+    const c = Math.cos(-b.obb.angle), s = Math.sin(-b.obb.angle);
+    const dx = x - b.obb.x, dz = z - b.obb.z;
+    const u = dx * c - dz * s, v = dx * s + dz * c;
+    if (Math.abs(u) < b.obb.w / 2 + margin && Math.abs(v) < b.obb.d / 2 + margin) {
+      if (margin > 0 || pointInPoly(x, z, b.pts)) return true;
+    }
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Terrain
 // ---------------------------------------------------------------------------------------------
 
-/** Ground height at (x, z). Deterministic and cheap: used by the mesh, physics and spawners. */
+/** Ground height at (x, z). Bhiwadi is flat; ponds dip below the water line and the Aravalli foothills rise beyond the edge. */
 export function terrainHeight(x: number, z: number): number {
+  const edge = Math.max(Math.abs(x), Math.abs(z));
   let h = 0;
-  // North slope up to the Hillcrest plateau, then the northern ridge.
-  h += 30 * smoothstep(-250, -470, z);
-  h += 110 * smoothstep(-640, -800, z);
-  // Western hills.
-  const west = smoothstep(-540, -770, x);
-  h += 70 * west;
-  // Natural roughness only away from the city, roads and the plateau.
-  const rough =
-    Math.max(smoothstep(-640, -720, z), west) * 14 +
-    smoothstep(260, 420, Math.abs(x)) * smoothstep(-260, -400, z) * smoothstep(-640, -470, z) * 5;
-  if (rough > 0) h += fbm(x / 140, z / 140) * rough + rough * 0.4;
-
-  // Southern coast: a steep harbour quay in the east, a gentle beach in the west.
-  const quay = smoothstep(297, 304, z);
-  const beach = smoothstep(190, 340, z);
-  const w = smoothstep(-340, -400, x);
-  const seaT = lerp(quay, beach, w);
-  const seaFloor = lerp(-11, -9, w);
-  h = lerp(h, seaFloor, seaT);
-  if (z > 340) h = Math.min(h, lerp(-9, -12, smoothstep(340, 420, z)));
-
-  // Gull Rock island.
-  const d = Math.hypot(x - ISLAND.x, z - ISLAND.z);
-  if (d < ISLAND.r + 20) {
-    const island = lerp(-12, 6 + fbm(x / 40, z / 40) * 1.5, 1 - smoothstep(60, ISLAND.r, d));
-    h = Math.max(h, island);
+  if (edge > PLAY_HALF - 40) {
+    const t = smoothstep(PLAY_HALF - 40, WORLD_HALF - 60, edge);
+    h = t * t * (60 + fbm(x / 260, z / 260, 4) * 55) + t * fbm(x / 70, z / 70, 3) * 8;
+  }
+  for (const w of WATER) {
+    if (x < w.minX - 8 || x > w.maxX + 8 || z < w.minZ - 8 || z > w.maxZ + 8) continue;
+    if (pointInPoly(x, z, w.pts)) return -2.6;
+    // Soft bank around the pond.
+    let d = Infinity;
+    for (let i = 0, j = w.pts.length - 1; i < w.pts.length; j = i++) {
+      const a = w.pts[i], b = w.pts[j];
+      const dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz || 1e-9;
+      const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / l2, 0, 1);
+      d = Math.min(d, Math.hypot(x - a.x - dx * t, z - a.z - dz * t));
+    }
+    h = Math.min(h, -2.6 * (1 - smoothstep(0, 8, d)));
   }
   return h;
 }
 
 export function isWater(x: number, z: number) {
-  return terrainHeight(x, z) < SEA_LEVEL - 0.05;
+  return WATER.some((w) => x >= w.minX && x <= w.maxX && z >= w.minZ && z <= w.maxZ && pointInPoly(x, z, w.pts));
 }
 
 export function districtAt(x: number, z: number): District {
-  if (z < -400) return 'hillcrest';
-  if (x > 500) return 'airfield';
-  if (z > 190 && x < -360) return 'beach';
-  if (z > 190) return 'harbor';
-  if (x < -240) return 'westside';
-  if (x > 240) return 'eastside';
-  return 'downtown';
+  if (Math.max(Math.abs(x), Math.abs(z)) > PLAY_HALF - 150) return 'outskirts';
+  if (areaAt(x, z, 'industrial')) return 'industrial';
+  if (Math.hypot(x + 150, z + 250) < 700) return 'central';
+  return 'residential';
+}
+
+export function isIndustrial(x: number, z: number) {
+  return !!areaAt(x, z, 'industrial');
+}
+
+export function areaKindAt(x: number, z: number): AreaKind | null {
+  return areaAt(x, z)?.kind ?? null;
 }
 
 // ---------------------------------------------------------------------------------------------
-// Roads
+// Locations, snapped to real streets
 // ---------------------------------------------------------------------------------------------
 
-function gridNodeExists(x: number, z: number) {
-  if (z === 280 && x < -360) return false; // the beach
-  if (x === -480 && z > 200) return false;
-  return true;
+interface LocSpec {
+  name: string;
+  near: [number, number];
+  /** Road classes allowed for the frontage (default: any but tracks). */
+  classes?: number[];
+  clear?: number;
+  courier?: boolean;
+  landmark?: Location['landmark'];
+  /** Distance from the road edge to the spot. */
+  setback?: number;
 }
 
-function buildRoads(): RoadSegment[] {
-  const roads: RoadSegment[] = [];
-  const isHighwayX = (x: number) => x === -480 || x === 480;
-  const isHighwayZ = (z: number) => z === -280;
-  const avenueNames = ['Ring West', 'Larch Ave', 'Ferry Ave', 'Mason Ave', 'Central Ave', 'Tidewater Ave', 'Copper Ave', 'Signal Ave', 'Ring East'];
-  const streetNames = ['Ring North', 'Kestrel St', 'Union St', 'Market St', 'Harbor St', 'Quay Road'];
-  AVENUES_X.forEach((x, i) => {
-    for (let j = 0; j < STREETS_Z.length - 1; j++) {
-      const z0 = STREETS_Z[j], z1 = STREETS_Z[j + 1];
-      if (!gridNodeExists(x, z0) || !gridNodeExists(x, z1)) continue;
-      roads.push({ a: { x, z: z0 }, b: { x, z: z1 }, width: isHighwayX(x) ? HIGHWAY_WIDTH : ROAD_WIDTH, kind: isHighwayX(x) ? 'highway' : 'street', name: avenueNames[i] });
-    }
-  });
-  STREETS_Z.forEach((z, j) => {
-    for (let i = 0; i < AVENUES_X.length - 1; i++) {
-      const x0 = AVENUES_X[i], x1 = AVENUES_X[i + 1];
-      if (!gridNodeExists(x0, z) || !gridNodeExists(x1, z)) continue;
-      roads.push({ a: { x: x0, z }, b: { x: x1, z }, width: isHighwayZ(z) ? HIGHWAY_WIDTH : ROAD_WIDTH, kind: isHighwayZ(z) ? 'highway' : 'street', name: streetNames[j] });
-    }
-  });
-  // Hillcrest Drive climbs north from Central Ave to the plateau.
-  roads.push({ a: { x: 0, z: -280 }, b: { x: 0, z: -400 }, width: ROAD_WIDTH, kind: 'hill', name: 'Hillcrest Drive' });
-  roads.push({ a: { x: 0, z: -400 }, b: { x: 0, z: -520 }, width: ROAD_WIDTH, kind: 'hill', name: 'Hillcrest Drive' });
-  for (const [x0, x1] of [[-240, -120], [-120, 0], [0, 120], [120, 240]]) {
-    roads.push({ a: { x: x0, z: -520 }, b: { x: x1, z: -520 }, width: ROAD_WIDTH, kind: 'street', name: 'Terrace Lane' });
-  }
-  // Airfield access road.
-  roads.push({ a: { x: 480, z: -40 }, b: { x: 560, z: -40 }, width: ROAD_WIDTH, kind: 'street', name: 'Airfield Road' });
-  // Piers 5, 6 and 7 are drivable decks.
-  [[0, 'Pier 5'], [120, 'Pier 6'], [240, 'Pier 7']].forEach(([x, name]) => {
-    roads.push({ a: { x: x as number, z: 280 }, b: { x: x as number, z: 372 }, width: 14, kind: 'pier', name: name as string });
-  });
-  return roads;
+function makeLocation(id: string, s: LocSpec): Location {
+  const allowed = s.classes ?? [0, 1, 2, 3, 4, 5, 6];
+  const nr = nearestRoad(s.near[0], s.near[1], (r) => allowed.includes(r.cls) && Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z) > 12);
+  const r = nr.road;
+  const t = clamp(nr.t, 0.25, 0.75);
+  const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z, len = Math.hypot(dx, dz) || 1;
+  const ux = dx / len, uz = dz / len;
+  const px = r.a.x + dx * t, pz = r.a.z + dz * t;
+  // Pick the side of the road the requested point is on.
+  let nx = -uz, nz = ux;
+  if ((s.near[0] - px) * nx + (s.near[1] - pz) * nz < 0) { nx = -nx; nz = -nz; }
+  const setback = s.setback ?? 2.2;
+  const off = r.width / 2 + setback;
+  // Left-hand traffic: the near lane for a car travelling along +u is on its left.
+  const laneSide = r.width / 4 + 0.4;
+  const leftX = uz * -DRIVE_SIDE, leftZ = -ux * -DRIVE_SIDE; // left of travel along +u
+  const carDir = leftX * nx + leftZ * nz > 0 ? 1 : -1; // drive the direction whose left lane is on our side
+  return {
+    id,
+    name: s.name,
+    x: px + nx * off,
+    z: pz + nz * off,
+    heading: Math.atan2(ux * carDir, uz * carDir),
+    nx,
+    nz,
+    carX: px + nx * laneSide,
+    carZ: pz + nz * laneSide,
+    district: districtAt(px, pz),
+    clear: s.clear,
+    courier: s.courier,
+    landmark: s.landmark,
+  };
 }
 
-export const ROADS: RoadSegment[] = buildRoads();
-
-/** Distance from point to the nearest road centreline, and that road. */
-export function nearestRoad(x: number, z: number): { dist: number; road: RoadSegment; t: number } {
-  let best = { dist: Infinity, road: ROADS[0], t: 0 };
-  for (const r of ROADS) {
-    const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z;
-    const len2 = dx * dx + dz * dz;
-    const t = clamp(((x - r.a.x) * dx + (z - r.a.z) * dz) / len2, 0, 1);
-    const px = r.a.x + dx * t, pz = r.a.z + dz * t;
-    const d = Math.hypot(x - px, z - pz);
-    if (d < best.dist) best = { dist: d, road: r, t };
-  }
-  return best;
-}
-
-export function onRoad(x: number, z: number, margin = 0) {
-  const n = nearestRoad(x, z);
-  return n.dist < n.road.width / 2 + margin;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Locations
-// ---------------------------------------------------------------------------------------------
-
-export const LOCATIONS: Record<string, Location> = {
-  depot: { id: 'depot', name: 'Quinn & Co. Courier Depot', x: -300, z: -58, heading: 0, district: 'westside', clear: 34, courier: true },
-  depotCar: { id: 'depotCar', name: 'Depot parking', x: -282, z: -43, heading: Math.PI / 2, district: 'westside' },
-  warehouse: { id: 'warehouse', name: 'Saltmarket Warehouse', x: -60, z: 222, heading: Math.PI, district: 'harbor', clear: 30 },
-  pier7: { id: 'pier7', name: 'Pier 7', x: 240, z: 352, heading: 0, district: 'harbor' },
-  cannery: { id: 'cannery', name: 'Old Cannery', x: 420, z: 222, heading: Math.PI, district: 'harbor', clear: 32 },
-  apartment: { id: 'apartment', name: "Mara's apartment, Hillcrest Terrace", x: -100, z: -508, heading: Math.PI, district: 'hillcrest', clear: 16 },
-  hospital: { id: 'hospital', name: 'Vale General Hospital', x: 180, z: -50, heading: 0, district: 'downtown', clear: 30 },
-  policeHQ: { id: 'policeHQ', name: 'Harbor Vale Police, Central Precinct', x: -60, z: 92, heading: Math.PI, district: 'downtown', clear: 30 },
-  airfield: { id: 'airfield', name: 'Vale Airfield', x: 600, z: -40, heading: 0, district: 'airfield', courier: true },
-  diner: { id: 'diner', name: 'Marlow Diner', x: 300, z: -150, heading: 0, district: 'eastside', clear: 14, courier: true },
-  market: { id: 'market', name: 'Cedar Street Market', x: 60, z: 70, heading: 0, district: 'downtown', clear: 14, courier: true },
-  studio: { id: 'studio', name: 'Studio Nine', x: -180, z: -170, heading: 0, district: 'westside', clear: 14, courier: true },
-  bistro: { id: 'bistro', name: 'Bayfront Bistro', x: -420, z: 190, heading: 0, district: 'beach', clear: 14, courier: true },
-  lookout: { id: 'lookout', name: 'Ridge Lookout', x: 160, z: -510, heading: 0, district: 'hillcrest', clear: 12, courier: true },
-  tower: { id: 'tower', name: 'Vale Trade Tower', x: 14, z: -50, heading: 0, district: 'downtown', courier: true },
-  boatyard: { id: 'boatyard', name: 'Gull Rock Ferry Slip', x: 360, z: 290, heading: 0, district: 'harbor', courier: true },
+const poi = (name: string): [number, number] => {
+  const p = POIS.find((q) => q.name === name);
+  return p ? [p.x, p.z] : [0, 0];
 };
 
-export const PLAYER_START = { x: -300, z: -50, heading: 0 };
-
-// ---------------------------------------------------------------------------------------------
-// City blocks and building lots
-// ---------------------------------------------------------------------------------------------
-
-export interface Lot {
-  x: number;
-  z: number;
-  w: number; // along X
-  d: number; // along Z
-  h: number;
-  kind: 'tower' | 'office' | 'apartment' | 'warehouse' | 'house' | 'hangar';
-  color: number;
-}
-
-const FACADE_COLORS = {
-  tower: [0x8ea3b0, 0x6f8796, 0xa9b6bd, 0x5d7484, 0xb7c3c7],
-  office: [0xc9b79c, 0xa89a87, 0xd8cbb5, 0x9aa5a9, 0xb98f73],
-  apartment: [0xd7a982, 0xc98e6b, 0xe3c7a1, 0xb5a28c, 0x9fb2a1],
-  warehouse: [0x7c8a8f, 0x8d7a66, 0x6e7b6a, 0x9a8f80],
-  house: [0xe9dcc4, 0xc7d6d0, 0xe0b9a0, 0xb7c8de, 0xf0e2b6],
-  hangar: [0xa0a8ad],
+const SPECS: Record<string, LocSpec> = {
+  depot: { name: 'Quinn & Co. Courier Depot', near: [-600, 300], classes: [1, 2, 3, 4], clear: 26, courier: true, landmark: 'depot' },
+  warehouse: { name: 'Saltmarket Logistics Warehouse', near: [1160, -140], classes: [3, 4, 5, 6], clear: 30, landmark: 'warehouse' },
+  pier7: { name: 'Bay 7 Freight Yard', near: [1330, -1330], classes: [1, 3, 4, 5, 6], clear: 30, landmark: 'yard' },
+  cannery: { name: 'Old Dye Works', near: [1730, 1000], classes: [1, 3, 4, 5, 6], clear: 30, landmark: 'factory' },
+  apartment: { name: "Mara's flat, Greenview Towers", near: [0, 540], classes: [3, 4, 5], clear: 18, landmark: 'tower' },
+  hospital: { name: 'ESIC Hospital', near: poi('ESIC Hospital'), clear: 0, landmark: 'hospital' },
+  policeHQ: { name: 'City Police Station', near: [-430, -735], classes: [1, 2, 3, 4], clear: 22, landmark: 'police' },
+  airfield: { name: 'Bus Stand', near: [-930, 300], classes: [0, 1, 2, 3], clear: 20, courier: true, landmark: 'busstand' },
+  diner: { name: 'Highway Dhaba', near: [-1000, -670], classes: [0, 1, 2, 3, 4], clear: 14, courier: true, landmark: 'dhaba' },
+  market: { name: 'Central Market', near: [-130, -330], clear: 12, courier: true, landmark: 'shop' },
+  studio: { name: 'Studio Nine Photo Lab', near: [-1170, -170], clear: 12, courier: true, landmark: 'shop' },
+  bistro: { name: 'Chai Corner', near: [330, 170], clear: 10, courier: true, landmark: 'shop' },
+  lookout: { name: 'Hanuman Temple', near: [730, 1330], clear: 14, courier: true, landmark: 'temple' },
+  tower: { name: 'Trade Centre', near: [70, -900], classes: [1, 2, 3, 4], clear: 14, courier: true, landmark: 'shop' },
+  boatyard: { name: 'Sector 2 Medical Store', near: [-380, 470], clear: 10, courier: true, landmark: 'shop' },
 };
 
-function blockLots(): Lot[] {
-  const r = rng(1337);
-  const lots: Lot[] = [];
-  const clears = Object.values(LOCATIONS).filter((l) => l.clear);
-  const blocked = (x: number, z: number, w: number, d: number) =>
-    clears.some((c) => Math.abs(c.x - x) < c.clear! + w / 2 && Math.abs(c.z - z) < c.clear! + d / 2);
+export const LOCATIONS: Record<string, Location> = {};
+for (const [id, s] of Object.entries(SPECS)) LOCATIONS[id] = makeLocation(id, s);
 
-  for (let i = 0; i < AVENUES_X.length - 1; i++) {
-    for (let j = 0; j < STREETS_Z.length - 1; j++) {
-      const x0 = AVENUES_X[i], x1 = AVENUES_X[i + 1];
-      const z0 = STREETS_Z[j], z1 = STREETS_Z[j + 1];
-      const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
-      const district = districtAt(cx, cz);
-      if (district === 'beach') continue;
-      const inset = 13;
-      const bx0 = x0 + inset, bx1 = x1 - inset, bz0 = z0 + inset, bz1 = z1 - inset;
-      const bw = bx1 - bx0, bd = bz1 - bz0;
-      const harbor = district === 'harbor';
-      const nx = harbor ? 2 : bw > 90 ? 3 : 2;
-      const nz = harbor ? 1 : bd > 90 ? 3 : 2;
-      const distCore = Math.hypot(cx, cz + 60);
-      for (let a = 0; a < nx; a++) {
-        for (let b = 0; b < nz; b++) {
-          // Leave an occasional plaza / parking lot open.
-          if (!harbor && r() < 0.12) continue;
-          const cw = bw / nx, cd = bd / nz;
-          const w = cw * (0.72 + r() * 0.2);
-          const d = cd * (0.72 + r() * 0.2);
-          const x = bx0 + cw * (a + 0.5);
-          const z = bz0 + cd * (b + 0.5);
-          if (blocked(x, z, w, d)) continue;
-          let kind: Lot['kind'];
-          let h: number;
-          if (harbor) {
-            kind = 'warehouse';
-            h = 9 + r() * 7;
-          } else if (distCore < 220) {
-            kind = r() < 0.6 ? 'tower' : 'office';
-            h = kind === 'tower' ? 45 + r() * (110 - distCore * 0.3) : 22 + r() * 25;
-          } else if (district === 'westside' || district === 'eastside') {
-            kind = r() < 0.5 ? 'apartment' : 'office';
-            h = 12 + r() * 22;
-          } else {
-            kind = 'office';
-            h = 14 + r() * 26;
-          }
-          const palette = FACADE_COLORS[kind];
-          lots.push({ x, z, w, d, h, kind, color: palette[Math.floor(r() * palette.length)] });
-        }
-      }
-    }
-  }
-
-  // Hillcrest houses along Terrace Lane (both sides).
-  for (let x = -230; x <= 230; x += 26) {
-    for (const side of [-1, 1]) {
-      const z = -520 + side * 22;
-      if (Math.abs(x) < 14) continue; // Hillcrest Drive
-      if (blocked(x, z, 14, 12)) continue;
-      const palette = FACADE_COLORS.house;
-      lots.push({ x: x + (r() - 0.5) * 4, z, w: 11 + r() * 4, d: 10 + r() * 3, h: 5 + r() * 3, kind: 'house', color: palette[Math.floor(r() * palette.length)] });
-    }
-  }
-
-  // Airfield hangars.
-  for (const [x, z] of [[580, -110], [640, -110], [700, -110]]) {
-    lots.push({ x, z, w: 44, d: 34, h: 14, kind: 'hangar', color: FACADE_COLORS.hangar[0] });
-  }
-  return lots;
+// The courier car parks in front of the depot.
+{
+  const d = LOCATIONS.depot;
+  LOCATIONS.depotCar = { ...d, id: 'depotCar', name: 'Depot parking', x: d.carX, z: d.carZ, clear: 0, landmark: undefined, courier: false };
 }
 
-export const LOTS: Lot[] = blockLots();
+/** A point relative to a location: `along` the road (in its heading direction), `out` away from the road. */
+export function locPoint(l: Location, along: number, out: number): Vec2 {
+  return { x: l.x + Math.sin(l.heading) * along + l.nx * out, z: l.z + Math.cos(l.heading) * along + l.nz * out };
+}
 
-/** Sidewalk rectangles (pedestrian loops) around every built city block. */
-export interface WalkLoop { x0: number; z0: number; x1: number; z1: number }
-export const WALK_LOOPS: WalkLoop[] = (() => {
-  const loops: WalkLoop[] = [];
-  for (let i = 0; i < AVENUES_X.length - 1; i++) {
-    for (let j = 0; j < STREETS_Z.length - 1; j++) {
-      const x0 = AVENUES_X[i], x1 = AVENUES_X[i + 1], z0 = STREETS_Z[j], z1 = STREETS_Z[j + 1];
-      if (districtAt((x0 + x1) / 2, (z0 + z1) / 2) === 'beach') continue;
-      const inset = 9.5;
-      loops.push({ x0: x0 + inset, z0: z0 + inset, x1: x1 - inset, z1: z1 - inset });
-    }
+// Clear building footprints from each landmark lot (a disc set back from the road).
+for (const l of Object.values(LOCATIONS)) {
+  if (!l.clear) continue;
+  const c = locPoint(l, 0, l.clear * 0.7);
+  for (const b of buildingsNear(c.x, c.z, l.clear + 30)) {
+    const r = Math.hypot(b.obb.w, b.obb.d) / 2;
+    if (Math.hypot(b.obb.x - c.x, b.obb.z - c.z) < l.clear + r * 0.6) b.cleared = true;
   }
-  return loops;
+  // Also anything right at the frontage.
+  for (const b of buildingsNear(l.x, l.z, 8)) {
+    if (Math.hypot(b.obb.x - l.x, b.obb.z - l.z) < Math.hypot(b.obb.w, b.obb.d) / 2 + 3) b.cleared = true;
+  }
+}
+
+export const PLAYER_START = (() => {
+  const d = LOCATIONS.depot;
+  const p = locPoint(d, -7, 0.6);
+  // Face the courier car parked at the kerb, with the depot on one side.
+  return { x: p.x, z: p.z, heading: Math.atan2(d.carX - p.x, d.carZ - p.z) };
 })();

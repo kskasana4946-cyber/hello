@@ -37,6 +37,15 @@ export class MissionRunner {
   /** Set when the player is in range of an interact goal. */
   interactPrompt: string | null = null;
   private interactRequested = false;
+  /** Seconds spent too close to a tailed car, and the current frame's dt. */
+  private tailClose = 0;
+  private lastDt = 0;
+  private tailDist = 0;
+  /** Live distance readout for tail objectives (shown with the objective). */
+  get tailInfo(): { tag: string; near: number; far: number } | null {
+    const s = this.current;
+    return s && s.kind === 'objective' && s.goal.type === 'tail' ? s.goal : null;
+  }
 
   constructor(private host: StoryHost, private ui: RunnerUI) {}
 
@@ -164,6 +173,7 @@ export class MissionRunner {
         this.ui.hint(step.hint ?? null);
         this.setGoalMarker(step.goal);
         this.interactRequested = false;
+        this.tailClose = 0;
         return false;
     }
   }
@@ -172,7 +182,7 @@ export class MissionRunner {
     this.ui.setCarMarker(null);
     this.ui.setMarker(null);
     if (goal.type === 'reach' || goal.type === 'interact') this.ui.setMarker({ x: goal.x, z: goal.z });
-    else if (goal.type === 'enterVehicle') this.ui.setCarMarker(goal.tag);
+    else if (goal.type === 'enterVehicle' || goal.type === 'tail') this.ui.setCarMarker(goal.tag);
     else if (goal.type === 'custom' && goal.marker) this.ui.setMarker(goal.marker);
   }
 
@@ -202,6 +212,20 @@ export class MissionRunner {
       }
       case 'loseWanted':
         return h.wantedStars() === 0;
+      case 'tail': {
+        const d = h.carDistance(goal.tag);
+        this.tailDist = d;
+        if (d > goal.far) {
+          this.fail('You lost them. The trail went cold.');
+          return false;
+        }
+        this.tailClose = d < goal.near ? this.tailClose + this.lastDt : Math.max(0, this.tailClose - this.lastDt);
+        if (this.tailClose > 4) {
+          this.fail('Too close. The driver made you and floored it.');
+          return false;
+        }
+        return h.carArrived(goal.tag);
+      }
       case 'custom':
         return goal.check(h);
     }
@@ -209,6 +233,7 @@ export class MissionRunner {
 
   update(dt: number) {
     if (!this.chapter) return;
+    this.lastDt = dt;
     if (this.failTimer >= 0) {
       this.failTimer -= dt;
       if (this.failTimer < 0 && this.checkpoint) {
@@ -253,7 +278,14 @@ export class MissionRunner {
               return;
             }
           }
-          if (this.goalMet(s.goal)) {
+          const met = this.goalMet(s.goal);
+          if (this.failTimer >= 0) return;
+          if (s.goal.type === 'tail' && !met) {
+            const g = s.goal;
+            const state = this.tailDist < g.near ? 'too close!' : this.tailDist > g.far * 0.75 ? 'losing them' : 'good distance';
+            this.ui.setObjective(`${s.text} · ${state}`, null);
+          }
+          if (met) {
             done = true;
             this.ui.setObjective(null);
             this.ui.setMarker(null);

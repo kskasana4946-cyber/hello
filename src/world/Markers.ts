@@ -73,6 +73,11 @@ export class Markers {
     // Shrink the column when close so it does not fill the screen.
     const d = this.beacon.position.distanceTo(camPos);
     this.beacon.children[0].scale.set(Math.max(0.4, Math.min(2.5, d / 60)), 1, Math.max(0.4, Math.min(2.5, d / 60)));
+    // Fade the column and diamond out up close, so the people and the place stay visible.
+    const near = THREE.MathUtils.smoothstep(d, 6, 22);
+    ((this.beacon.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.22 * near;
+    this.diamond.visible = near > 0.25;
+    ((this.ring as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.35 * near;
     for (const h of this.npcs.values()) {
       h.speed01 = 0;
       h.update(dt);

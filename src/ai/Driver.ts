@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { clamp, wrapAngle } from '../core/math';
 import type { Car } from '../vehicles/Car';
 import type { RoadGraph } from './RoadGraph';
+import { DRIVE_SIDE } from '../world/CityLayout';
 
-export type DriverMode = 'wander' | 'chase';
+export type DriverMode = 'wander' | 'chase' | 'route';
 
 /**
  * AI driver shared by traffic and police. Follows a list of waypoints with pure-pursuit
@@ -17,6 +18,7 @@ export class Driver {
   private stuckTime = 0;
   private reverseTime = 0;
   private prevNode = -1;
+  private lastRoad: import('../world/CityLayout').RoadSegment | null = null;
   private curNode = -1;
   private repathTimer = 0;
   chaseTarget: THREE.Vector3 | null = null;
@@ -26,11 +28,16 @@ export class Driver {
 
   /** Start wandering from the nearest node. */
   startWander() {
-    const n = this.graph.nearest(this.car.position.x, this.car.position.z);
-    this.curNode = n.id;
-    this.prevNode = -1;
+    const p = this.car.position, f = this.car.forward;
+    // Head for the nearest junction in front of the car, so fresh traffic does not U-turn.
+    const ahead = this.graph.nearest(p.x, p.z, (n) => (n.x - p.x) * f.x + (n.z - p.z) * f.z > 2);
+    const behind = this.graph.nearest(p.x, p.z, (n) => (n.x - p.x) * f.x + (n.z - p.z) * f.z <= 2);
+    this.curNode = ahead.id;
+    this.prevNode = behind.id;
     this.waypoints = [];
     this.wpIndex = 0;
+    const lane = DRIVE_SIDE * Math.max(1.4, 2);
+    this.waypoints.push(new THREE.Vector3(ahead.x + -f.z * lane, 0, ahead.z + f.x * lane));
     this.extendWander();
   }
 
@@ -43,17 +50,65 @@ export class Driver {
 
   private extendWander() {
     const node = this.graph.nodes[this.curNode];
-    let options = node.edges.filter((e) => e.to !== this.prevNode && e.road.kind !== 'pier');
+    let options = node.edges.filter((e) => e.to !== this.prevNode && e.road.cls < 6);
+    if (!options.length) options = node.edges.filter((e) => e.to !== this.prevNode);
     if (!options.length) options = node.edges;
+    // Prefer carrying on along the same class of road.
+    const cur = this.lastRoad;
+    if (cur && options.length > 1 && Math.random() < 0.6) {
+      const same = options.filter((e) => e.road.way === cur.way);
+      if (same.length) options = same;
+    }
     const e = options[Math.floor(Math.random() * options.length)];
     const next = this.graph.nodes[e.to];
+    this.lastRoad = e.road;
+    // Keep left (India), half a carriageway from the centre line.
+    this.laneOffset = DRIVE_SIDE * Math.max(1.4, e.road.width / 4 + 0.15);
     // Two points per edge, offset into the right-hand lane.
     this.waypoints.push(this.laneOffsetPoint(node.x, node.z, next.x, next.z, 0.15));
     this.waypoints.push(this.laneOffsetPoint(node.x, node.z, next.x, next.z, 0.85));
     this.prevNode = this.curNode;
     this.curNode = e.to;
-    if (e.road.kind === 'highway') this.cruise = 20;
-    else this.cruise = 13;
+    this.cruise = e.road.kind === 'highway' ? 17 : e.road.kind === 'main' ? 14 : e.road.kind === 'street' ? 10 : 7;
+  }
+
+  /**
+   * Drive calmly along the road network to a destination, keeping to the lane, then stop there.
+   * Story cars use this (a truck the player has to tail, a contact arriving at a meet).
+   */
+  startRoute(x: number, z: number, cruise = 11) {
+    this.mode = 'route';
+    this.cruise = cruise;
+    const p = this.car.position, f = this.car.forward;
+    // Leave from the nearest junction ahead (as traffic does), so the car never aims across
+    // open ground at a node behind it; if the best route is the other way, it loops round by road.
+    const from = this.graph.nearest(p.x, p.z, (n) => (n.x - p.x) * f.x + (n.z - p.z) * f.z > 3);
+    const to = this.graph.nearest(x, z);
+    const ids = [from.id, ...this.graph.path(from.id, to.id).filter((id) => id !== from.id)];
+    this.waypoints = [];
+    this.laneOffset = DRIVE_SIDE * 1.8;
+    // Pull out into the lane towards the first junction.
+    this.waypoints.push(this.laneOffsetPoint(p.x, p.z, from.x, from.z, 0.85));
+    for (let i = 0; i < ids.length - 1; i++) {
+      const a = this.graph.nodes[ids[i]], b = this.graph.nodes[ids[i + 1]];
+      this.waypoints.push(this.laneOffsetPoint(a.x, a.z, b.x, b.z, 0.15));
+      this.waypoints.push(this.laneOffsetPoint(a.x, a.z, b.x, b.z, 0.85));
+    }
+    this.waypoints.push(new THREE.Vector3(x, 0, z));
+    this.wpIndex = 0;
+  }
+
+  /** QA only: jump to the last few waypoints of a route. */
+  skipRoute(keep = 3) {
+    const i = Math.max(this.wpIndex, this.waypoints.length - keep);
+    const w = this.waypoints[i], n = this.waypoints[i + 1] ?? w;
+    this.wpIndex = i;
+    return { x: w.x, z: w.z, heading: Math.atan2(n.x - w.x, n.z - w.z) };
+  }
+
+  /** True once a route driver has reached the end of its route. */
+  get arrived() {
+    return this.mode === 'route' && this.wpIndex >= this.waypoints.length;
   }
 
   private repathChase() {
@@ -103,8 +158,9 @@ export class Driver {
       }
       if (this.mode === 'wander' && this.waypoints.length - this.wpIndex < 3) this.extendWander();
       if (this.wpIndex >= this.waypoints.length) {
-        car.throttle = 0; car.brake = 1; car.steer = 0;
-        return;
+        // Park. (Brake input below walking pace means reverse, so hold the car on the handbrake.)
+        car.throttle = 0; car.brake = Math.abs(car.speed) > 1.5 ? 1 : 0; car.steer = 0; car.handbrake = 1;
+        return false;
       }
       target = this.waypoints[this.wpIndex];
       // Corner speed: look at the angle to the waypoint after this one.
@@ -125,7 +181,7 @@ export class Driver {
 
     // Obstacles ahead (other cars, pedestrians, the player).
     let blocked = false;
-    if (this.mode === 'wander') {
+    if (this.mode !== 'chase') {
       const look = 6 + Math.max(0, car.speed) * 0.9;
       for (const o of obstacles) {
         const rel = o.position.clone().sub(pos);
@@ -165,6 +221,13 @@ export class Driver {
     } else if (sp > desiredSpeed + 2) {
       car.throttle = 0;
       car.brake = clamp((sp - desiredSpeed) / 6, 0.2, 1);
+    } else if (desiredSpeed < 0.5 && Math.abs(sp) < 1.5) {
+      // Asked to stand still (queue, obstacle, pulling up): hold, do not creep or reverse.
+      car.throttle = 0;
+      car.brake = 0;
+      car.steer = steer;
+      car.handbrake = 1;
+      return blocked;
     } else {
       car.throttle = 0.15;
       car.brake = 0;

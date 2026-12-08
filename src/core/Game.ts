@@ -3,6 +3,7 @@ import { PoliceForce } from '../ai/Police';
 import { Pedestrians } from '../ai/Pedestrians';
 import { RoadGraph } from '../ai/RoadGraph';
 import { VehicleManager, type ManagedCar } from '../ai/Traffic';
+import { Driver } from '../ai/Driver';
 import { AudioEngine } from '../audio/AudioEngine';
 import { CameraRig } from '../camera/CameraRig';
 import { CourierJobs } from '../gameplay/CourierJobs';
@@ -12,6 +13,14 @@ import { TouchControls } from '../input/TouchControls';
 import { Physics } from '../physics/Physics';
 import { Player } from '../player/Player';
 import type { HumanoidLook } from '../player/Humanoid';
+import { loadHumanAssets } from '../player/HumanAssets';
+import { loadCarModels } from '../vehicles/GltfCar';
+import { CHAPTER1_SPOTS } from '../story/chapters/chapter01';
+import { CHAPTER2_SPOTS } from '../story/chapters/chapter02';
+import { CHEATS, CheatListener, type CheatFlag, type CheatHost } from '../gameplay/Cheats';
+import { Graphics, detectPreset, presetSettings } from '../render/Graphics';
+import { Particles } from '../render/Particles';
+import { StreetProps, type PropKnock } from '../world/Props';
 import { CAMPAIGN, ENDINGS } from '../story/Campaign';
 import { MissionRunner, type RunnerUI } from '../story/MissionRunner';
 import type { CheckpointSpawn, Line, StoryHost } from '../story/types';
@@ -21,7 +30,7 @@ import { Menus, type Settings } from '../ui/Menus';
 import { Phone, type PhoneHost } from '../ui/Phone';
 import type { CarKind } from '../vehicles/Car';
 import { buildCity, type CityHandles } from '../world/CityBuilder';
-import { LOCATIONS, PLAYER_START, SEA_LEVEL, isWater, terrainHeight } from '../world/CityLayout';
+import { LOCATIONS, PLAYER_START, SEA_LEVEL, insideBuilding, isWater, onRoad, terrainHeight } from '../world/CityLayout';
 import { Environment } from '../world/Environment';
 import { Markers } from '../world/Markers';
 import { buildTerrain } from '../world/Terrain';
@@ -31,12 +40,29 @@ import { SaveSystem, newSave, type SaveData } from './SaveSystem';
 
 type GameState = 'title' | 'playing' | 'paused' | 'complete';
 
-const DEFAULT_SETTINGS: Settings = { volume: 0.8, quality: 'high', invertY: false, sensitivity: 1 };
+function loadSettings(): Settings {
+  const defaults: Settings = { volume: 0.8, invertY: false, sensitivity: 1, graphics: presetSettings(detectPreset()) };
+  const raw = SaveSystem.loadSettings<Partial<Settings>>({});
+  const s: Settings = { ...defaults, ...raw, graphics: defaults.graphics };
+  const g = raw.graphics;
+  if (!g || typeof g !== 'object') {
+    // Migrate the old two-level quality switch.
+    s.graphics = presetSettings(raw.quality === 'low' ? 'low' : raw.quality === 'high' ? 'high' : detectPreset());
+  } else {
+    const named = g.preset && g.preset !== 'custom' ? g.preset : detectPreset();
+    s.graphics = { ...presetSettings(named), ...g };
+  }
+  delete s.quality;
+  return s;
+}
 
 /**
  * Owns every system and runs the frame loop. Also implements the narrow interfaces that story
  * scripts (StoryHost), the mission runner (RunnerUI) and the phone (PhoneHost) are allowed to use.
  */
+/** Physics runs at a fixed 60 Hz. */
+const PHYSICS_STEP = 1 / 60;
+
 export class Game implements StoryHost {
   readonly events = new EventBus();
   readonly scene = new THREE.Scene();
@@ -45,8 +71,13 @@ export class Game implements StoryHost {
   readonly input: Input;
   readonly touch: TouchControls;
   readonly rig: CameraRig;
+  readonly particles: Particles;
+  readonly props: StreetProps;
+  private knocks: PropKnock[] = [];
   readonly env: Environment;
   readonly player: Player;
+  private probeHidden: THREE.Object3D[] = [];
+  private physAcc = 0;
   readonly vehicles: VehicleManager;
   readonly police: PoliceForce;
   readonly peds: Pedestrians;
@@ -64,6 +95,9 @@ export class Game implements StoryHost {
   state: GameState = 'title';
   save: SaveData = newSave();
   settings: Settings;
+  readonly graphics: Graphics;
+  private cheats: CheatListener;
+  readonly cheatFlags: Record<CheatFlag, boolean> = { moonJump: false, emptyStreets: false, rushHour: false, turbo: false };
   /** Car the player is driving, if any. */
   driving: ManagedCar | null = null;
   private storyCars = new Map<string, ManagedCar>();
@@ -95,7 +129,11 @@ export class Game implements StoryHost {
   static async create(canvas: HTMLCanvasElement, uiRoot: HTMLElement, progress: (msg: string, f: number) => void) {
     progress('Starting physics engine…', 0.1);
     const physics = await Physics.create();
-    progress('Building Harbor Vale…', 0.35);
+    progress('Loading people…', 0.2);
+    await loadHumanAssets((f) => progress('Loading people…', 0.2 + f * 0.1));
+    progress('Loading vehicles…', 0.3);
+    await loadCarModels((f) => progress('Loading vehicles…', 0.3 + f * 0.05));
+    progress('Building the city…', 0.35);
     await new Promise((r) => setTimeout(r, 0));
     const game = new Game(canvas, uiRoot, physics, progress);
     progress('Ready', 1);
@@ -103,18 +141,29 @@ export class Game implements StoryHost {
   }
 
   private constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, readonly physics: Physics, progress: (msg: string, f: number) => void) {
-    this.settings = SaveSystem.loadSettings(DEFAULT_SETTINGS);
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.settings = loadSettings();
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.settings.graphics.antialias === 'msaa', powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.applyQuality();
 
     buildTerrain(this.scene, physics);
     progress('Paving roads and raising towers…', 0.55);
     this.city = buildCity(this.scene, physics);
     this.env = new Environment(this.scene, this.renderer, this.city);
+    this.graphics = new Graphics(this.renderer, this.scene, this.camera, {
+      setShadows: (size) => this.env.setShadowSize(size),
+      setDrawDistance: (m) => {
+        this.camera.far = m + 200;
+        this.camera.updateProjectionMatrix();
+        this.env.maxFogFar = m;
+      },
+      setDensity: () => {
+        if (this.vehicles && this.peds) this.applyDensity();
+      },
+    }, this.settings.graphics);
+    this.graphics.apply(this.settings.graphics);
     physics.system.OptimizeBroadPhase();
     progress('Waking up the city…', 0.8);
 
@@ -123,6 +172,10 @@ export class Game implements StoryHost {
     this.input.invertY = this.settings.invertY;
     this.touch = new TouchControls(this.input, uiRoot);
     this.rig = new CameraRig(this.camera, physics);
+    this.audio.attach(this.camera, this.scene);
+    this.particles = new Particles(this.scene);
+    this.props = new StreetProps(this.scene, physics);
+    this.particles.resize(window.innerHeight * Math.min(window.devicePixelRatio || 1, 2), this.camera.fov);
     this.markers = new Markers(this.scene);
 
     const start = new THREE.Vector3(PLAYER_START.x, terrainHeight(PLAYER_START.x, PLAYER_START.z) + 0.1, PLAYER_START.z);
@@ -134,8 +187,13 @@ export class Game implements StoryHost {
     this.wanted = new Wanted(this.events);
 
     this.hud = new HUD(uiRoot);
+    this.graphics.apply(this.settings.graphics);
+    this.env.setReflections(this.settings.graphics.reflections ?? 2);
+    this.hud.setFpsVisible(this.settings.graphics.showFps);
     this.dialogue = new Dialogue(uiRoot);
     this.dialogue.onSound = (k) => (k === 'choose' ? this.audio.confirm() : this.audio.ui());
+    this.cheats = new CheatListener(this.cheatHost(), uiRoot);
+    this.cheats.enabled = () => this.state === 'playing' && !this.menus.open && !this.phone.open && !this.dialogue.active;
     this.phone = new Phone(uiRoot, this.phoneHost());
     this.phone.onSound = () => this.audio.ui();
     this.phone.onClose = () => this.updatePointerPolicy();
@@ -150,7 +208,7 @@ export class Game implements StoryHost {
     this.wireEvents();
     window.addEventListener('resize', () => this.resize());
     document.addEventListener('pointerlockchange', () => {
-      if (!document.pointerLockElement && this.state === 'playing' && !this.expectingUnlock && !this.phone.open && !this.dialogueNeedsPointer()) {
+      if (!document.pointerLockElement && this.state === 'playing' && !this.expectingUnlock && !this.phone.open && !this.cheats.open && !this.dialogueNeedsPointer()) {
         this.pause();
       }
       this.expectingUnlock = false;
@@ -166,23 +224,12 @@ export class Game implements StoryHost {
   // Setup helpers
   // ------------------------------------------------------------------------------------------
 
-  private applyQuality() {
-    const high = this.settings.quality === 'high';
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, high ? 1.75 : 1));
-    this.renderer.shadowMap.enabled = high;
-    this.scene.traverse((o) => {
-      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
-      if (m) m.needsUpdate = true;
-    });
-    if (this.vehicles) this.vehicles.trafficTarget = high ? 9 : 5;
-    if (this.peds) this.peds.target = high ? 26 : 14;
-  }
-
   private resize() {
     const w = window.innerWidth, h = window.innerHeight;
-    this.renderer.setSize(w, h, false);
+    this.graphics.resize();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.particles?.resize(h * Math.min(window.devicePixelRatio || 1, 2) * this.settings.graphics.resolution, this.camera.fov);
   }
 
   private wireEvents() {
@@ -235,13 +282,17 @@ export class Game implements StoryHost {
   }
 
   private applySettings(s: Settings) {
-    const qualityChanged = s.quality !== this.settings.quality;
-    this.settings = { ...s };
+    this.settings = { ...s, graphics: { ...s.graphics } };
     SaveSystem.writeSettings(this.settings);
     this.audio.setVolume(s.volume);
     this.input.mouseSensitivity = 0.0022 * s.sensitivity;
     this.input.invertY = s.invertY;
-    if (qualityChanged) this.applyQuality();
+    this.graphics.apply(this.settings.graphics);
+    this.env.setReflections(this.settings.graphics.reflections ?? 2);
+    this.hud.setFpsVisible(this.settings.graphics.showFps);
+    const preset = this.settings.graphics.preset;
+    this.particles.density = preset === 'low' ? 0.45 : preset === 'medium' ? 0.75 : 1;
+    this.resize();
   }
 
   private beginPlay() {
@@ -292,7 +343,12 @@ export class Game implements StoryHost {
     this.rig.snapBehind(p.heading);
     this.beginPlay();
     if (!data.completed.includes(data.chapter)) this.startChapter(data.chapter, data.checkpoint);
-    else this.enterFreeRoam();
+    else {
+      // Finished the saved chapter: pick up the next playable one, if there is one.
+      const next = CAMPAIGN.find((c) => c.playable && !data.completed.includes(c.number));
+      if (next) this.startChapter(next.number, null);
+      else this.enterFreeRoam();
+    }
     this.hud.toast('Save loaded', 'good');
   }
 
@@ -487,6 +543,38 @@ export class Game implements StoryHost {
     }
     m.car.health = 100;
   }
+  driveCar(tag: string, x: number, z: number, cruise = 11) {
+    const m = this.storyCars.get(tag);
+    if (!m || m.car.removed) return;
+    m.driver = new Driver(m.car, this.vehicles.graph, 'route');
+    m.driver.startRoute(x, z, cruise);
+    m.car.occupied = true;
+    m.car.handbrake = 0;
+    m.car.headlightsOn = true;
+  }
+  carArrived(tag: string) {
+    const m = this.storyCars.get(tag);
+    return !!m && !m.car.removed && !!m.driver?.arrived && Math.abs(m.car.speed) < 2;
+  }
+  carDistance(tag: string) {
+    const m = this.storyCars.get(tag);
+    if (!m || m.car.removed) return Infinity;
+    return m.car.position.distanceTo(this.playerPos());
+  }
+  removeCar(tag: string) {
+    const m = this.storyCars.get(tag);
+    if (!m) return;
+    if (this.driving === m) this.exitVehicle(true);
+    if (!m.car.removed) this.vehicles.remove(m);
+    this.storyCars.delete(tag);
+  }
+  setHour(hour: number) {
+    this.env.setHour(hour);
+    this.save.hour = hour;
+  }
+  setWeather(w: 'clear' | 'cloudy' | 'rain' | 'fog') {
+    this.env.setWeather(w, true);
+  }
   setNpc(id: string, x: number, z: number, heading: number, look: HumanoidLook) {
     this.markers.setNpc(id, new THREE.Vector3(x, this.groundY(x, z), z), heading, look);
   }
@@ -508,11 +596,8 @@ export class Game implements StoryHost {
     if (!this.save.completed.includes(n)) this.save.completed.push(n);
     this.save.checkpoint = null;
     this.writeSave();
-    const choice = this.flags.c1;
-    const summary =
-      choice === 'deal' ? 'You handed the case to Silas Crane and walked away $500 richer. The cannery raid was no accident.'
-        : choice === 'open' ? 'You opened the case. Council seals, shipping ledgers, and now a target on your back.'
-          : 'You kept the case out of Silas Crane\'s hands. It sits in the depot\'s back office, waiting.';
+    const outline = CAMPAIGN[n - 1];
+    const summary = outline.playable?.summary?.(this.flags) ?? outline.synopsis;
     const a = this.alignment;
     const leaning = (Object.entries(a).sort((x, y) => y[1] - x[1])[0][0]) as keyof typeof ENDINGS;
     setTimeout(() => {
@@ -524,13 +609,25 @@ export class Game implements StoryHost {
         chapter: n,
         title: CAMPAIGN[n - 1].title,
         summary: `${summary}<br><br><span class="align">Path so far: Protect ${a.protect} · Cash out ${a.cashout} · Expose ${a.expose} — leaning toward “${ENDINGS[leaning].title}”.</span>`,
-        next: `Next: Chapter ${n + 1}, “${CAMPAIGN[n].title}” — ${CAMPAIGN[n].synopsis}<br><b>Not in this build yet.</b> Courier jobs are open on your phone (Tab).`,
+        next: !CAMPAIGN[n]
+          ? 'That is the end of the story so far. Courier jobs are open on your phone (Tab).'
+          : CAMPAIGN[n].playable
+            ? `Next: Chapter ${n + 1}, “${CAMPAIGN[n].title}” — ${CAMPAIGN[n].synopsis}<br>Play it now, or start it later from the phone (Tab → Story).`
+            : `Next: Chapter ${n + 1}, “${CAMPAIGN[n].title}” — ${CAMPAIGN[n].synopsis}<br><b>Not in this build yet.</b> Courier jobs are open on your phone (Tab).`,
         onContinue: () => {
           this.menus.hide();
           this.state = 'playing';
           this.updatePointerPolicy();
           this.enterFreeRoam();
         },
+        onNext: CAMPAIGN[n]?.playable
+          ? () => {
+              this.menus.hide();
+              this.state = 'playing';
+              this.updatePointerPolicy();
+              this.startChapter(n + 1, null);
+            }
+          : undefined,
       });
     }, 900);
   }
@@ -602,15 +699,79 @@ export class Game implements StoryHost {
     }, 450);
   }
 
+  private cheatHost(): CheatHost {
+    return {
+      addCash: (a, r) => this.addCash(a, r),
+      heal: () => {
+        this.player.health = 100;
+        this.player.stamina = 100;
+      },
+      clearWanted: () => this.wanted.clear(),
+      repairCar: () => {
+        const m = this.driving;
+        if (!m) return false;
+        m.car.health = 100;
+        if (m.car.upsideDown) m.car.teleport(m.car.position.clone().setY(m.car.position.y + 1.5), m.car.heading);
+        return true;
+      },
+      spawnCar: (kind) => {
+        const p = this.playerPos();
+        const h = this.driving ? this.driving.car.heading : this.player.facing;
+        // Find a clear spot near the player: not inside a building, not on top of another car.
+        const sx = Math.cos(h), sz = -Math.sin(h);
+        const tries: [number, number][] = [[6, 0], [6, 3.5], [6, -3.5], [0, 4], [0, -4], [10, 0], [-6, 0], [10, 4], [10, -4], [14, 0]];
+        let x = p.x + Math.sin(h) * 6, z = p.z + Math.cos(h) * 6;
+        for (const [f, sd] of tries) {
+          const cx = p.x + Math.sin(h) * f + sx * sd, cz = p.z + Math.cos(h) * f + sz * sd;
+          if (insideBuilding(cx, cz, 1.4)) continue;
+          if (this.vehicles.cars.some((c) => Math.hypot(c.car.position.x - cx, c.car.position.z - cz) < 5)) continue;
+          x = cx; z = cz;
+          break;
+        }
+        const m = this.vehicles.spawn(kind, new THREE.Vector3(x, terrainHeight(x, z) + 1.2, z), h, 'parked');
+        m.car.occupied = false;
+      },
+      setWeather: (w) => this.env.setWeather(w, true),
+      setHour: (h) => this.env.setHour(h),
+      toggle: (f) => {
+        this.cheatFlags[f] = !this.cheatFlags[f];
+        if (f === 'emptyStreets' || f === 'rushHour') this.applyDensity();
+        this.player.jumpBoost = this.cheatFlags.moonJump ? 2.6 : 1;
+        return this.cheatFlags[f];
+      },
+      toast: (t) => this.hud.toast(t, 'info'),
+    };
+  }
+
+  /** Traffic and crowd targets from settings and cheats. */
+  private applyDensity() {
+    const g = this.settings.graphics;
+    const k = this.cheatFlags.emptyStreets ? 0 : this.cheatFlags.rushHour ? 2 : 1;
+    this.vehicles.trafficTarget = Math.round(9 * g.traffic * k);
+    this.peds.target = Math.round(26 * g.crowd * (this.cheatFlags.emptyStreets ? 0 : k));
+  }
+
   private phoneHost(): PhoneHost {
     return {
+      codes: () => CHEATS.map((c) => ({ code: c.code, effect: c.effect })),
+      runCode: (code) => this.cheats.run(code),
       chapters: () => CAMPAIGN.map((c) => ({
         n: c.number, title: c.title, act: c.act,
-        status: this.save.completed.includes(c.number) ? 'done' : c.number === this.save.chapter && c.playable ? 'current' : c.playable ? 'locked' : 'coming',
+        status: this.save.completed.includes(c.number) ? 'done'
+          : c.playable && CAMPAIGN.every((o) => o.number >= c.number || this.save.completed.includes(o.number)) ? 'current'
+            : c.playable ? 'locked' : 'coming',
       })),
       storyStatus: () => {
         if (this.runner.active) return `Chapter ${this.save.chapter}: ${CAMPAIGN[this.save.chapter - 1].title}`;
-        return this.save.completed.length ? 'Chapter 2 arrives in a later build' : 'No active chapter';
+        const next = CAMPAIGN.find((c) => c.playable && !this.save.completed.includes(c.number));
+        return next ? `Chapter ${next.number} is ready: ${next.title}` : this.save.completed.length ? 'Chapter 3 arrives in a later build' : 'No active chapter';
+      },
+      playChapter: (n) => {
+        if (this.runner.active) return 'Finish the current mission first';
+        if (this.wanted.stars > 0) return 'Lose the police first';
+        if (this.jobs.job) this.jobs.cancel();
+        this.startChapter(n, null);
+        return null;
       },
       alignment: () => this.alignment,
       jobStatus: () => {
@@ -683,6 +844,7 @@ export class Game implements StoryHost {
     const loop = () => {
       requestAnimationFrame(loop);
       const now = performance.now();
+      if (this.graphics.throttle(now)) return;
       const dt = Math.min(0.05, (now - this.lastTime) / 1000);
       this.lastTime = now;
       this.frame(dt);
@@ -696,6 +858,7 @@ export class Game implements StoryHost {
     const now = performance.now();
     if (now - this.fpsAccum > 1000) {
       this.fps = (this.frameCount * 1000) / (now - this.fpsAccum);
+      this.hud.setFps(this.fps);
       this.frameCount = 0;
       this.fpsAccum = now;
     }
@@ -708,12 +871,12 @@ export class Game implements StoryHost {
       this.rig.update(dt, this.rig.cinematicTarget, 0, 0);
       this.env.update(dt * 4, this.rig.cinematicTarget, this.camera);
       this.menus.update(this.input);
-      this.renderer.render(this.scene, this.camera);
+      this.graphics.render();
       return;
     }
     if (this.state === 'paused' || this.state === 'complete') {
       this.menus.update(this.input);
-      this.renderer.render(this.scene, this.camera);
+      this.graphics.render();
       return;
     }
 
@@ -746,6 +909,8 @@ export class Game implements StoryHost {
         car.brake = input.brake;
         car.steer = input.moveX;
         car.handbrake = input.isDown('handbrake') ? 1 : 0;
+        // Turbo cheat: an extra shove along the car's nose while accelerating.
+        if (this.cheatFlags.turbo && car.throttle > 0.1 && car.speed < 70) car.addImpulse(car.forward.clone().multiplyScalar(car.spec.mass * 6 * dt * car.throttle));
         if (input.pressed('interact')) this.exitVehicle();
         if (input.pressed('flip') && (car.upsideDown || Math.abs(car.speed) < 2)) {
           car.reset();
@@ -758,14 +923,18 @@ export class Game implements StoryHost {
     } else {
       this.hornOn = false;
       const mx = locked ? 0 : input.moveX, my = locked ? 0 : input.moveY;
-      this.player.update(dt, mx, my, this.rig.lookYaw, !locked && input.isDown('sprint'), !locked && input.pressed('jump'));
+      const wasGrounded = this.player.grounded;
+      const fallSpeed = -this.player.velocity.y;
+      const jumpPressed = !locked && input.pressed('jump');
+      this.player.update(dt, mx, my, this.rig.lookYaw, !locked && input.isDown('sprint'), jumpPressed);
+      this.footstepSounds(dt, wasGrounded, fallSpeed, jumpPressed);
       if (!locked) {
         if (this.runner.interactPrompt) {
           prompt = this.runner.interactPrompt;
           if (input.pressed('interact')) this.runner.requestInteract();
         } else if (this.player.inWater && this.player.waterTime > 2.5) {
           prompt = 'Climb out of the water';
-          if (input.pressed('interact')) this.rescueFromWater('Mara hauled herself out of the harbor.');
+          if (input.pressed('interact')) this.rescueFromWater('Mara hauled herself out of the pond.');
         } else if (this.player.knockdown <= 0) {
           const near = this.nearestEnterableCar(1.8);
           if (near) {
@@ -794,14 +963,29 @@ export class Game implements StoryHost {
       m.driver.update(dt, obstacleList.filter((o) => o !== m.car));
     }
 
-    for (const m of this.vehicles.cars) {
-      m.car.headlightsOn = this.env.night > 0.35 || this.env.weather === 'fog' || this.env.weather === 'rain';
-      m.car.prePhysics(dt);
+    // Fixed-step physics: vehicles, cones and debris advance in exact 1/60 s steps (the same
+    // handling, suspension and crash response at any frame rate); visuals interpolate between
+    // the last two steps. At most 4 steps per frame, so a slow frame cannot spiral.
+    for (const m of this.vehicles.cars) m.car.headlightsOn = this.env.night > 0.35 || this.env.weather === 'fog' || this.env.weather === 'rain';
+    this.physAcc = Math.min(this.physAcc + dt, PHYSICS_STEP * 4);
+    while (this.physAcc >= PHYSICS_STEP) {
+      for (const m of this.vehicles.cars) m.car.prePhysics(PHYSICS_STEP);
+      this.physics.step(PHYSICS_STEP);
+      for (const m of this.vehicles.cars) m.car.postPhysics(PHYSICS_STEP);
+      this.handleImpacts();
+      this.physAcc -= PHYSICS_STEP;
     }
-    this.physics.step(dt);
-    for (const m of this.vehicles.cars) m.car.postPhysics(dt);
+    const alpha = this.physAcc / PHYSICS_STEP;
+    for (const m of this.vehicles.cars) m.car.interpolate(alpha);
 
-    this.handleImpacts();
+    this.vehicleEffects(dt);
+    this.knocks.length = 0;
+    this.props.update(dt, this.knocks);
+    for (const k of this.knocks) {
+      this.audio.knock(k.strength, k.at);
+      this.particles.emit('dust', k.at, 2, 1, undefined, 0.8);
+    }
+    this.particles.update(dt);
     if (!this.driving) this.checkPlayerHitByCars();
     this.handleWater(dt);
 
@@ -844,14 +1028,20 @@ export class Game implements StoryHost {
     this.lastPos.copy(focus);
 
     this.updateCamera(dt);
+    // The reflection probe sits over the player: keep the player, their car and particles out of it.
+    this.probeHidden.length = 0;
+    this.probeHidden.push(this.player.model.root, ...this.particles.objects);
+    if (this.driving) this.probeHidden.push(this.driving.car.visual.root);
+    this.env.probeHidden = this.probeHidden;
     this.env.update(dt, focus, this.camera);
+    this.graphics.setNight(this.env.night);
     this.markers.update(dt, this.camera.position);
     this.updateHeadlight();
     this.updateHud(dt, target);
     this.updateAudio(dt);
     const tRender = performance.now();
     this.simMs = this.simMs * 0.9 + (tRender - now) * 0.1;
-    this.renderer.render(this.scene, this.camera);
+    this.graphics.render();
     this.renderMs = this.renderMs * 0.9 + (performance.now() - tRender) * 0.1;
   }
 
@@ -861,7 +1051,7 @@ export class Game implements StoryHost {
     const lookY = this.phone.open || this.menus.open ? 0 : input.lookY;
     if (this.driving) {
       const car = this.driving.car;
-      this.rig.update(dt, car.position, lookX, lookY, { heading: car.heading, speed: car.speed, lookBehind: input.isDown('lookBehind'), reset: input.pressed('cameraReset') });
+      this.rig.update(dt, car.renderPosition, lookX, lookY, { heading: car.heading, speed: car.speed, lookBehind: input.isDown('lookBehind'), reset: input.pressed('cameraReset') });
     } else {
       if (input.pressed('cameraReset')) this.rig.snapBehind(this.player.facing);
       this.rig.update(dt, this.player.position, lookX, lookY);
@@ -924,13 +1114,80 @@ export class Game implements StoryHost {
   // Gameplay rules
   // ------------------------------------------------------------------------------------------
 
+  private readonly _fx = new THREE.Vector3();
+  private readonly _fx2 = new THREE.Vector3();
+  private fxTimer = 0;
+  /** Tyre smoke when sliding, dust off-road, smoke from a wrecked engine. */
+  private vehicleEffects(dt: number) {
+    this.fxTimer -= dt;
+    if (this.fxTimer > 0) return;
+    this.fxTimer = 0.05;
+    const focus = this.playerPos();
+    for (const m of this.vehicles.cars) {
+      const car = m.car;
+      if (car.position.distanceToSquared(focus) > 120 * 120) continue;
+      const v = car.velocity;
+      const fwd = car.forward;
+      const lateral = Math.hypot(v.x - fwd.x * car.speed, v.z - fwd.z * car.speed);
+      const rightX = fwd.z, rightZ = -fwd.x;
+      const rear = this._fx.copy(car.position).addScaledVector(fwd, -1.5);
+      rear.y = terrainHeight(rear.x, rear.z) + 0.25;
+      const sliding = (lateral > 3.2 && Math.abs(car.speed) > 4) || (car.handbrake > 0 && Math.abs(car.speed) > 6);
+      if (sliding) {
+        for (const sd of [-0.8, 0.8]) {
+          this._fx2.set(rear.x + rightX * sd, rear.y, rear.z + rightZ * sd);
+          this.particles.emit('smoke', this._fx2, 1, 0.8, undefined, 0.6);
+        }
+      }
+      if (Math.abs(car.speed) > 7 && !onRoad(car.position.x, car.position.z, 0.5)) {
+        this.particles.emit('dust', rear, Math.abs(car.speed) > 15 ? 2 : 1, 1.2, this._fx2.set(-fwd.x * 2, 0.6, -fwd.z * 2), 0.8);
+      }
+      if (car.health < 25) {
+        const hood = this._fx2.copy(car.position).addScaledVector(fwd, 1.4);
+        hood.y += 0.7;
+        this.particles.emit('smoke', hood, 1, 1.2, this._fx.set(0, 1.5, 0), 0.4);
+      }
+    }
+  }
+
+  private stepTimer = 0;
+  /** Footsteps paced by speed, plus jump and landing sounds. */
+  private footstepSounds(dt: number, wasGrounded: boolean, fallSpeed: number, jumpPressed: boolean) {
+    const p = this.player;
+    if (jumpPressed && wasGrounded && !p.grounded) this.audio.jump();
+    if (!wasGrounded && p.grounded && fallSpeed > 3) {
+      this.audio.land(fallSpeed);
+      this._fx.copy(p.position);
+      this._fx.y -= 0.85;
+      this.particles.emit('dust', this._fx, 4 + fallSpeed * 0.5, 1.6, undefined, 1);
+      this.rig.addTrauma(clamp((fallSpeed - 6) / 20, 0, 0.4));
+    }
+    const v = Math.hypot(p.velocity.x, p.velocity.z);
+    if (!p.grounded || v < 0.6 || p.inWater) { this.stepTimer = 0.15; return; }
+    this.stepTimer -= dt;
+    if (this.stepTimer <= 0) {
+      this.stepTimer = clamp(0.95 / Math.sqrt(v), 0.26, 0.6);
+      this.audio.footstep(null, v > 4 ? 0.45 : 0.28);
+    }
+  }
+
   private handleImpacts() {
     for (const m of this.vehicles.cars) {
       const car = m.car;
       if (car.impact < 5.5) continue;
+      if (car.position.distanceTo(this.playerPos()) < 90) {
+        // Sparks and grit thrown back from the point of contact.
+        const at = this._fx.copy(car.position).addScaledVector(car.forward, car.speed >= 0 ? 1.9 : -1.9);
+        at.y -= 0.1;
+        const back = this._fx2.copy(car.velocity).multiplyScalar(-0.15);
+        back.y = 1.2;
+        this.particles.emit('spark', at, 10 + car.impact * 2.5, 4 + car.impact * 0.5, back, 1.2);
+        this.particles.emit('dust', at, 4 + car.impact * 0.4, 1.5, undefined, 1);
+        if (car.impact > 12) this.particles.emit('debris', at, 6, 5, back, 1);
+      }
       if (car.isPlayerCar) {
         this.rig.addTrauma(clamp(car.impact / 25, 0.15, 0.8));
-        this.audio.crash(car.impact);
+        this.audio.crash(car.impact, car.position);
         this.jobs.impact(car.impact);
         this.peds.scare(car.position, 25);
         // What did we hit? Check nearby vehicles.
@@ -941,7 +1198,7 @@ export class Game implements StoryHost {
         }
         if (car.health <= 0) this.hud.toast('The engine is dead. Find another ride.', 'warn');
       } else if (car.position.distanceTo(this.playerPos()) < 60) {
-        this.audio.crash(car.impact * 0.5);
+        this.audio.crash(car.impact * 0.7, car.position);
       }
     }
   }
@@ -1102,6 +1359,38 @@ export class Game implements StoryHost {
       peds: this.peds.peds.length,
       prompt: (document.querySelector('.prompt:not(.hidden)') as HTMLElement | null)?.textContent ?? null,
     };
+  }
+
+  /** Story locations and chapter interaction spots (QA only). */
+  debugLocations() {
+    return { ...LOCATIONS, ...CHAPTER1_SPOTS, ...CHAPTER2_SPOTS };
+  }
+
+  /** Jump straight into a chapter, as if the earlier ones were done (QA only). */
+  debugStartChapter(n: number, flags: Record<string, string> = {}) {
+    this.runner.stop();
+    for (let i = 1; i < n; i++) if (!this.save.completed.includes(i)) this.save.completed.push(i);
+    Object.assign(this.flags, flags);
+    this.startChapter(n, null);
+  }
+
+  /** A story car's position (QA only). */
+  debugStoryCar(tag: string) {
+    const m = this.storyCars.get(tag);
+    if (!m || m.car.removed) return null;
+    return { x: m.car.position.x, z: m.car.position.z, heading: m.car.heading, speed: m.car.speed, arrived: !!m.driver?.arrived };
+  }
+
+  /** QA only: move a route-driving story car to near the end of its route. */
+  debugSkipRoute(tag: string) {
+    const m = this.storyCars.get(tag);
+    if (!m?.driver) return null;
+    const w = m.driver.skipRoute();
+    m.car.teleport(new THREE.Vector3(w.x, this.groundY(w.x, w.z) + 1, w.z), w.heading);
+    // Bring the player along (35 m behind), or a tail objective would rightly count it as lost.
+    const bx = w.x - Math.sin(w.heading) * 35, bz = w.z - Math.cos(w.heading) * 35;
+    this.debugTeleport(bx, bz, w.heading);
+    return w;
   }
 
   /** Teleport the player (or their car) for automated tests. */

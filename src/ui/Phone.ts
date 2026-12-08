@@ -4,6 +4,8 @@ import { WORLD_SIZE } from '../world/CityLayout';
 export interface PhoneHost {
   chapters(): { n: number; title: string; act: number; status: 'done' | 'current' | 'locked' | 'coming' }[];
   storyStatus(): string;
+  /** Start the next playable chapter from free roam; returns a reason if it cannot start now. */
+  playChapter(n: number): string | null;
   alignment(): { protect: number; cashout: number; expose: number };
   jobStatus(): string | null;
   canStartJob(): string | null;
@@ -15,9 +17,11 @@ export interface PhoneHost {
   save(): void;
   mapInfo(): { x: number; z: number; heading: number; objective: { x: number; z: number } | null };
   mapImage(): HTMLCanvasElement;
+  codes(): { code: string; effect: string }[];
+  runCode(code: string): string;
 }
 
-type Screen = 'home' | 'missions' | 'jobs' | 'taxi' | 'map' | 'messages';
+type Screen = 'home' | 'missions' | 'jobs' | 'taxi' | 'map' | 'messages' | 'codes';
 
 /**
  * Mara's phone: missions, courier jobs, taxi fast-travel, a city map, messages and saving.
@@ -90,7 +94,7 @@ export class Phone {
   private render() {
     this.body.innerHTML = '';
     const h = this.host;
-    const titles: Record<Screen, string> = { home: 'Harbor Vale', missions: 'Story', jobs: 'Courier Jobs', taxi: 'Vale Cabs', map: 'Map', messages: 'Messages' };
+    const titles: Record<Screen, string> = { home: 'Harbor Vale', missions: 'Story', jobs: 'Courier Jobs', taxi: 'Bhiwadi Cabs', map: 'Map', messages: 'Messages', codes: 'Codes' };
     this.titleEl.textContent = titles[this.screen];
     switch (this.screen) {
       case 'home':
@@ -100,14 +104,37 @@ export class Phone {
         this.button('🗺 Map', 'Full city map', () => this.go('map'));
         this.button('✉ Messages', `${h.messages().length} message${h.messages().length === 1 ? '' : 's'}`, () => this.go('messages'));
         this.button('💾 Save game', 'Saves to this browser', () => { h.save(); this.close(); });
+        this.button('🔑 Codes', 'Cheat codes', () => this.go('codes'));
         break;
+      case 'codes': {
+        const wrap = document.createElement('div');
+        wrap.className = 'phone-note';
+        wrap.innerHTML = '<input class="phone-code" type="text" placeholder="Type a code" autocomplete="off" spellcheck="false" maxlength="20">';
+        this.body.appendChild(wrap);
+        const inp = wrap.querySelector('input')!;
+        this.button('Apply code', '', () => {
+          this.note(h.runCode(inp.value));
+          inp.value = '';
+        });
+        const table = document.createElement('table');
+        table.className = 'codes-list';
+        table.innerHTML = h.codes().map((c) => `<tr><td>${c.code}</td><td>${c.effect}</td></tr>`).join('');
+        this.body.appendChild(table);
+        this.button('← Back', '', () => this.go('home'));
+        break;
+      }
       case 'missions': {
         const a = h.alignment();
         this.note(`<b>Now:</b> ${h.storyStatus()}<br><span class="align">Protect ${a.protect} · Cash out ${a.cashout} · Expose ${a.expose}</span>`);
         for (const c of h.chapters()) {
           const icon = c.status === 'done' ? '✔' : c.status === 'current' ? '▶' : c.status === 'coming' ? '…' : '🔒';
           const label = c.status === 'coming' ? 'Coming in a later build' : c.status === 'locked' ? 'Locked' : c.status === 'done' ? 'Complete' : 'In progress';
-          this.button(`${icon} ${c.n}. ${c.title}`, `Act ${c.act} · ${label}`, () => {}, c.status !== 'current' && c.status !== 'done');
+          this.button(`${icon} ${c.n}. ${c.title}`, `Act ${c.act} · ${label}`, () => {
+            if (c.status !== 'current') return;
+            const err = h.playChapter(c.n);
+            if (err) this.note(`<span class="warn">${err}</span>`);
+            else this.close();
+          }, c.status !== 'current' && c.status !== 'done');
         }
         this.button('← Back', '', () => this.go('home'));
         break;

@@ -76,6 +76,8 @@ export class Input {
 
   constructor(canvas: HTMLCanvasElement) {
     window.addEventListener('keydown', (e) => {
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.code === 'Tab') e.preventDefault();
       if (KEY_BINDINGS[e.code] && e.code !== 'Escape' && document.activeElement?.tagName !== 'INPUT') e.preventDefault();
       if (!this.keys.has(e.code)) for (const a of KEY_BINDINGS[e.code] ?? []) this.queued.add(a);

@@ -1,4 +1,4 @@
-import { LOTS, ROADS, WORLD_SIZE, SEA_LEVEL, terrainHeight } from '../world/CityLayout';
+import { AREAS, BUILDINGS, ROAD_WAYS, WORLD_SIZE, buildingsNear, isIndustrial, roadsNear } from '../world/CityLayout';
 
 export interface Blip {
   x: number;
@@ -6,15 +6,30 @@ export interface Blip {
   kind: 'objective' | 'police' | 'car' | 'job' | 'home' | 'poi';
 }
 
-const MAP_RES = 1024; // pixels for the full 1600 m map
+const MAP_RES = 2048; // overview image for the phone map
 const PX = MAP_RES / WORLD_SIZE;
 
-/** Pre-renders the city once, then draws a rotating, player-centred view every frame. */
+const COL = {
+  ground: '#b9a27c',
+  industrial: '#a39684',
+  park: '#7f9a59',
+  water: '#3a6f8f',
+  house: '#d9cbb3',
+  tower: '#f2eee6',
+  shed: '#8d969c',
+  road: ['#f2c94c', '#f2c94c', '#ffffff', '#ffffff', '#ece8df', '#e4e0d6', '#cfc9bd', '#b49a73'],
+  edge: '#5b5145',
+};
+
+/**
+ * Player-centred rotating minimap drawn as vectors (real Bhiwadi streets and footprints near the
+ * player, so it stays crisp at any zoom), plus a pre-rendered overview for the phone.
+ */
 export class Minimap {
   readonly canvas: HTMLCanvasElement;
   private g: CanvasRenderingContext2D;
-  readonly base: HTMLCanvasElement;
-  zoom = 1.6; // pixels per metre on screen
+  private baseCanvas: HTMLCanvasElement | null = null;
+  zoom = 1.35; // pixels per metre on screen
   private size: number;
 
   constructor(size = 210) {
@@ -28,48 +43,45 @@ export class Minimap {
     this.canvas.style.height = `${size}px`;
     this.g = this.canvas.getContext('2d')!;
     this.g.scale(dpr, dpr);
-    this.base = Minimap.renderBase();
+  }
+
+  /** Whole-city overview (built on first use). */
+  get base(): HTMLCanvasElement {
+    if (!this.baseCanvas) this.baseCanvas = Minimap.renderBase();
+    return this.baseCanvas;
   }
 
   static renderBase(): HTMLCanvasElement {
     const c = document.createElement('canvas');
     c.width = c.height = MAP_RES;
     const g = c.getContext('2d')!;
-    const img = g.createImageData(MAP_RES, MAP_RES);
-    for (let py = 0; py < MAP_RES; py++) {
-      for (let px = 0; px < MAP_RES; px++) {
-        const x = px / PX - WORLD_SIZE / 2, z = py / PX - WORLD_SIZE / 2;
-        const h = terrainHeight(x, z);
-        let r: number, gg: number, b: number;
-        if (h < SEA_LEVEL) { r = 22; gg = 58; b = 78; }
-        else if (h < SEA_LEVEL + 1.4) { r = 168; gg = 156; b = 118; }
-        else if (Math.abs(x) < 492 && z > -292 && z < 299 && Math.abs(h) < 0.4) { r = 62; gg = 66; b = 70; }
-        else { const k = Math.min(1, h / 90); r = 52 + k * 50; gg = 74 + k * 30; b = 50 + k * 30; }
-        const i = (py * MAP_RES + px) * 4;
-        img.data[i] = r; img.data[i + 1] = gg; img.data[i + 2] = b; img.data[i + 3] = 255;
-      }
-    }
-    g.putImageData(img, 0, 0);
+    g.fillStyle = COL.ground;
+    g.fillRect(0, 0, MAP_RES, MAP_RES);
     const tx = (x: number) => (x + WORLD_SIZE / 2) * PX;
-    g.fillStyle = '#7e8287';
-    for (const l of LOTS) g.fillRect(tx(l.x - l.w / 2), tx(l.z - l.d / 2), l.w * PX, l.d * PX);
-    g.lineCap = 'round';
-    for (const r of ROADS) {
-      g.strokeStyle = r.kind === 'highway' ? '#e8c46a' : r.kind === 'pier' ? '#a08060' : '#d8d8d8';
-      g.lineWidth = r.width * PX * 0.8;
+    for (const a of AREAS) {
+      const fill = a.kind === 'industrial' ? COL.industrial : a.kind === 'park' || a.kind === 'pitch' ? COL.park : a.kind === 'water' ? COL.water : null;
+      if (!fill) continue;
+      g.fillStyle = fill;
       g.beginPath();
-      g.moveTo(tx(r.a.x), tx(r.a.z));
-      g.lineTo(tx(r.b.x), tx(r.b.z));
+      a.pts.forEach((p, i) => (i ? g.lineTo(tx(p.x), tx(p.z)) : g.moveTo(tx(p.x), tx(p.z))));
+      g.fill();
+    }
+    for (const b of BUILDINGS) {
+      if (b.cleared) continue;
+      g.fillStyle = b.kind === 'tower' ? COL.tower : b.kind === 'shed' ? COL.shed : COL.house;
+      g.beginPath();
+      b.pts.forEach((p, i) => (i ? g.lineTo(tx(p.x), tx(p.z)) : g.moveTo(tx(p.x), tx(p.z))));
+      g.fill();
+    }
+    g.lineCap = g.lineJoin = 'round';
+    const order = [...ROAD_WAYS].sort((a, b) => b.cls - a.cls);
+    for (const w of order) {
+      g.strokeStyle = COL.road[w.cls] ?? '#ddd';
+      g.lineWidth = Math.max(1.5, w.width * PX * 1.4);
+      g.beginPath();
+      w.pts.forEach((p, i) => (i ? g.lineTo(tx(p.x), tx(p.z)) : g.moveTo(tx(p.x), tx(p.z))));
       g.stroke();
     }
-    g.fillStyle = '#ffffff';
-    g.font = 'bold 7px "Trebuchet MS", sans-serif';
-    g.textAlign = 'center';
-    for (const [label, x, z] of [['DOWNTOWN', 0, -100], ['HARBOR', 120, 250], ['HILLCREST', 0, -580], ['AIRFIELD', 640, 60], ['GULL ROCK', 430, 700], ['WESTSIDE', -300, 40]] as const) {
-      g.globalAlpha = 0.45;
-      g.fillText(label, tx(x), tx(z));
-    }
-    g.globalAlpha = 1;
     return c;
   }
 
@@ -77,27 +89,61 @@ export class Minimap {
     const g = this.g;
     const s = this.size;
     const half = s / 2;
+    const k = this.zoom;
+    const radius = (half / k) * 1.45;
     g.clearRect(0, 0, s, s);
     g.save();
     g.beginPath();
     g.arc(half, half, half - 2, 0, Math.PI * 2);
     g.clip();
-    g.fillStyle = '#16384a';
+    g.fillStyle = isIndustrial(px, pz) ? COL.industrial : COL.ground;
     g.fillRect(0, 0, s, s);
-    // Rotate so the camera's view direction (-sin yaw, -cos yaw) points up the screen.
+    // Rotate so the camera's view direction points up the screen.
     const rot = camYaw;
     g.translate(half, half);
     g.rotate(rot);
-    const k = this.zoom / PX;
     g.scale(k, k);
-    g.translate(-(px + WORLD_SIZE / 2) * PX, -(pz + WORLD_SIZE / 2) * PX);
-    g.drawImage(this.base, 0, 0);
+    g.translate(-px, -pz);
+
+    for (const a of AREAS) {
+      if (a.maxX < px - radius || a.minX > px + radius || a.maxZ < pz - radius || a.minZ > pz + radius) continue;
+      const fill = a.kind === 'park' || a.kind === 'pitch' ? COL.park : a.kind === 'water' ? COL.water : null;
+      if (!fill) continue;
+      g.fillStyle = fill;
+      g.beginPath();
+      a.pts.forEach((p, i) => (i ? g.lineTo(p.x, p.z) : g.moveTo(p.x, p.z)));
+      g.fill();
+    }
+    g.lineWidth = 0.6;
+    g.strokeStyle = COL.edge;
+    for (const b of buildingsNear(px, pz, radius)) {
+      if (b.cleared) continue;
+      g.fillStyle = b.kind === 'tower' ? COL.tower : b.kind === 'shed' ? COL.shed : COL.house;
+      g.beginPath();
+      b.pts.forEach((p, i) => (i ? g.lineTo(p.x, p.z) : g.moveTo(p.x, p.z)));
+      g.closePath();
+      g.fill();
+      g.stroke();
+    }
+    g.lineCap = 'round';
+    const segs = roadsNear(px, pz, radius).sort((a, b) => b.cls - a.cls);
+    // Dark outline first, then the fill, so junctions read cleanly.
+    for (const pass of [0, 1]) {
+      for (const r of segs) {
+        g.strokeStyle = pass === 0 ? 'rgba(40,34,28,0.55)' : COL.road[r.cls] ?? '#ddd';
+        g.lineWidth = r.width * (pass === 0 ? 1.25 : 1) + (pass === 0 ? 1.2 : 0);
+        g.beginPath();
+        g.moveTo(r.a.x, r.a.z);
+        g.lineTo(r.b.x, r.b.z);
+        g.stroke();
+      }
+    }
     g.restore();
 
     // Blips (clamped to the edge when off-map).
     const cos = Math.cos(rot), sin = Math.sin(rot);
     for (const b of blips) {
-      const dx = (b.x - px) * this.zoom, dz = (b.z - pz) * this.zoom;
+      const dx = (b.x - px) * k, dz = (b.z - pz) * k;
       let sx = dx * cos - dz * sin, sy = dx * sin + dz * cos;
       const r = Math.hypot(sx, sy);
       const edge = half - 12;
@@ -105,12 +151,11 @@ export class Minimap {
       if (clamped) { sx *= edge / r; sy *= edge / r; }
       if (b.kind === 'police' && Math.floor(time * 6) % 2) g.fillStyle = '#ff3b3b';
       else if (b.kind === 'police') g.fillStyle = '#3b7bff';
-      else g.fillStyle = b.kind === 'objective' ? '#ffd23f' : b.kind === 'job' ? '#6bdc8c' : b.kind === 'home' ? '#67d1c9' : b.kind === 'car' ? '#c7ced6' : '#ffffff';
+      else g.fillStyle = b.kind === 'objective' ? '#ffd23f' : b.kind === 'job' ? '#2fbf62' : b.kind === 'home' ? '#1fa59c' : b.kind === 'car' ? '#5d6670' : '#ffffff';
       g.strokeStyle = '#0b1a24';
       g.lineWidth = 2;
       g.beginPath();
       if (b.kind === 'objective' || b.kind === 'job') {
-        // Diamond: shape plus colour, readable for colour-blind players.
         const d = clamped ? 6 : 8;
         g.moveTo(half + sx, half + sy - d); g.lineTo(half + sx + d, half + sy); g.lineTo(half + sx, half + sy + d); g.lineTo(half + sx - d, half + sy); g.closePath();
       } else if (b.kind === 'home') {
@@ -122,7 +167,7 @@ export class Minimap {
       g.stroke();
     }
 
-    // Player arrow (points in facing direction relative to the rotated map).
+    // Player arrow.
     g.save();
     g.translate(half, half);
     g.rotate(rot - heading + Math.PI);
@@ -137,10 +182,12 @@ export class Minimap {
     // North marker.
     const north = { x: Math.sin(rot) * (half - 10), y: -Math.cos(rot) * (half - 10) };
     g.fillStyle = '#ffd23f';
+    g.strokeStyle = '#0b1a24';
+    g.lineWidth = 3;
     g.font = 'bold 12px "Trebuchet MS", sans-serif';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
+    g.strokeText('N', half + north.x, half + north.y);
     g.fillText('N', half + north.x, half + north.y);
   }
 }
-

@@ -1,15 +1,19 @@
 import * as THREE from 'three';
-import { rng } from '../core/math';
+import { rng, wrapAngle } from '../core/math';
 import { LAYER_DEBRIS, type Physics } from '../physics/Physics';
-import { Humanoid } from '../player/Humanoid';
-import { WALK_LOOPS, terrainHeight, type WalkLoop } from '../world/CityLayout';
+import { Humanoid, type HumanoidLook } from '../player/Humanoid';
+import { ROADS, roadsNear, terrainHeight, type RoadSegment, type Vec2 } from '../world/CityLayout';
 import type { Car } from '../vehicles/Car';
 
 interface Ped {
   model: Humanoid;
-  loop: WalkLoop;
-  t: number;
-  dir: number;
+  seg: RoadSegment;
+  /** Walking from a to b (true) or b to a. */
+  fwd: boolean;
+  /** Metres along the segment from its start in walking direction. */
+  s: number;
+  /** -1 left / +1 right of the walking direction. */
+  side: number;
   speed: number;
   flee: number;
   state: 'walk' | 'ragdoll';
@@ -18,25 +22,52 @@ interface Ped {
   position: THREE.Vector3;
 }
 
-const LOOKS = [
-  { skin: 0xf1c27d, top: 0xb03a2e, bottom: 0x34495e, hair: 0x3b2314 },
-  { skin: 0x8d5524, top: 0xf4d03f, bottom: 0x1c2833, hair: 0x111111 },
-  { skin: 0xe0ac69, top: 0x5dade2, bottom: 0x7b7d7d, hair: 0x6e2c00, hat: 0x1b4f72 },
-  { skin: 0xc68642, top: 0xecf0f1, bottom: 0x2e4053, hair: 0x1b1b1b },
-  { skin: 0xffdbac, top: 0x7d3c98, bottom: 0x212f3d, hair: 0xd4ac0d },
-  { skin: 0x6b4226, top: 0x229954, bottom: 0x4d5656, hair: 0x0b0b0b, hat: 0xc0392b },
-];
+const endKey = (v: Vec2) => `${v.x},${v.z}`;
+let adjacency: Map<string, RoadSegment[]> | null = null;
+function segmentsAt(v: Vec2) {
+  if (!adjacency) {
+    adjacency = new Map();
+    for (const r of ROADS) {
+      if (r.cls >= 7) continue;
+      for (const e of [r.a, r.b]) {
+        const k = endKey(e);
+        let l = adjacency.get(k);
+        if (!l) adjacency.set(k, (l = []));
+        l.push(r);
+      }
+    }
+  }
+  return adjacency.get(endKey(v)) ?? [];
+}
 
-function perimeterPoint(l: WalkLoop, t: number, out: THREE.Vector3) {
-  const w = l.x1 - l.x0, d = l.z1 - l.z0, p = 2 * (w + d);
-  let s = ((t % p) + p) % p;
-  if (s < w) out.set(l.x0 + s, 0, l.z0);
-  else if ((s -= w) < d) out.set(l.x1, 0, l.z0 + s);
-  else if ((s -= d) < w) out.set(l.x1 - s, 0, l.z1);
-  else { s -= w; out.set(l.x0, 0, l.z1 - s); }
+/** Walking line offset from the centreline: on the footpath for bigger roads, at the edge otherwise. */
+const walkOffset = (r: RoadSegment) => r.width / 2 + (r.cls <= 4 ? 1.9 : 0.75);
+
+function pedPoint(p: Ped, s: number, out: THREE.Vector3) {
+  const r = p.seg;
+  const a = p.fwd ? r.a : r.b, b = p.fwd ? r.b : r.a;
+  const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz) || 1;
+  const ux = dx / len, uz = dz / len;
+  const t = Math.min(len, Math.max(0, s));
+  const off = walkOffset(r) * p.side;
+  // Right of travel is (-uz, ux).
+  out.set(a.x + ux * t - uz * off, 0, a.z + uz * t + ux * off);
   out.y = terrainHeight(out.x, out.z);
   return out;
 }
+
+const segLen = (r: RoadSegment) => Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z);
+
+const LOOKS: HumanoidLook[] = [
+  { body: 'man', skin: 0, top: 0xb03a2e, bottom: 0x34495e, hair: 0, shoes: 0x222222 },
+  { body: 'man', skin: 0, top: 0xf4d03f, bottom: 0x1c2833, hair: 0, shoes: 0x5d4037 },
+  { body: 'man', skin: 0, top: 0x5dade2, bottom: 0x7b7d7d, hair: 0, hat: 0x1b4f72 },
+  { body: 'man', skin: 0, top: 0xecf0f1, bottom: 0x2e4053, hair: 0 },
+  { body: 'man', skin: 0, top: 0x229954, bottom: 0x4d5656, hair: 0, hat: 0xc0392b },
+  { body: 'woman', skin: 0, top: 0xffffff, bottom: 0, hair: 0 },
+  { body: 'woman', skin: 0, top: 0xf5b7b1, bottom: 0, hair: 0 },
+  { body: 'woman', skin: 0, top: 0xaed6f1, bottom: 0, hair: 0 },
+];
 
 /**
  * Sidewalk pedestrians around the player. When hit by a car they become Jolt rigid bodies
@@ -52,21 +83,38 @@ export class Pedestrians {
   constructor(private physics: Physics, private scene: THREE.Scene) {}
 
   private spawn(focus: THREE.Vector3) {
-    const near = WALK_LOOPS.filter((l) => {
-      const cx = (l.x0 + l.x1) / 2, cz = (l.z0 + l.z1) / 2;
-      const d = Math.hypot(cx - focus.x, cz - focus.z);
-      return d < 200;
-    });
-    if (!near.length) return;
-    const loop = near[Math.floor(this.r() * near.length)];
-    const p = 2 * (loop.x1 - loop.x0 + loop.z1 - loop.z0);
-    const t = this.r() * p;
-    const pos = perimeterPoint(loop, t, new THREE.Vector3());
-    const d = pos.distanceTo(focus);
+    const segs = roadsNear(focus.x, focus.z, 170).filter((r) => r.cls < 7 && segLen(r) > 6);
+    if (!segs.length) return;
+    const seg = segs[Math.floor(this.r() * segs.length)];
+    const p: Ped = {
+      model: null as unknown as Humanoid, seg, fwd: this.r() < 0.5, s: this.r() * segLen(seg), side: this.r() < 0.5 ? 1 : -1,
+      speed: 1.1 + this.r() * 0.5, flee: 0, state: 'walk', ragdollTime: 0, position: new THREE.Vector3(),
+    };
+    pedPoint(p, p.s, p.position);
+    const d = p.position.distanceTo(focus);
     if (d < 45 || d > 170) return;
-    const model = new Humanoid(LOOKS[Math.floor(this.r() * LOOKS.length)]);
-    this.scene.add(model.root);
-    this.peds.push({ model, loop, t, dir: this.r() < 0.5 ? 1 : -1, speed: 1.2 + this.r() * 0.6, flee: 0, state: 'walk', ragdollTime: 0, position: pos });
+    p.model = new Humanoid(LOOKS[Math.floor(this.r() * LOOKS.length)]);
+    p.model.root.position.copy(p.position);
+    this.scene.add(p.model.root);
+    this.peds.push(p);
+  }
+
+  /** At the end of a segment, continue onto a connected one (preferring the same street). */
+  private advance(p: Ped) {
+    const end = p.fwd ? p.seg.b : p.seg.a;
+    const options = segmentsAt(end).filter((r) => r !== p.seg);
+    if (!options.length) {
+      // Dead end: turn around and cross to the other side.
+      p.fwd = !p.fwd;
+      p.side = -p.side;
+      p.s = 0;
+      return;
+    }
+    const same = options.filter((r) => r.way === p.seg.way);
+    const next = same.length && this.r() < 0.7 ? same[0] : options[Math.floor(this.r() * options.length)];
+    p.fwd = next.a.x === end.x && next.a.z === end.z;
+    p.seg = next;
+    p.s = 0;
   }
 
   private removePed(p: Ped) {
@@ -114,13 +162,20 @@ export class Pedestrians {
         const run = p.flee > 0;
         p.flee -= dt;
         const sp = run ? 4.2 : p.speed;
-        p.t += p.dir * sp * dt;
-        perimeterPoint(p.loop, p.t, this.tmp);
-        perimeterPoint(p.loop, p.t + p.dir * 0.5, this.tmp2);
+        p.s += sp * dt;
+        if (p.s >= segLen(p.seg)) this.advance(p);
+        pedPoint(p, p.s, this.tmp);
+        pedPoint(p, p.s + 0.6, this.tmp2);
         p.position.copy(this.tmp);
-        p.model.root.position.copy(this.tmp);
-        p.model.root.rotation.y = Math.atan2(this.tmp2.x - this.tmp.x, this.tmp2.z - this.tmp.z);
+        // Smooth the small sideways hop where footpaths meet at junctions.
+        p.model.root.position.lerp(this.tmp, Math.min(1, dt * 6));
+        p.model.root.position.y = this.tmp.y;
+        const yaw = Math.atan2(this.tmp2.x - this.tmp.x, this.tmp2.z - this.tmp.z);
+        const cur = p.model.root.rotation.y;
+        p.model.root.rotation.y = cur + wrapAngle(yaw - cur) * Math.min(1, dt * 8);
         p.model.speed01 = run ? 0.55 : 0.15;
+        const dFocus = this.tmp.distanceTo(focus);
+        p.model.lodSkip = dFocus > 70 ? 1 / 10 : dFocus > 35 ? 1 / 20 : 0;
         p.model.update(dt);
 
         // Car hits.

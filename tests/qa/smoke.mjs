@@ -1,5 +1,5 @@
 /**
- * Harbor Vale browser QA: boots the game, plays Chapter 1 start to finish through the real
+ * Harbor Vale (Bhiwadi) browser QA: boots the game, plays Chapter 1 start to finish through the real
  * input path (keyboard), and checks systems along the way. Uses test teleports (?qa=1) only to
  * skip long drives; every objective is still completed by the game's own rules.
  *
@@ -79,6 +79,10 @@ try {
   await wait(1500);
   let s = await S();
   check('boots to title screen', s.state === 'title');
+  const L = await page.evaluate(() => window.__harborVale.debugLocations());
+  /** A point on the road `back` metres before a location, in its lane, facing along the road. */
+  const approach = (l, back) => [l.carX - Math.sin(l.heading) * back, l.carZ - Math.cos(l.heading) * back, l.heading];
+  const courier = () => page.evaluate(() => { const c = window.__harborVale.vehicles.cars.find((c) => c.car.tag === 'courier').car; return [c.position.x, c.position.z]; });
   await shot('01-title');
 
   await page.click('text=New game');
@@ -105,7 +109,8 @@ try {
   await until((s) => s.onGround, 8000);
 
   // Walk to the car and get in.
-  await tp(-282, -45.4, Math.PI / 2);
+  let cp = await courier();
+  await tp(cp[0] + L.depot.nx * 2.2, cp[1] + L.depot.nz * 2.2, Math.atan2(-L.depot.nx, -L.depot.nz));
   s = await until((s) => !!s.prompt, 8000);
   check('enter prompt near car', (s.prompt ?? '').length > 0, s.prompt);
   await press('KeyE');
@@ -125,37 +130,42 @@ try {
   check('objective: drive to warehouse', (s.objective ?? '').includes('Saltmarket'), s.objective);
 
   // Drive to the warehouse (teleport the car most of the way, finish under our own power).
-  await tp(-60, 194, 0);
-  s = await holdUntil(['KeyW'], (s) => (s.objective ?? '').includes('Collect'), 20000);
-  await holdUntil(['KeyS'], (s) => Math.abs(s.driving?.speed ?? 0) < 1, 15000);
-  check('arrived at warehouse', (s.objective ?? '').includes('Collect'), s.objective);
+  await tp(...approach(L.warehouse, 22));
+  s = await holdUntil(['KeyW'], (s) => (s.objective ?? '').includes('Collect'), 90000);
+  s = await holdUntil(['KeyS'], (s) => Math.abs(s.driving?.speed ?? 0) < 1, 15000);
+  const wd = await page.evaluate(() => { const p = window.__harborVale.driving.car.position; return [p.x, p.z]; });
+  check('arrived at warehouse', (s.objective ?? '').includes('Collect'), `${s.objective} (car ${Math.hypot(wd[0] - L.warehouse.x, wd[1] - L.warehouse.z).toFixed(1)} m from the marker)`);
   await press('KeyE');
   s = await until((s) => !s.driving, 8000);
   check('exit car', !s.driving);
-  await tp(-60, 224, Math.PI);
+  await tp(L.warehouseDock.x - L.warehouse.nx * 0.6, L.warehouseDock.z - L.warehouse.nz * 0.6, Math.atan2(L.warehouse.nx, L.warehouse.nz));
   s = await until((s) => !!s.prompt, 8000);
   check('collect prompt', (s.prompt ?? '').includes('Collect'), s.prompt);
   await press('KeyE');
   s = await until((s) => s.dialogue, 10000);
   await shot('04-warehouse');
   await talkThrough();
-  s = await until((s) => (s.objective ?? '').includes('Pier 7'), 20000);
-  check('timed delivery to Pier 7', (s.objective ?? '').includes('Pier 7'), s.objective);
+  s = await until((s) => (s.objective ?? '').includes('Bay 7'), 20000);
+  check('timed delivery to Bay 7', (s.objective ?? '').includes('Bay 7'), s.objective);
 
   // Walk back to the car (parked at the kerb) and deliver.
-  const courierPos = await page.evaluate(() => { const c = window.__harborVale.vehicles.cars.find((c) => c.car.tag === 'courier').car; return [c.position.x, c.position.z]; });
-  await tp(courierPos[0], courierPos[1] - 2.2, 0);
-  await until((s) => !!s.prompt, 8000);
+  cp = await courier();
+  // A passing traffic car can be the nearest one for a moment: only press E on the hatchback's prompt.
+  for (let i = 0; i < 4; i++) {
+    await tp(cp[0] + L.warehouse.nx * 2.2, cp[1] + L.warehouse.nz * 2.2, Math.atan2(-L.warehouse.nx, -L.warehouse.nz));
+    s = await until((s) => (s.prompt ?? '').startsWith('Drive the'), 6000);
+    if ((s.prompt ?? '').startsWith('Drive the')) break;
+  }
   await press('KeyE');
   s = await until((s) => !!s.driving, 8000);
   check('back in the car with the case', s.driving?.tag === 'courier');
-  await tp(240, 326, 0);
-  s = await holdUntil(['KeyW'], (s) => (s.objective ?? '').includes('clerk'), 30000);
+  await tp(...approach(L.pier7, 22));
+  s = await holdUntil(['KeyW'], (s) => (s.objective ?? '').includes('clerk'), 90000);
   await holdUntil(['KeyS'], (s) => Math.abs(s.driving?.speed ?? 0) < 1, 15000);
-  check('reached Pier 7', (s.objective ?? '').includes('clerk'), s.objective);
+  check('reached Bay 7', (s.objective ?? '').includes('clerk'), s.objective);
   await press('KeyE');
   await until((s) => !s.driving, 8000);
-  await tp(243, 359, 0);
+  await tp(L.pier7Clerk.x - L.pier7.nx * 0.5, L.pier7Clerk.z - L.pier7.nz * 0.5, Math.atan2(L.pier7.nx, L.pier7.nz));
   await until((s) => !!s.prompt, 8000);
   await press('KeyE');
   s = await until((s) => s.dialogue, 10000);
@@ -180,10 +190,10 @@ try {
   check('choice recorded', s.flags.c1 === expected, JSON.stringify(s.flags));
 
   if (CHOICE === '1') {
-    s = await until((s) => (s.objective ?? '').includes('Cannery'), 20000);
-    await tp(420, 212, Math.PI);
+    s = await until((s) => (s.objective ?? '').includes('Dye Works'), 20000);
+    await tp(L.cannery.x, L.cannery.z, L.cannery.heading);
     s = await until((s) => (s.objective ?? '').includes('Leave'), 20000);
-    await tp(420, 225, Math.PI);
+    await tp(L.canneryDock.x - L.cannery.nx * 0.6, L.canneryDock.z - L.cannery.nz * 0.6, Math.atan2(L.cannery.nx, L.cannery.nz));
     await until((s) => !!s.prompt, 8000);
     await press('KeyE');
   }
@@ -194,15 +204,15 @@ try {
   check('police units dispatched', s.police > 0, `units=${s.police}`);
   await shot('06-wanted');
 
-  // Lose them: hide up in the hills out of sight and wait for the stars to fade.
-  await tp(-560, -600, 0);
-  s = await until((s) => s.stars === 0, 400000, 1000);
+  // Lose them: hide out on the empty edge of town and wait for the stars to fade.
+  await tp(-1880, 1880, 0);
+  s = await until((s) => s.stars === 0, 900000, 2000);
   check('lost the police', s.stars === 0, `stars=${s.stars}`);
 
   if (CHOICE !== '1') {
     s = await until((s) => (s.objective ?? '').includes('depot'), 20000);
     check('objective: return case to depot', (s.objective ?? '').includes('depot'), s.objective);
-    await tp(-300, -56, 0);
+    await tp(L.depot.x, L.depot.z, 0);
     s = await until((s) => s.dialogue, 20000);
     await talkThrough();
   }
@@ -210,7 +220,7 @@ try {
   check('objective: head home', (s.objective ?? '').includes('home'), s.objective);
   const cashBeforeHome = s.cash;
   check('got paid', cashBeforeHome > 120, `$${cashBeforeHome}`);
-  await tp(-100, -508, Math.PI);
+  await tp(L.apartment.x, L.apartment.z, 0);
   s = await until((s) => s.dialogue, 20000);
   await talkThrough();
   s = await until((s) => s.state === 'complete', 20000);

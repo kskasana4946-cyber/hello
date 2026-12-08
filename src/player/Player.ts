@@ -34,6 +34,8 @@ export class Player {
   private sinceStamina = 10;
   private coyote = 0;
   private jumpBuffer = 0;
+  /** Jump height multiplier (cheat). */
+  jumpBoost = 1;
 
   private character: InstanceType<J['CharacterVirtual']>;
   private updateSettings: InstanceType<J['ExtendedUpdateSettings']>;
@@ -61,7 +63,7 @@ export class Player {
     this.updateSettings.mStickToFloorStepDown = new P.Vec3(0, -0.5, 0);
     this.updateSettings.mWalkStairsStepUp = new P.Vec3(0, 0.4, 0);
 
-    this.model = new Humanoid({ skin: 0xc68a63, top: 0x2a8c8c, bottom: 0x2b2f3a, hair: 0x2a1a12, shoes: 0xf2b544, bag: true });
+    this.model = new Humanoid({ body: 'woman', skin: 0xc68a63, top: 0xffffff, bottom: 0x2b2f3a, hair: 0x2a1a12, shoes: 0xf2b544, bag: true });
     scene.add(this.model.root);
     this.position.copy(spawn);
     this.lastSafe.copy(spawn);
@@ -155,7 +157,7 @@ export class Player {
     }
 
     if (this.jumpBuffer > 0 && this.coyote > 0 && this.knockdown <= 0 && this.stamina > 5 && !inWater) {
-      this.velocity.y = 5.4;
+      this.velocity.y = 5.4 * this.jumpBoost;
       this.stamina -= 6;
       this.jumpBuffer = 0;
       this.coyote = 0;

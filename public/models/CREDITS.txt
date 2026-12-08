@@ -1,0 +1,15 @@
+Models in this folder
+=====================
+
+Woman.glb, Man.glb, Officer.glb
+  Sample character models distributed with the three.js examples (Mixamo characters and a
+  Ready Player Me avatar). Animations are retargeted at load time.
+
+CarConcept.glb  ("Car Concept", Khronos glTF Sample Assets)
+  © 2024 Darmstadt Graphics Group GmbH. Creative Commons Attribution 4.0 International.
+  Based on a public-domain (CC0) model by Unity Fan.
+  https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept
+
+TrafficCone.glb  ("Traffic Cone", Khronos glTF Sample Assets)
+  © 2024 hinndia. Creative Commons Attribution 4.0 International.
+  https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/TrafficCone

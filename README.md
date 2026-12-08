@@ -2,22 +2,42 @@
 
 An original open-world action game for the browser, built with **Three.js** and **Jolt Physics**.
 
-You play **Mara Quinn**, a freelance courier in the coastal city of Harbor Vale. A triple-rate rush job
-puts a sealed case in her hands that nobody admits ordering, and pulls her into a smuggling ring.
+You play **Mara Quinn**, a freelance courier in **Bhiwadi, Rajasthan**. A triple-rate rush job puts a
+sealed case in her hands that nobody admits ordering, and pulls her into a smuggling ring.
 
-> This is the **first playable vertical slice**: the open world, driving, on-foot movement, police
-> attention, HUD, phone, courier jobs, and **Chapter 1, “Wrong Package”**, playable start to finish.
+The city is built from **real map data**: Bhiwadi's actual street network and land use from
+OpenStreetMap, and about 7,000 building footprints traced from satellite imagery (Microsoft's open
+building footprints). Building heights are estimated, because neither source records them.
 
-## Run it
+> Playable now: the open world, driving (traffic keeps left), on-foot movement with realistic animated
+> people, police attention, HUD, phone, courier jobs, cheat codes, a graphics settings menu, and
+> **Chapter 1, “Wrong Package”** and **Chapter 2, “Night Shift”**, start to finish.
+
+## Run it locally
+
+You need [Node.js](https://nodejs.org) 18 or newer.
+
+**Quickest:** double-click `play.bat` (Windows) or run `./play.sh` (macOS / Linux). It installs
+the dependencies the first time and opens the game in your browser. Or by hand:
 
 ```bash
 npm install
-npm run dev        # http://localhost:5173
-npm run build      # type-check (tsc --noEmit) + production build into dist/
-npm run preview    # serve dist/
+npm run dev        # open http://localhost:5173
 ```
 
-Requires a browser with WebGL2 and WebAssembly (current Chrome, Edge, Firefox, Safari).
+Other commands:
+
+```bash
+npm run build      # type-check (tsc --noEmit) + production build into dist/
+npm run preview    # serve the built game from dist/ (http://localhost:4173)
+```
+
+`dist/` is a static site: any static web server works (`npx serve dist`, or
+`python3 -m http.server 8080 --directory dist` then open http://localhost:8080). Opening `dist/index.html`
+straight from disk does **not** work, because browsers block WebAssembly and modules on `file://`.
+
+Requires a browser with WebGL2 and WebAssembly (current Chrome, Edge, Firefox, Safari). On slower
+machines or phones, pick **Settings → Graphics → Low or Medium**.
 
 ## Controls
 
@@ -34,22 +54,53 @@ Requires a browser with WebGL2 and WebAssembly (current Chrome, Edge, Firefox, S
 | Pause | Esc | Start | ❚❚ |
 | Dialogue choices | 1 2 3, or arrows + Enter | D-pad + A | Tap |
 | Mute | M | | |
+| Cheat codes | ` (key left of 1) | | 📱 → Codes |
+
+## Graphics settings
+
+Settings → Graphics has presets (**Low, Medium, High, Ultra**) chosen automatically for your device,
+plus individual controls: resolution scale, shadow quality, draw distance, anti-aliasing (off / FXAA /
+SMAA / MSAA), **reflections** (sky only / low / high live city reflections), bloom, ambient occlusion,
+colour grading, traffic and crowd density, an FPS limit and an FPS counter.
+
+## Cheat codes
+
+Press **`** during play, type a code, press Enter (or use the phone's **Codes** app on touch screens).
+
+| Code | Effect |
+| --- | --- |
+| PAISAVASOOL | +$5,000 |
+| CHAIBREAK | Full health and stamina |
+| THANDARAHO | Clear wanted level |
+| JUGAAD | Repair and right your car |
+| SAWAARI / GAADIBULAO / SIRENWALI | Spawn a coupe / van / patrol car |
+| BAARISH / AANDHI / SAAFMAUSAM | Rain / dust storm / clear skies |
+| RAATKO / SUBAHHO | Jump to 22:00 / 07:00 |
+| UDAAN | Moon jump (toggle) |
+| KHALISADAK / BHEEDBHAAD | Empty streets / rush-hour crowds (toggle) |
+| TOOFAN | Turbo engine (toggle) |
 
 ## What is in the slice
 
-- **World:** a 1.6 km × 1.6 km city: downtown towers, Westside, the harbour with three drivable piers,
-  container stacks and a gantry crane, the Hillcrest plateau up a hill road, a ring highway, Vale
-  Airfield, and Gull Rock island with a lighthouse (visible; the boat comes later).
+- **World:** a 4 km × 4 km slice of Bhiwadi with real roads (trunk roads with medians, main roads,
+  residential lanes, service roads), the RIICO industrial area, towers, houses with rooftop water
+  tanks, shop fronts with signboards, kerbs painted black and yellow, street lights, power lines,
+  neem trees and ponds. The Aravalli foothills rise beyond the edge of the map.
 - **Day/night and weather:** a 16-minute day, procedural sky with clouds and stars, sun and moon
-  shadows, lit windows and street lamps at night, and clear / cloudy / rain / fog weather with wet roads.
+  shadows, lit windows and street lamps at night, and clear / cloudy / rain / fog weather. In rain
+  the roads and kerbs darken and puddles form that mirror the street lights and sky.
 - **Physics (Jolt):** heightfield terrain built from the same samples as the visible mesh, wheeled
   vehicles (suspension, 4-wheel drive with a limited-slip differential, anti-roll bars), a
-  `CharacterVirtual` for Mara (slopes, steps, coyote time, jump buffering), and pedestrians that
-  turn into rigid bodies when hit.
+  `CharacterVirtual` for Mara (slopes, steps, coyote time, jump buffering), pedestrians that
+  turn into rigid bodies when hit, traffic cones you can scatter, and solid trees, poles and buildings.
 - **Systems:** ambient traffic and pedestrians, a five-star police attention system with pursuit AI
   on the road graph (A*), busted / down-and-out flows, courier side jobs, a phone (story, jobs,
   taxi, map, messages, save), and versioned local saves with checkpoints.
-- **Story:** Chapter 1 with a three-way choice that feeds the three endings (Protect, Cash out, Expose).
+- **Story:** two playable chapters. Chapter 1, “Wrong Package”: a triple-rate rush job, a case nobody
+  admits ordering and a phone call with three answers. Chapter 2, “Night Shift”: a night stakeout,
+  tailing a van without being spotted, a confrontation at the warehouse and a midnight meeting at the
+  highway dhaba where the gate clerk turns out to be an inspector. Every choice feeds the three
+  endings (Protect, Cash out, Expose) and the chapter recaps.
 
 See [`docs/GDD.md`](docs/GDD.md) for the design, campaign outline and roadmap.
 
@@ -59,9 +110,10 @@ See [`docs/GDD.md`](docs/GDD.md) for the design, campaign outline and roadmap.
 src/
   core/        Game loop and orchestration, event bus, save system, math helpers
   physics/     Jolt setup, layers, queries
-  world/       City layout data, terrain, city builder, sky/weather/water, markers, textures
+  world/       Bhiwadi layout (data/bhiwadi.json), terrain, city builder, sky/weather/water, textures
+  render/      Graphics settings and post-processing
   vehicles/    Jolt wheeled vehicle + procedural car models
-  player/      CharacterVirtual controller + procedural humanoid
+  player/      CharacterVirtual controller, rigged glTF people with retargeted animation
   camera/      Third-person camera rig
   input/       Keyboard/mouse, gamepad and touch input
   ai/          Road graph, AI driver, traffic, police, pedestrians
@@ -70,6 +122,15 @@ src/
   ui/          HUD, minimap, dialogue, phone, menus
   audio/       Procedural WebAudio
 tests/qa/      Browser smoke test (Playwright)
+tools/bhiwadi/ Map data download (fetch.sh) and bake (bake.mjs) scripts
+public/models/ Character models (glTF)
+```
+
+### Rebuilding the map data
+
+```bash
+tools/bhiwadi/fetch.sh            # downloads OSM + footprints into tools/bhiwadi/raw/ (git-ignored)
+node tools/bhiwadi/bake.mjs       # writes src/world/data/bhiwadi.json
 ```
 
 ## QA
@@ -79,8 +140,39 @@ With the dev server running:
 ```bash
 npm run qa                 # plays Chapter 1 through the real input path and checks each system
 QA_CHOICE=1 npm run qa     # take Silas Crane's deal instead (2 = depot, 3 = open the case)
+npm run qa:ch2             # plays Chapter 2: stakeout, tailing the van, Teo, the police, the dhaba
 ```
 
 The test needs Playwright with Chromium available. Screenshots go to `tests/qa/out/`.
 
-All art, audio, names, places and story in this project are original.
+## Credits
+
+- Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), available under the
+  Open Database License (ODbL).
+- Building footprints: [Microsoft Global ML Building Footprints](https://github.com/microsoft/GlobalMLBuildingFootprints) (ODbL).
+- Character models: sample models from the three.js examples (Mixamo characters and a Ready Player Me
+  avatar). Animations come from the Mixamo set and are retargeted at load time.
+- Sports coupe: "Car Concept" (© 2024 Darmstadt Graphics Group GmbH, CC BY 4.0, based on a
+  public-domain model by Unity Fan) and traffic cones: "Traffic Cone" (© 2024 hinndia, CC BY 4.0),
+  both from the [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets).
+  See `public/models/CREDITS.txt`.
+- Sound effects: generated with [remarkablegames/game-sounds](https://github.com/remarkablegames/game-sounds)
+  (MIT, licence in `public/audio/`). Engine, siren, horn and ambience are synthesised live.
+
+The story, characters, code and procedural art are original.
+
+## Engine notes
+
+- **Physics:** [Jolt Physics](https://github.com/jrouwe/JoltPhysics) (WebAssembly) on a fixed 1/60 s
+  step through an accumulator (at most 4 steps a frame), with car transforms and the chase camera
+  interpolated between steps, so handling and crashes are identical at 30, 60 or 144 fps. Wheeled
+  vehicles with suspension, differentials and anti-roll bars, a character controller, ragdolls,
+  loose props (cones), and static colliders for buildings, poles and every tree trunk (trunks are
+  grouped into one static compound body per 200 m cell to keep the broad phase small).
+- **Rendering:** three.js with PBR materials and **live reflections**: a cube-map probe over the
+  player renders the real city one face per frame (every few frames on Low), is pre-filtered with
+  PMREM and becomes the scene environment, so car paint, window glass, puddles and water reflect the
+  buildings, trees, traffic and street lights actually around them. Soft shadows, car contact shadows, and an EffectComposer chain (GTAO, bloom, colour grade, FXAA / SMAA /
+  MSAA). Pooled GPU particles for sparks, tyre smoke, dust and engine smoke.
+- **Audio:** WebAudio. Positional samples through `THREE.AudioListener` / `THREE.PositionalAudio`
+  (impact volume and pitch scale with the hit), plus a synthesised engine whose pitch follows RPM.

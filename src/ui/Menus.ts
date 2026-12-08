@@ -1,10 +1,14 @@
 import type { Input } from '../input/Input';
+import { MAP_ATTRIBUTION } from '../world/CityLayout';
+import { presetSettings, type GraphicsPreset, type GraphicsSettings } from '../render/Graphics';
 
 export interface Settings {
   volume: number;
-  quality: 'high' | 'low';
   invertY: boolean;
   sensitivity: number;
+  graphics: GraphicsSettings;
+  /** Legacy (pre-graphics-menu) field, migrated on load. */
+  quality?: 'high' | 'low';
 }
 
 const CONTROLS_HTML = `
@@ -23,6 +27,7 @@ const CONTROLS_HTML = `
 <tr><td>Pause</td><td>Esc</td><td>Start</td><td>❚❚</td></tr>
 <tr><td>Dialogue choice</td><td>1 2 3 or arrows + Enter</td><td>D-pad + A</td><td>Tap</td></tr>
 <tr><td>Mute</td><td>M</td><td></td><td></td></tr>
+<tr><td>Cheat codes</td><td>&#96; (key left of 1)</td><td></td><td>📱 → Codes</td></tr>
 </table>`;
 
 type MenuItem = { label: string; action: () => void; disabled?: boolean };
@@ -89,7 +94,7 @@ export class Menus {
 
   showTitle(opts: { canContinue: boolean; onNew: () => void; onContinue: () => void; settings: Settings; onSettings: (s: Settings) => void }) {
     const html = `<h1 class="logo big">HARBOR <span>VALE</span></h1>
-      <p class="tagline">A courier. A sealed case. A city that wants it back.</p>`;
+      <p class="tagline">A courier. A sealed case. Bhiwadi wants it back.</p>`;
     const items: MenuItem[] = [];
     if (opts.canContinue) items.push({ label: 'Continue', action: opts.onContinue });
     items.push({ label: 'New game', action: opts.onNew });
@@ -97,6 +102,10 @@ export class Menus {
     items.push({ label: 'Settings', action: () => this.showSettings(opts.settings, opts.onSettings, () => this.showTitle(opts)) });
     this.show('title', html, items);
     this.backTo = null;
+    const credit = document.createElement('p');
+    credit.className = 'map-credit';
+    credit.textContent = `${MAP_ATTRIBUTION} Characters: Mixamo / Ready Player Me sample models (three.js examples). Coupe: "Car Concept" © 2024 Darmstadt Graphics Group, CC BY 4.0. Cones: "Traffic Cone" © 2024 hinndia, CC BY 4.0 (Khronos glTF Sample Assets). Sounds: remarkablegames/game-sounds (MIT).`;
+    this.panel.appendChild(credit);
   }
 
   showPause(opts: { onResume: () => void; onSave: () => void; onQuit: () => void; settings: Settings; onSettings: (s: Settings) => void }) {
@@ -118,28 +127,90 @@ export class Menus {
 
   showSettings(s: Settings, onChange: (s: Settings) => void, back: () => void) {
     const html = `<h2>Settings</h2>
-      <label class="setting">Volume <input type="range" min="0" max="1" step="0.05" value="${s.volume}" data-k="volume"></label>
-      <label class="setting">Mouse sensitivity <input type="range" min="0.4" max="2.5" step="0.1" value="${s.sensitivity}" data-k="sensitivity"></label>
-      <label class="setting">Graphics <select data-k="quality"><option value="high"${s.quality === 'high' ? ' selected' : ''}>High (shadows)</option><option value="low"${s.quality === 'low' ? ' selected' : ''}>Low (faster)</option></select></label>
-      <label class="setting">Invert camera Y <input type="checkbox" data-k="invertY"${s.invertY ? ' checked' : ''}></label>`;
+      <div class="settings-tabs"><button class="tab" data-tab="general">General</button><button class="tab" data-tab="graphics">Graphics</button></div>
+      <div class="settings-body"></div>`;
     this.show('settings', html, [{ label: 'Back', action: back }]);
     this.backTo = back;
-    this.panel.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-k]').forEach((inp) => {
-      inp.addEventListener('input', () => {
-        const k = inp.dataset.k as keyof Settings;
-        const next = { ...s };
-        if (k === 'invertY') next.invertY = (inp as HTMLInputElement).checked;
-        else if (k === 'quality') next.quality = inp.value as Settings['quality'];
-        else next[k] = parseFloat(inp.value);
-        Object.assign(s, next);
-        onChange(next);
-      });
-    });
+    const body = this.panel.querySelector<HTMLElement>('.settings-body')!;
+    const tabs = this.panel.querySelectorAll<HTMLButtonElement>('.tab');
+    const commit = (next: Settings) => {
+      Object.assign(s, next);
+      onChange({ ...s, graphics: { ...s.graphics } });
+    };
+    const sel = (k: string, value: string | number, opts: [string | number, string][]) =>
+      `<select data-g="${k}">${opts.map(([v, l]) => `<option value="${v}"${String(v) === String(value) ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
+    const chk = (k: string, on: boolean) => `<input type="checkbox" data-g="${k}"${on ? ' checked' : ''}>`;
+    const range = (k: string, v: number, min: number, max: number, step: number) => `<input type="range" data-g="${k}" min="${min}" max="${max}" step="${step}" value="${v}"><output>${k === 'drawDistance' ? Math.round(v) + ' m' : Math.round(v * 100) + '%'}</output>`;
+
+    const renderGeneral = () => {
+      body.innerHTML = `
+        <label class="setting">Volume <input type="range" min="0" max="1" step="0.05" value="${s.volume}" data-k="volume"></label>
+        <label class="setting">Camera sensitivity <input type="range" min="0.4" max="2.5" step="0.1" value="${s.sensitivity}" data-k="sensitivity"></label>
+        <label class="setting">Invert camera Y <input type="checkbox" data-k="invertY"${s.invertY ? ' checked' : ''}></label>`;
+      body.querySelectorAll<HTMLInputElement>('[data-k]').forEach((inp) =>
+        inp.addEventListener('input', () => {
+          const k = inp.dataset.k!;
+          const next = { ...s };
+          if (k === 'invertY') next.invertY = inp.checked;
+          else if (k === 'volume') next.volume = parseFloat(inp.value);
+          else if (k === 'sensitivity') next.sensitivity = parseFloat(inp.value);
+          commit(next);
+        }),
+      );
+    };
+    const renderGraphics = () => {
+      const g = s.graphics;
+      body.innerHTML = `
+        <label class="setting">Preset ${sel('preset', g.preset, [['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['ultra', 'Ultra'], ['custom', 'Custom']])}</label>
+        <label class="setting">Resolution ${range('resolution', g.resolution, 0.5, 1, 0.05)}</label>
+        <label class="setting">Shadows ${sel('shadows', g.shadows, [[0, 'Off'], [1, 'Low'], [2, 'Medium'], [3, 'High']])}</label>
+        <label class="setting">Draw distance ${range('drawDistance', g.drawDistance, 300, 2000, 50)}</label>
+        <label class="setting">Anti-aliasing ${sel('antialias', g.antialias, [['off', 'Off'], ['fxaa', 'FXAA (fast)'], ['smaa', 'SMAA (sharper)'], ['msaa', 'MSAA 4x']])}</label>
+        <label class="setting">Bloom (glow) ${chk('bloom', g.bloom)}</label>
+        <label class="setting">Reflections ${sel('reflections', g.reflections ?? 2, [[0, 'Sky only'], [1, 'Low'], [2, 'High']])}</label>
+        <label class="setting">Ambient occlusion ${chk('ambientOcclusion', g.ambientOcclusion)}</label>
+        <label class="setting">Colour grading ${chk('colorGrade', g.colorGrade)}</label>
+        <label class="setting">Traffic density ${range('traffic', g.traffic, 0.25, 1.5, 0.05)}</label>
+        <label class="setting">Crowd density ${range('crowd', g.crowd, 0.25, 1.5, 0.05)}</label>
+        <label class="setting">FPS limit ${sel('fpsCap', g.fpsCap, [[0, 'Unlimited'], [60, '60'], [30, '30']])}</label>
+        <label class="setting">Show FPS ${chk('showFps', g.showFps)}</label>`;
+      body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-g]').forEach((inp) =>
+        inp.addEventListener('input', () => {
+          const k = inp.dataset.g as keyof GraphicsSettings;
+          const before = s.graphics.preset;
+          let g2: GraphicsSettings = { ...s.graphics };
+          if (k === 'preset') {
+            const p = inp.value as GraphicsPreset;
+            g2 = p === 'custom' ? { ...g2, preset: 'custom' } : presetSettings(p, g2);
+          } else {
+            const raw = inp instanceof HTMLInputElement && inp.type === 'checkbox' ? inp.checked : inp.value;
+            const num = ['resolution', 'drawDistance', 'traffic', 'crowd', 'shadows', 'fpsCap', 'reflections'];
+            (g2 as unknown as Record<string, unknown>)[k] = num.includes(k) ? parseFloat(raw as string) : raw;
+            if (k !== 'showFps' && k !== 'fpsCap') g2.preset = 'custom';
+          }
+          commit({ ...s, graphics: g2 });
+          if (k === 'preset' || g2.preset !== before) renderGraphics();
+          else {
+            const out = inp.parentElement?.querySelector('output');
+            if (out) out.textContent = k === 'drawDistance' ? `${Math.round(g2.drawDistance)} m` : `${Math.round((g2[k] as number) * 100)}%`;
+          }
+        }),
+      );
+    };
+    const select = (t: string) => {
+      tabs.forEach((b) => b.classList.toggle('active', b.dataset.tab === t));
+      if (t === 'graphics') renderGraphics();
+      else renderGeneral();
+    };
+    tabs.forEach((b) => b.addEventListener('click', () => select(b.dataset.tab!)));
+    select('general');
   }
 
-  showComplete(opts: { chapter: number; title: string; summary: string; next: string; onContinue: () => void }) {
+  showComplete(opts: { chapter: number; title: string; summary: string; next: string; onContinue: () => void; onNext?: () => void }) {
     const html = `<div class="complete-kicker">Chapter ${opts.chapter} complete</div><h2>${opts.title}</h2><p class="complete-summary">${opts.summary}</p><p class="complete-next">${opts.next}</p>`;
-    this.show('complete', html, [{ label: 'Continue in free roam', action: opts.onContinue }]);
+    const buttons = [{ label: 'Continue in free roam', action: opts.onContinue }];
+    if (opts.onNext) buttons.unshift({ label: `Play Chapter ${opts.chapter + 1}`, action: opts.onNext });
+    this.show('complete', html, buttons);
     this.backTo = null;
   }
 

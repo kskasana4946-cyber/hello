@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Physics } from '../physics/Physics';
 import { Car, CAR_SPECS, type CarKind } from '../vehicles/Car';
-import { terrainHeight } from '../world/CityLayout';
+import { DRIVE_SIDE, roadsNear, terrainHeight } from '../world/CityLayout';
 import { Driver } from './Driver';
 import type { RoadGraph } from './RoadGraph';
 
@@ -38,17 +38,18 @@ export class VehicleManager {
     if (i >= 0) this.cars.splice(i, 1);
   }
 
-  /** Find a spawn point on a road edge in a distance band from `from`, preferably off-camera. */
-  findRoadSpawn(from: THREE.Vector3, minD: number, maxD: number, camFwd?: THREE.Vector3, allowPier = false) {
-    const nodes = this.graph.nodes;
+  /** Find a spawn point in a lane, in a distance band from `from`, preferably off-camera. */
+  findRoadSpawn(from: THREE.Vector3, minD: number, maxD: number, camFwd?: THREE.Vector3, allowLanes = false) {
+    const segs = roadsNear(from.x, from.z, maxD).filter((r) => (allowLanes || r.cls < 6) && Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z) > 8);
+    if (!segs.length) return null;
     for (let attempt = 0; attempt < 40; attempt++) {
-      const a = nodes[Math.floor(Math.random() * nodes.length)];
-      const e = a.edges[Math.floor(Math.random() * a.edges.length)];
-      if (!e || (!allowPier && e.road.kind === 'pier')) continue;
-      const b = nodes[e.to];
-      const t = 0.25 + Math.random() * 0.5;
-      const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz);
-      const x = a.x + dx * t + (-dz / len) * 3, z = a.z + dz * t + (dx / len) * 3;
+      const r = segs[Math.floor(Math.random() * segs.length)];
+      const dir = Math.random() < 0.5 ? 1 : -1;
+      const ax = dir > 0 ? r.a.x : r.b.x, az = dir > 0 ? r.a.z : r.b.z;
+      const dx = (r.b.x - r.a.x) * dir, dz = (r.b.z - r.a.z) * dir, len = Math.hypot(dx, dz);
+      const t = 0.2 + Math.random() * 0.6;
+      const lane = DRIVE_SIDE * Math.max(1.4, r.width / 4 + 0.15);
+      const x = ax + dx * t + (-dz / len) * lane, z = az + dz * t + (dx / len) * lane;
       const d = Math.hypot(x - from.x, z - from.z);
       if (d < minD || d > maxD) continue;
       if (camFwd && attempt < 30) {

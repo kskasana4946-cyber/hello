@@ -20,12 +20,40 @@ export interface CarSpec {
 export const CAR_SPECS: Record<CarKind, Omit<CarSpec, 'color'>> = {
   courier: { kind: 'courier', name: 'Quinn & Co. Hatch', mass: 1150, maxTorque: 430, maxSpeed: 44, maxSteer: 0.6, livery: 'QUINN & CO.', shape: { halfWidth: 0.88, halfHeight: 0.5, halfLength: 2.0, wheelRadius: 0.34, wheelWidth: 0.24, cabin: 'hatch' } },
   sedan: { kind: 'sedan', name: 'Marlin Sedan', mass: 1400, maxTorque: 470, maxSpeed: 46, maxSteer: 0.55, shape: { halfWidth: 0.92, halfHeight: 0.5, halfLength: 2.3, wheelRadius: 0.36, wheelWidth: 0.25, cabin: 'sedan' } },
-  police: { kind: 'police', name: 'Harbor Patrol Interceptor', mass: 1500, maxTorque: 620, maxSpeed: 52, maxSteer: 0.55, shape: { halfWidth: 0.95, halfHeight: 0.52, halfLength: 2.4, wheelRadius: 0.37, wheelWidth: 0.26, cabin: 'sedan' } },
+  police: { kind: 'police', name: 'Patrol Interceptor', mass: 1500, maxTorque: 620, maxSpeed: 52, maxSteer: 0.55, shape: { halfWidth: 0.95, halfHeight: 0.52, halfLength: 2.4, wheelRadius: 0.37, wheelWidth: 0.26, cabin: 'sedan' } },
   van: { kind: 'van', name: 'Gullwing Cargo Van', mass: 2000, maxTorque: 560, maxSpeed: 36, maxSteer: 0.5, shape: { halfWidth: 1.0, halfHeight: 0.62, halfLength: 2.5, wheelRadius: 0.38, wheelWidth: 0.27, cabin: 'van' } },
-  coupe: { kind: 'coupe', name: 'Strand GT Coupe', mass: 1250, maxTorque: 600, maxSpeed: 58, maxSteer: 0.58, shape: { halfWidth: 0.92, halfHeight: 0.42, halfLength: 2.2, wheelRadius: 0.35, wheelWidth: 0.27, cabin: 'coupe' } },
+  coupe: { kind: 'coupe', name: 'Strand GT Coupe', mass: 1250, maxTorque: 600, maxSpeed: 58, maxSteer: 0.58, shape: { halfWidth: 0.98, halfHeight: 0.42, halfLength: 2.25, wheelRadius: 0.37, wheelWidth: 0.28, cabin: 'coupe', wheelZ: 1.38, wheelX: 0.94 } },
 };
 
 type J = JoltModule;
+
+const CONTACT_GEO = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+let contactMat: THREE.MeshBasicMaterial | null = null;
+/** Shared soft rounded-rectangle shadow texture for car contact shadows. */
+function contactMaterial() {
+  if (contactMat) return contactMat;
+  const c = document.createElement('canvas');
+  c.width = 64; c.height = 128;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(64, 128);
+  for (let y = 0; y < 128; y++) {
+    for (let x = 0; x < 64; x++) {
+      // Distance outside an inner rounded box, normalised: dark core, smooth falloff to the edge.
+      const dx = Math.max(0, Math.abs(x - 31.5) / 32 - 0.55) / 0.45;
+      const dy = Math.max(0, Math.abs(y - 63.5) / 64 - 0.72) / 0.28;
+      const d = Math.min(1, Math.hypot(dx, dy));
+      const a = Math.pow(1 - d, 1.8);
+      const i = (y * 64 + x) * 4;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = 0;
+      img.data[i + 3] = Math.round(a * 255);
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  contactMat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6, color: 0x000000 });
+  contactMat.toneMapped = false;
+  return contactMat;
+}
 
 /**
  * A Jolt wheeled vehicle (VehicleConstraint + WheeledVehicleController) with arcade assists:
@@ -48,6 +76,9 @@ export class Car {
   readonly velocity = new THREE.Vector3();
   readonly forward = new THREE.Vector3(0, 0, 1);
   private prevVelocity = new THREE.Vector3();
+  /** Physics state one fixed step ago, for render interpolation. */
+  private prevPosition = new THREE.Vector3();
+  private prevQuaternion = new THREE.Quaternion();
 
   /** Signed forward speed in m/s. */
   speed = 0;
@@ -65,6 +96,7 @@ export class Car {
   /** Last impact strength (delta-v, m/s) reported this frame. */
   impact = 0;
   private steerSmoothed = 0;
+  private wheelSpin = 0;
   private lastForwardSign = 1;
   private sirenPhase = 0;
   removed = false;
@@ -93,8 +125,8 @@ export class Car {
     const vcs = new P.VehicleConstraintSettings();
     vcs.mMaxPitchRollAngle = Math.PI / 3.2;
     const wheelY = -s.halfHeight * 0.55;
-    const wheelZ = s.halfLength - s.wheelRadius - 0.22;
-    const wheelX = s.halfWidth - s.wheelWidth * 0.5;
+    const wheelZ = s.wheelZ ?? s.halfLength - s.wheelRadius - 0.22;
+    const wheelX = s.wheelX ?? s.halfWidth - s.wheelWidth * 0.5;
     const positions: [number, number, number][] = [
       [wheelX, wheelY, wheelZ], [-wheelX, wheelY, wheelZ], // front left, front right (+X is left)
       [wheelX, wheelY, -wheelZ], [-wheelX, wheelY, -wheelZ],
@@ -151,8 +183,18 @@ export class Car {
     this.wheelUp = new P.Vec3(1, 0, 0);
 
     this.visual = buildCarModel(s, spec.color, spec.kind === 'police', spec.livery);
+    // Contact shadow: a soft occlusion pad where the car meets the road. Sun shadows alone leave
+    // cars looking pasted on, especially in shade, overcast weather and at night.
+    const pad = new THREE.Mesh(CONTACT_GEO, contactMaterial());
+    pad.scale.set(s.halfWidth * 2 + 0.75, 1, s.halfLength * 2 + 0.9);
+    pad.position.y = -s.halfHeight * 0.55 - 0.26 - s.wheelRadius + 0.04;
+    pad.renderOrder = 3;
+    this.visual.root.add(pad);
     scene.add(this.visual.root);
     this.syncFromPhysics();
+    this.prevPosition.copy(this.position);
+    this.prevQuaternion.copy(this.quaternion);
+    this.interpolate(1);
   }
 
   get isPolice() {
@@ -214,6 +256,8 @@ export class Car {
   /** Read back physics state, update visuals and detect impacts. Call after the physics step. */
   postPhysics(dt: number) {
     if (this.removed) return;
+    this.prevPosition.copy(this.position);
+    this.prevQuaternion.copy(this.quaternion);
     this.syncFromPhysics();
     // Impact detection: an unexpected change in velocity beyond what gravity explains.
     const dv = this.velocity.clone().sub(this.prevVelocity);
@@ -229,7 +273,14 @@ export class Car {
       const q = t.GetQuaternion();
       const w = this.visual.wheels[i];
       w.position.set(p.GetX(), p.GetY(), p.GetZ());
-      w.quaternion.set(q.GetX(), q.GetY(), q.GetZ(), q.GetW());
+      if (this.visual.spinWheels) {
+        // Model wheels: steer the pivot about Y, roll the hub about X.
+        if (i === 0) this.wheelSpin += (this.speed * dt) / (this.visual.wheelRadius ?? 0.35);
+        w.rotation.set(0, this.constraint.GetWheel(i).GetSteerAngle(), 0);
+        w.children[0].rotation.x = this.wheelSpin;
+      } else {
+        w.quaternion.set(q.GetX(), q.GetY(), q.GetZ(), q.GetW());
+      }
     }
 
     // Lights.
@@ -253,8 +304,21 @@ export class Car {
     this.velocity.set(v.GetX(), v.GetY(), v.GetZ());
     this.forward.set(0, 0, 1).applyQuaternion(this.quaternion);
     this.speed = this.velocity.dot(this.forward);
-    this.visual.root.position.copy(this.position);
-    this.visual.root.quaternion.copy(this.quaternion);
+  }
+
+  /**
+   * Place the visual between the last two fixed physics steps (alpha 0..1), so motion stays smooth
+   * whatever the display refresh rate. The chase camera follows this interpolated position.
+   */
+  interpolate(alpha: number) {
+    if (this.removed) return;
+    this.visual.root.position.lerpVectors(this.prevPosition, this.position, alpha);
+    this.visual.root.quaternion.slerpQuaternions(this.prevQuaternion, this.quaternion, alpha);
+  }
+
+  /** Where the car is drawn this frame (interpolated). */
+  get renderPosition(): THREE.Vector3 {
+    return this.visual.root.position;
   }
 
   get heading() {
@@ -285,6 +349,9 @@ export class Car {
     this.physics.bi.ActivateBody(this.bodyId);
     this.prevVelocity.set(0, 0, 0);
     this.syncFromPhysics();
+    this.prevPosition.copy(this.position);
+    this.prevQuaternion.copy(this.quaternion);
+    this.interpolate(1);
   }
 
   /** Teleport keeping physics consistent. */

@@ -1,8 +1,9 @@
+import { PLAYER_START } from '../world/CityLayout';
 /**
  * Versioned localStorage saves with validation and a migration hook. One autosave slot plus the
  * settings blob. Saving never throws into gameplay (private mode / quota errors are reported).
  */
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 const SAVE_KEY = 'harborvale.save';
 const SETTINGS_KEY = 'harborvale.settings';
 
@@ -33,7 +34,7 @@ export function newSave(): SaveData {
     alignment: { protect: 0, cashout: 0, expose: 0 },
     cash: 120,
     hour: 9.5,
-    player: { x: -300, y: 0.1, z: -50, heading: 0 },
+    player: { x: PLAYER_START.x, y: 0.1, z: PLAYER_START.z, heading: PLAYER_START.heading },
     stats: { deliveries: 0, distanceKm: 0, busted: 0, playSeconds: 0 },
     messages: [{ from: 'Juno (Dispatch)', text: 'Morning! Big day. Swing by the depot when you are up.' }],
   };

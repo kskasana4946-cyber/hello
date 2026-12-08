@@ -40,34 +40,66 @@ export class RoadGraph {
     return best;
   }
 
-  /** A* shortest path between nodes. Returns node ids including start and goal. */
+  /** A* shortest path between nodes (binary heap). Returns node ids including start and goal. */
   path(start: number, goal: number): number[] {
     if (start === goal) return [start];
-    const h = (i: number) => Math.hypot(this.nodes[i].x - this.nodes[goal].x, this.nodes[i].z - this.nodes[goal].z);
-    const open = new Set<number>([start]);
-    const came = new Map<number, number>();
-    const g = new Map<number, number>([[start, 0]]);
-    const f = new Map<number, number>([[start, h(start)]]);
-    while (open.size) {
-      let cur = -1, best = Infinity;
-      for (const i of open) {
-        const v = f.get(i) ?? Infinity;
-        if (v < best) { best = v; cur = i; }
+    const nodes = this.nodes;
+    const gx = nodes[goal].x, gz = nodes[goal].z;
+    const g = new Float64Array(nodes.length).fill(Infinity);
+    const came = new Int32Array(nodes.length).fill(-1);
+    const closed = new Uint8Array(nodes.length);
+    const heap: [number, number][] = [];
+    const push = (f: number, i: number) => {
+      heap.push([f, i]);
+      let c = heap.length - 1;
+      while (c > 0) {
+        const p = (c - 1) >> 1;
+        if (heap[p][0] <= heap[c][0]) break;
+        [heap[p], heap[c]] = [heap[c], heap[p]];
+        c = p;
       }
+    };
+    const pop = () => {
+      const top = heap[0];
+      const last = heap.pop()!;
+      if (heap.length) {
+        heap[0] = last;
+        let c = 0;
+        for (;;) {
+          const l = c * 2 + 1, r = l + 1;
+          let m = c;
+          if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
+          if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
+          if (m === c) break;
+          [heap[m], heap[c]] = [heap[c], heap[m]];
+          c = m;
+        }
+      }
+      return top;
+    };
+    g[start] = 0;
+    push(Math.hypot(nodes[start].x - gx, nodes[start].z - gz), start);
+    while (heap.length) {
+      const [, cur] = pop();
+      if (closed[cur]) continue;
+      closed[cur] = 1;
       if (cur === goal) {
         const out = [cur];
-        while (came.has(cur)) { cur = came.get(cur)!; out.unshift(cur); }
+        let c = cur;
+        while (came[c] >= 0) { c = came[c]; out.unshift(c); }
         return out;
       }
-      open.delete(cur);
-      for (const e of this.nodes[cur].edges) {
-        const n = this.nodes[e.to];
-        const cost = (g.get(cur) ?? Infinity) + Math.hypot(n.x - this.nodes[cur].x, n.z - this.nodes[cur].z);
-        if (cost < (g.get(e.to) ?? Infinity)) {
-          came.set(e.to, cur);
-          g.set(e.to, cost);
-          f.set(e.to, cost + h(e.to));
-          open.add(e.to);
+      const n0 = nodes[cur];
+      for (const e of n0.edges) {
+        if (closed[e.to]) continue;
+        const n = nodes[e.to];
+        // Prefer bigger roads slightly when chasing across town.
+        const w = e.road.kind === 'lane' ? 1.4 : e.road.kind === 'street' ? 1.1 : 1;
+        const cost = g[cur] + Math.hypot(n.x - n0.x, n.z - n0.z) * w;
+        if (cost < g[e.to]) {
+          g[e.to] = cost;
+          came[e.to] = cur;
+          push(cost + Math.hypot(n.x - gx, n.z - gz), e.to);
         }
       }
     }

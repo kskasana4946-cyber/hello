@@ -1,6 +1,11 @@
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { HEIGHTS, getTemplate, type BodyKind } from './HumanAssets';
 
 export interface HumanoidLook {
+  /** Which rigged body to use. Defaults from the colours if omitted. */
+  body?: BodyKind;
   skin: number;
   top: number;
   bottom: number;
@@ -8,139 +13,170 @@ export interface HumanoidLook {
   shoes?: number;
   bag?: boolean;
   hat?: number;
+  /** Hide the man body's headwear. */
+  bareHead?: boolean;
 }
 
-// Shared geometry and materials: every pedestrian reuses the same GPU buffers.
-const GEO = {
-  torso: new THREE.CapsuleGeometry(0.2, 0.42, 4, 8),
-  hips: new THREE.BoxGeometry(0.36, 0.16, 0.22),
-  head: new THREE.SphereGeometry(0.13, 12, 10),
-  hair: new THREE.SphereGeometry(0.14, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
-  hat: new THREE.CylinderGeometry(0.15, 0.15, 0.08, 12),
-  brim: new THREE.BoxGeometry(0.16, 0.02, 0.14),
-  leg: new THREE.CapsuleGeometry(0.075, 0.72, 3, 6).translate(0, -0.72 / 2 - 0.075 * 0.5, 0),
-  arm: new THREE.CapsuleGeometry(0.06, 0.5, 3, 6).translate(0, -0.5 / 2 - 0.06 * 0.5, 0),
-  shoe: new THREE.BoxGeometry(0.12, 0.08, 0.24),
-  hand: new THREE.SphereGeometry(0.055, 8, 6),
-  bag: new THREE.BoxGeometry(0.34, 0.3, 0.14),
-  carry: new THREE.BoxGeometry(0.42, 0.3, 0.3),
-};
-const MATS = new Map<string, THREE.MeshStandardMaterial>();
-function mat(color: number, roughness = 0.8) {
-  const k = `${color}:${roughness}`;
-  let m = MATS.get(k);
-  if (!m) {
-    m = new THREE.MeshStandardMaterial({ color, roughness });
-    MATS.set(k, m);
-  }
-  return m;
-}
+// Insulated courier backpack (the cube delivery bag riders carry), with a dark flap band and straps.
+const BAG_GEO = new RoundedBoxGeometry(0.36, 0.38, 0.22, 3, 0.04);
+const BAG_MAT = new THREE.MeshStandardMaterial({ color: 0xf2b544, roughness: 0.62 });
+const BAND_GEO = new RoundedBoxGeometry(0.37, 0.06, 0.23, 2, 0.02);
+const STRAP_GEO = new THREE.BoxGeometry(0.045, 0.05, 0.2);
+const STRAP_MAT = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.9 });
+const CARRY_GEO = new THREE.BoxGeometry(0.42, 0.3, 0.3);
 const CARRY_MAT = new THREE.MeshStandardMaterial({ color: 0x3b3f46, metalness: 0.6, roughness: 0.35 });
 
+/** Pick a body for older looks that do not name one. */
+function bodyFor(look: HumanoidLook): BodyKind {
+  if (look.body) return look.body;
+  return (look.top + look.hair) % 2 === 0 ? 'woman' : 'man';
+}
+
+/** Lighten/darken a tint so textured outfits stay readable (pure multiplies go muddy). */
+function softTint(hex: number, amount: number) {
+  return new THREE.Color(1, 1, 1).lerp(new THREE.Color(hex), amount);
+}
+
 /**
- * A low-poly stylised person (about 1.75 m) with a procedural walk/run cycle. Origin at the feet.
+ * A realistic rigged person (glTF, skinned) with blended idle/walk/run. Origin at the feet,
+ * facing +Z. The interface (speed01, grounded, down, setCarrying, update) is shared by the player,
+ * pedestrians and story characters.
  */
 export class Humanoid {
   readonly root = new THREE.Group();
-  private body = new THREE.Group();
-  private legL = new THREE.Group();
-  private legR = new THREE.Group();
-  private armL = new THREE.Group();
-  private armR = new THREE.Group();
-  private head: THREE.Mesh;
-  private phase = 0;
+  readonly body: BodyKind;
+  private inner = new THREE.Group();
+  private mixer: THREE.AnimationMixer;
+  private actions: Record<'idle' | 'walk' | 'run', THREE.AnimationAction>;
   private carry: THREE.Mesh | null = null;
-  /** 0..1, set by the controller. */
+  private airTime = 0;
+  /** 0..1, set by the controller (1 = 8.2 m/s). */
   speed01 = 0;
   grounded = true;
   /** Knock-down blend 0..1 (lies the model on its back). */
   down = 0;
+  /** Skip animation updates (set by managers for distant people). */
+  lodSkip = 0;
+  private lodClock = 0;
 
   constructor(look: HumanoidLook) {
-    const skin = mat(look.skin, 0.6), top = mat(look.top), bottom = mat(look.bottom), hair = mat(look.hair, 0.9);
-    const shoes = mat(look.shoes ?? 0x222222);
-
-    const torso = new THREE.Mesh(GEO.torso, top);
-    torso.position.y = 1.22;
-    torso.scale.set(1.05, 1, 0.75);
-    this.body.add(torso);
-    const hips = new THREE.Mesh(GEO.hips, bottom);
-    hips.position.y = 0.93;
-    this.body.add(hips);
-
-    this.head = new THREE.Mesh(GEO.head, skin);
-    this.head.position.y = 1.62;
-    this.body.add(this.head);
-    const hairM = new THREE.Mesh(GEO.hair, hair);
-    hairM.position.set(0, 1.64, -0.015);
-    this.body.add(hairM);
-    if (look.hat !== undefined) {
-      const hat = new THREE.Mesh(GEO.hat, mat(look.hat));
-      hat.position.y = 1.73;
-      const brim = new THREE.Mesh(GEO.brim, mat(look.hat));
-      brim.position.set(0, 1.7, 0.14);
-      this.body.add(hat, brim);
+    this.body = bodyFor(look);
+    const tpl = getTemplate(this.body);
+    const model = SkeletonUtils.clone(tpl.scene);
+    // Per-person outfit colours on the bodies that have separate outfit materials.
+    if (tpl.tintable.length) {
+      const tints: Record<string, THREE.Color> = {
+        Wolf3D_Outfit_Top: softTint(look.top, 0.75),
+        Wolf3D_Outfit_Bottom: softTint(look.bottom, 0.7),
+        Wolf3D_Outfit_Footwear: softTint(look.shoes ?? 0x333333, 0.5),
+        Wolf3D_Headwear: softTint(look.hat ?? look.top, 0.7),
+      };
+      model.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        const mt = m.material as THREE.MeshStandardMaterial;
+        if (mt.name === 'Wolf3D_Headwear' && (look.bareHead || look.hat === undefined)) m.visible = false;
+        if (tints[mt.name]) {
+          m.material = mt.clone();
+          (m.material as THREE.MeshStandardMaterial).color.copy(tints[mt.name]);
+        }
+      });
+    } else if (this.body === 'woman') {
+      // One combined texture: a gentle overall tint gives crowd variety without odd skin tones.
+      const tint = softTint(look.top, 0.18);
+      model.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) {
+          m.material = (m.material as THREE.Material).clone();
+          (m.material as THREE.MeshStandardMaterial).color.copy(tint);
+        }
+      });
     }
+    this.inner.add(model);
+    this.root.add(this.inner);
 
-    for (const [leg, x] of [[this.legL, 0.1], [this.legR, -0.1]] as const) {
-      leg.position.set(x, 0.9, 0);
-      leg.add(new THREE.Mesh(GEO.leg, bottom));
-      const shoe = new THREE.Mesh(GEO.shoe, shoes);
-      shoe.position.set(0, -0.86, 0.05);
-      leg.add(shoe);
-      this.body.add(leg);
-    }
-    for (const [arm, x] of [[this.armL, 0.27], [this.armR, -0.27]] as const) {
-      arm.position.set(x, 1.45, 0);
-      arm.add(new THREE.Mesh(GEO.arm, top));
-      const hand = new THREE.Mesh(GEO.hand, skin);
-      hand.position.y = -0.62;
-      arm.add(hand);
-      this.body.add(arm);
-    }
     if (look.bag) {
-      const bag = new THREE.Mesh(GEO.bag, mat(0xf2b544));
-      bag.position.set(0, 1.2, -0.2);
-      this.body.add(bag);
+      // Build the bag in body space at the rest pose, then re-parent it to the upper spine so it
+      // follows the torso as the animations play.
+      const k = HEIGHTS[this.body] / 1.68;
+      const bag = new THREE.Group();
+      const box = new THREE.Mesh(BAG_GEO, BAG_MAT);
+      box.castShadow = true;
+      const band = new THREE.Mesh(BAND_GEO, STRAP_MAT);
+      band.position.y = 0.1;
+      bag.add(box, band);
+      for (const sx of [-1, 1]) {
+        const st = new THREE.Mesh(STRAP_GEO, STRAP_MAT);
+        st.position.set(sx * 0.1, 0.2, 0.15);
+        bag.add(st);
+      }
+      bag.position.set(0, 1.15 * k, -0.23 * k);
+      this.inner.add(bag);
+      let spine: THREE.Object3D | undefined;
+      model.traverse((o) => { if (!spine && /Spine2$/i.test(o.name)) spine = o; });
+      if (!spine) model.traverse((o) => { if (!spine && /Spine1?$/i.test(o.name) && (o as THREE.Bone).isBone) spine = o; });
+      if (spine) {
+        this.root.updateMatrixWorld(true);
+        spine.attach(bag);
+      }
     }
-    this.root.add(this.body);
-    this.root.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) o.castShadow = true;
-    });
+
+    this.mixer = new THREE.AnimationMixer(model);
+    this.actions = {
+      idle: this.mixer.clipAction(tpl.clips.idle),
+      walk: this.mixer.clipAction(tpl.clips.walk),
+      run: this.mixer.clipAction(tpl.clips.run),
+    };
+    const phase = Math.random();
+    for (const a of Object.values(this.actions)) {
+      a.play();
+      a.time = phase * a.getClip().duration;
+      a.setEffectiveWeight(0);
+    }
+    this.actions.idle.setEffectiveWeight(1);
   }
 
   setCarrying(on: boolean) {
     if (on && !this.carry) {
-      this.carry = new THREE.Mesh(GEO.carry, CARRY_MAT);
-      this.carry.position.set(0, 1.05, 0.3);
+      this.carry = new THREE.Mesh(CARRY_GEO, CARRY_MAT);
+      this.carry.position.set(0, 1.08, 0.3);
       this.carry.castShadow = true;
-      this.body.add(this.carry);
+      this.inner.add(this.carry);
     } else if (!on && this.carry) {
-      this.body.remove(this.carry);
+      this.inner.remove(this.carry);
       this.carry = null;
     }
   }
 
   update(dt: number) {
-    const s = this.speed01;
-    this.phase += dt * (4 + s * 7) * (s > 0.02 ? 1 : 0);
-    const swing = Math.sin(this.phase) * (0.25 + s * 0.6) * Math.min(1, s * 4);
-    if (this.grounded) {
-      this.legL.rotation.x = swing;
-      this.legR.rotation.x = -swing;
-      this.armL.rotation.x = -swing * 0.8 - (this.carry ? 0.9 : 0);
-      this.armR.rotation.x = swing * 0.8 - (this.carry ? 0.9 : 0);
-      this.body.position.y = Math.abs(Math.cos(this.phase)) * 0.05 * s;
-    } else {
-      this.legL.rotation.x = 0.5;
-      this.legR.rotation.x = -0.2;
-      this.armL.rotation.x = this.armR.rotation.x = -1.2;
-    }
-    this.armL.rotation.z = 0.08;
-    this.armR.rotation.z = -0.08;
-    // Lean forward when running; lie back when knocked down.
-    this.body.rotation.x = s * 0.12 - this.down * (Math.PI / 2 - 0.1);
-    this.body.position.z = -this.down * 0.9;
-    this.body.position.y += this.down * 0.15;
+    const v = this.speed01 * 8.2; // m/s
+    this.airTime = this.grounded ? 0 : this.airTime + dt;
+    let wi = 0, ww = 0, wr = 0;
+    if (this.down > 0.5) wi = 1;
+    else if (this.airTime > 0.15) wr = 1;
+    else if (v < 0.15) wi = 1;
+    else if (v < 1.2) { ww = (v - 0.15) / 1.05; wi = 1 - ww; }
+    else if (v < 3.2) { wr = (v - 1.2) / 2; ww = 1 - wr; }
+    else wr = 1;
+    const { idle, walk, run } = this.actions;
+    idle.setEffectiveWeight(wi);
+    walk.setEffectiveWeight(ww);
+    run.setEffectiveWeight(wr);
+    walk.setEffectiveTimeScale(THREE.MathUtils.clamp(v / 1.35, 0.55, 1.7));
+    run.setEffectiveTimeScale(this.airTime > 0.15 ? 0.25 : THREE.MathUtils.clamp(v / 5.2, 0.75, 1.35));
+
+    // Distant people animate at a lower rate.
+    this.lodClock += dt;
+    if (this.lodSkip > 0 && this.lodClock < this.lodSkip) return this.pose();
+    this.mixer.update(this.lodClock);
+    this.lodClock = 0;
+    this.pose();
+  }
+
+  private pose() {
+    // Lie back when knocked down.
+    this.inner.rotation.x = -this.down * (Math.PI / 2 - 0.1);
+    this.inner.position.z = -this.down * 0.9;
+    this.inner.position.y = this.down * 0.15;
   }
 }

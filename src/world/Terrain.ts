@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { fbm, smoothstep } from '../core/math';
 import type { Physics } from '../physics/Physics';
-import { SEA_LEVEL, TERRAIN_SAMPLES, WORLD_SIZE, terrainHeight } from './CityLayout';
-import { makeGroundDetailTexture } from './textures';
+import { TERRAIN_SAMPLES, WORLD_SIZE, terrainHeight } from './CityLayout';
+import { makeSoilTexture } from './textures';
 
 /**
  * Terrain mesh and the Jolt heightfield built from the same samples and the same triangle
@@ -17,12 +17,11 @@ export function buildTerrain(scene: THREE.Scene, physics: Physics) {
   const colors = new Float32Array(n * n * 3);
   const uvs = new Float32Array(n * n * 2);
 
-  const cGrass = new THREE.Color(0x6f8f4e);
-  const cGrassDry = new THREE.Color(0x9c9a5c);
-  const cRock = new THREE.Color(0x7d756c);
-  const cSand = new THREE.Color(0xd9c79a);
-  const cWetSand = new THREE.Color(0x8f8262);
-  const cConcrete = new THREE.Color(0xa3a29c);
+  const cSoil = new THREE.Color(0xd8c3a0);
+  const cDryGrass = new THREE.Color(0xc2bc8a);
+  const cGreen = new THREE.Color(0x9aa86e);
+  const cRock = new THREE.Color(0x9b8f80);
+  const cMud = new THREE.Color(0x6e6450);
   const tmp = new THREE.Color();
 
   for (let iz = 0; iz < n; iz++) {
@@ -35,19 +34,16 @@ export function buildTerrain(scene: THREE.Scene, physics: Physics) {
       positions[i * 3] = x;
       positions[i * 3 + 1] = h;
       positions[i * 3 + 2] = z;
-      uvs[i * 2] = x / 6;
-      uvs[i * 2 + 1] = z / 6;
-
-      // Slope estimate from neighbouring analytic heights.
-      const slope = Math.hypot(terrainHeight(x + 2, z) - h, terrainHeight(x, z + 2) - h) / 2;
-      const city = Math.abs(x) < 492 && z > -292 && z < 299 && Math.abs(h) < 0.4;
-      const plateau = z < -470 && z > -560 && Math.abs(x) < 250;
-      const n1 = fbm(x / 60, z / 60, 3) * 0.5 + 0.5;
-      if (h < SEA_LEVEL - 0.3) tmp.copy(cWetSand).multiplyScalar(0.8 + n1 * 0.2);
-      else if (city) tmp.copy(cConcrete).multiplyScalar(0.95 + n1 * 0.08);
-      else if (h < SEA_LEVEL + 1.6) tmp.copy(cSand).lerp(cWetSand, smoothstep(SEA_LEVEL + 1.6, SEA_LEVEL - 0.3, h));
-      else if (slope > 0.55 && !plateau) tmp.copy(cRock).multiplyScalar(0.9 + n1 * 0.2);
-      else tmp.copy(cGrass).lerp(cGrassDry, n1 * 0.8).lerp(cRock, smoothstep(0.3, 0.55, slope));
+      uvs[i * 2] = x / 14;
+      uvs[i * 2 + 1] = z / 14;
+      const n1 = fbm(x / 90, z / 90, 3) * 0.5 + 0.5;
+      const n2 = fbm(x / 23 + 7, z / 23 - 3, 2) * 0.5 + 0.5;
+      const slope = Math.hypot(terrainHeight(x + 3, z) - h, terrainHeight(x, z + 3) - h) / 3;
+      // Dusty soil with patches of dry grass; greener scrub on the hills; mud around ponds.
+      tmp.copy(cSoil).lerp(cDryGrass, smoothstep(0.35, 0.75, n1) * 0.8).lerp(cGreen, smoothstep(0.62, 0.9, n2) * 0.35);
+      if (h > 4) tmp.lerp(cGreen, 0.35).lerp(cRock, smoothstep(0.25, 0.7, slope));
+      if (h < -0.2) tmp.lerp(cMud, smoothstep(-0.2, -1.5, h));
+      tmp.multiplyScalar(0.92 + n2 * 0.1);
       colors[i * 3] = tmp.r;
       colors[i * 3 + 1] = tmp.g;
       colors[i * 3 + 2] = tmp.b;
@@ -72,7 +68,7 @@ export function buildTerrain(scene: THREE.Scene, physics: Physics) {
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    map: makeGroundDetailTexture(),
+    map: makeSoilTexture(),
     roughness: 0.95,
     metalness: 0,
   });

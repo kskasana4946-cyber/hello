@@ -53,10 +53,20 @@ export class HUD {
   private lastCash = -1;
   private lastStars = -1;
   private hintTimer = 0;
+  private fpsEl: HTMLDivElement;
+
+  setFpsVisible(on: boolean) {
+    this.fpsEl.classList.toggle('hidden', !on);
+  }
+
+  setFps(fps: number) {
+    this.fpsEl.textContent = `${Math.round(fps)} FPS`;
+  }
 
   constructor(parent: HTMLElement) {
     this.root = el('div', 'hud hidden', parent);
     this.tracker = el('div', 'tracker hidden', this.root);
+    this.fpsEl = el('div', 'fps-counter hidden', parent);
     this.chapterEl = el('div', 'tracker-chapter', this.tracker);
     const obj = el('div', 'tracker-objective', this.tracker);
     this.objectiveEl = el('div', 'tracker-text', obj);

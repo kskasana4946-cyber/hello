@@ -77,6 +77,7 @@ uniform float uOpacity;
 void main() { gl_FragColor = vec4(0.75, 0.82, 0.9, uOpacity); }`;
 
 const WHITE = new THREE.Color(0xffffff);
+const SODIUM = new THREE.Color(0xffa64d);
 const C = (hex: number) => new THREE.Color(hex);
 const PALETTE = {
   night: { zenith: C(0x040917), horizon: C(0x111d33), sun: C(0x6d7fb5) },
@@ -110,6 +111,8 @@ export class Environment {
   private weatherTimer = 0;
   private cloud = 0.2;
   private fogAmount = 0;
+  /** Fog never extends past the draw distance. */
+  maxFogFar = 1350;
   private zenith = new THREE.Color();
   private horizon = new THREE.Color();
   private sunColor = new THREE.Color();
@@ -222,17 +225,106 @@ export class Environment {
     this.envTimer = 0;
   }
 
-  setWeather(w: Weather) {
+  /** `quick` blends the change in over a couple of seconds (cheats, story beats). */
+  setWeather(w: Weather, quick = false) {
     this.weather = w;
     this.weatherTimer = 0;
+    if (quick) this.quickBlend = 3;
   }
+  private quickBlend = 0;
 
   private pickWeather() {
     const r = Math.random();
     this.weather = r < 0.45 ? 'clear' : r < 0.7 ? 'cloudy' : r < 0.88 ? 'rain' : 'fog';
   }
 
+  // ---- Live reflections -------------------------------------------------------------------
+  // A cube-map probe that sees the real city (buildings, trees, traffic, street lights) around
+  // the player. One face renders per frame (or every few frames on Low), and once all six are
+  // done the cube is pre-filtered with PMREM and becomes the scene environment, so car paint,
+  // glass, wet roads and water reflect what is actually around them. Level 0 keeps the cheap
+  // sky-only environment.
+  /** Objects hidden while the probe renders (the player's car, particles...). Set by the game. */
+  probeHidden: THREE.Object3D[] = [];
+  private probe: {
+    rt: THREE.WebGLCubeRenderTarget;
+    rig: THREE.CubeCamera;
+    face: number;
+    frame: number;
+    every: number;
+    out: THREE.WebGLCubeRenderTarget | null;
+    ready: boolean;
+  } | null = null;
+  private probeLevel = 0;
+
+  setReflections(level: 0 | 1 | 2) {
+    if (level === this.probeLevel) return;
+    this.probeLevel = level;
+    if (this.probe) {
+      this.probe.rt.dispose();
+      this.probe.out?.dispose();
+      this.probe = null;
+    }
+    if (level > 0) {
+      // Reflections are mostly glossy and blurred, so small faces suffice; one face every few
+      // frames keeps the extra cost to a fraction of a normal frame.
+      const size = level === 2 ? 128 : 64;
+      const rt = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: false });
+      const rig = new THREE.CubeCamera(0.5, 260, rt);
+      this.probe = { rt, rig, face: 0, frame: 0, every: level === 2 ? 2 : 4, out: null, ready: false };
+    }
+    this.refreshEnvMap();
+  }
+
+  private updateProbe(focus: THREE.Vector3) {
+    const pr = this.probe;
+    if (!pr) return;
+    if (++pr.frame % pr.every) return;
+    const r = this.renderer;
+    const rig = pr.rig;
+    if (pr.face === 0) {
+      // A cycle starts: the probe sits at head height over the player and stays put for 6 faces.
+      rig.position.set(focus.x, focus.y + 1.6, focus.z);
+      rig.updateMatrixWorld(true);
+      if (rig.coordinateSystem !== r.coordinateSystem) {
+        rig.coordinateSystem = r.coordinateSystem;
+        rig.updateCoordinateSystem();
+      }
+    }
+    const hidden = this.probeHidden.filter((o) => o.visible);
+    for (const o of hidden) o.visible = false;
+    const rainVis = this.rainMesh.visible;
+    this.rainMesh.visible = false;
+    const skyPos = this.sky.position.clone();
+    this.sky.position.copy(rig.position);
+    const shadowAuto = r.shadowMap.autoUpdate;
+    r.shadowMap.autoUpdate = false; // the main pass already rendered the shadow map this frame
+    const prevRT = r.getRenderTarget();
+    const prevXr = r.xr.enabled;
+    r.xr.enabled = false;
+    r.setRenderTarget(pr.rt, pr.face);
+    r.render(this.scene, rig.children[pr.face] as THREE.Camera);
+    r.setRenderTarget(prevRT);
+    r.xr.enabled = prevXr;
+    r.shadowMap.autoUpdate = shadowAuto;
+    this.sky.position.copy(skyPos);
+    this.rainMesh.visible = rainVis;
+    for (const o of hidden) o.visible = true;
+    pr.face++;
+    if (pr.face === 6) {
+      pr.face = 0;
+      pr.out = this.pmrem.fromCubemap(pr.rt.texture, pr.out);
+      pr.ready = true;
+      this.scene.environment = pr.out.texture;
+    }
+  }
+
   private refreshEnvMap() {
+    // With a live probe running, the sky-only map is only a stand-in until the first cycle ends.
+    if (this.probe?.ready) {
+      this.scene.environment = this.probe.out!.texture;
+      return;
+    }
     const old = this.envRT;
     this.envRT = this.pmrem.fromScene(this.skyScene, 0, 0.1, 2000);
     this.scene.environment = this.envRT.texture;
@@ -256,7 +348,8 @@ export class Environment {
 
     // Weather blending.
     const target = WEATHER_PROFILE[this.weather];
-    const k = instant ? 1 : damp(0.25, dt);
+    this.quickBlend = Math.max(0, this.quickBlend - dt);
+    const k = instant ? 1 : damp(this.quickBlend > 0 ? 1.8 : 0.25, dt);
     this.cloud = lerp(this.cloud, target.cloud, k);
     this.rain = lerp(this.rain, target.rain, k);
     this.fogAmount = lerp(this.fogAmount, target.fog, k);
@@ -279,24 +372,36 @@ export class Environment {
     const lightDir = this.lightDir.copy(this.sunDir).multiplyScalar(moon ? -1 : 1);
     if (lightDir.y < 0.15) lightDir.y = 0.15;
     lightDir.normalize();
-    const sunI = (moon ? 0.2 * this.night : 2.8 * smoothstep(-0.02, 0.25, sy)) * (1 - overcast * 0.7);
+    const sunI = (moon ? 0.5 * this.night : 2.8 * smoothstep(-0.02, 0.25, sy)) * (1 - overcast * 0.7);
     this.sun.intensity = sunI;
     if (moon) this.sun.color.setHex(0x9fb4e8); else this.sun.color.copy(this.sunColor);
-    this.hemi.intensity = lerp(0.16, 0.7, this.day) * (1 + overcast * 0.3);
-    this.scene.environmentIntensity = lerp(0.25, 1, this.day);
+    this.hemi.intensity = lerp(0.42, 0.7, this.day) * (1 + overcast * 0.3);
+    // The live probe already carries the scene's real brightness (dark streets at night, lamps
+    // glowing), so it needs no extra night dimming; the sky-only map does.
+    this.scene.environmentIntensity = this.probe?.ready ? lerp(0.8, 1, this.day) : lerp(0.25, 1, this.day);
     this.hemi.color.copy(this.zenith).lerp(WHITE, 0.4);
-    this.hemi.groundColor.set(0x4a4436).multiplyScalar(0.4 + this.day * 0.6);
+    this.hemi.groundColor.set(0x4a4436).multiplyScalar(0.4 + this.day * 0.6).lerp(SODIUM, this.night * 0.35);
 
     this.fog.color.copy(this.horizon);
     const fogF = this.fogAmount;
-    this.fog.near = lerp(220, 25, fogF);
-    this.fog.far = lerp(1350, 380, fogF);
+    this.fog.far = Math.min(lerp(1350, 380, fogF), this.maxFogFar);
+    this.fog.near = Math.min(lerp(220, 25, fogF), this.fog.far * 0.35);
 
-    this.renderer.toneMappingExposure = lerp(1.0, 1.15, this.night);
+    this.renderer.toneMappingExposure = lerp(1.0, 1.3, this.night);
     worldUniforms.uNight.value = this.night;
     worldUniforms.uWet.value = this.rain;
     this.city.lampMaterial.emissiveIntensity = this.night * 3;
-    for (const m of this.city.roadMaterials) m.roughness = lerp(0.9, 0.38, this.rain);
+    this.city.lampPools.visible = this.night > 0.02;
+    (this.city.lampPools.material as THREE.MeshBasicMaterial).opacity = this.night * (0.3 - this.rain * 0.08); // Rain: the puddles reflect the lamps instead.
+  }
+
+  setShadowSize(size: number) {
+    this.sun.castShadow = size > 0;
+    if (size > 0 && this.sun.shadow.mapSize.x !== size) {
+      this.sun.shadow.mapSize.set(size, size);
+      this.sun.shadow.map?.dispose();
+      this.sun.shadow.map = null;
+    }
   }
 
   update(dt: number, focus: THREE.Vector3, camera: THREE.Camera) {
@@ -329,6 +434,7 @@ export class Environment {
     this.city.lighthouseBeam.rotation.y += dt * 0.9;
     this.city.lighthouseBeam.visible = this.night > 0.3 || this.fogAmount > 0.5;
 
+    this.updateProbe(focus);
     this.envTimer += dt;
     if (this.envTimer > 4 || Math.abs(this.hour - this.envHour) > 0.25) {
       this.envHour = this.hour;

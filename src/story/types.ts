@@ -23,6 +23,11 @@ export type Goal =
   | { type: 'enterVehicle'; tag: string }
   | { type: 'interact'; x: number; z: number; radius: number; prompt: string }
   | { type: 'loseWanted' }
+  /**
+   * Follow a story car to the end of its route: lose it (further than `far`) or sit on its bumper
+   * (closer than `near` for a few seconds) and the driver notices. Fails the objective.
+   */
+  | { type: 'tail'; tag: string; near: number; far: number }
   | { type: 'custom'; check: (h: StoryHost) => boolean; marker?: { x: number; z: number } };
 
 export interface CheckpointSpawn {
@@ -50,6 +55,8 @@ export interface Chapter {
   title: string;
   synopsis: string;
   steps: Step[];
+  /** End-of-chapter recap, written from the choices made. */
+  summary?: (flags: StoryHost['flags']) => string;
 }
 
 /** What scripts are allowed to do to the game. Implemented by Game. */
@@ -70,4 +77,12 @@ export interface StoryHost {
   message(from: string, text: string): void;
   toast(text: string, kind?: 'info' | 'cash' | 'warn' | 'good'): void;
   completeChapter(n: number): void;
+  /** Send a story car along the road network to a point (it stops there). */
+  driveCar(tag: string, x: number, z: number, cruise?: number): void;
+  carArrived(tag: string): boolean;
+  /** Metres from the player to a story car (Infinity if it is gone). */
+  carDistance(tag: string): number;
+  removeCar(tag: string): void;
+  setHour(hour: number): void;
+  setWeather(w: 'clear' | 'cloudy' | 'rain' | 'fog'): void;
 }
