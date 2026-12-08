@@ -29,7 +29,7 @@ const briefing = (c2b: unknown): Line[] =>
   c2b === 'work'
     ? [
         { who: 'Juno', text: 'Your inspector called the depot landline. Very polite. Very scary.' },
-        { who: 'Juno', text: 'Crane\'s office wants a courier at the Trade Centre at eleven. A sealed dispatch order, for the van. She wants you to be that courier.' },
+        { who: 'Juno', text: 'Crane\'s office wants a courier at the Trade Centre on Alwar Bypass at eleven. A sealed dispatch order, for the van. She wants you to be that courier.' },
         { who: 'Mara', text: 'Crane hires me to carry the evidence against Crane. He really does like people who are good at not being caught.' },
       ]
     : c2b === 'press'
@@ -65,7 +65,7 @@ export const chapter03: Chapter = {
       kind: 'checkpoint', id: 'c3-flat',
       spawn: { x: flatStart.x, z: flatStart.z, heading: 0, inside: 'flat', car: { tag: 'courier', kind: 'courier', x: L.apartment.carX, z: L.apartment.carZ, heading: L.apartment.heading } },
     },
-    { kind: 'say', mode: 'talk', lines: [{ who: 'Narrator', text: 'Flat 704, Greenview Towers. Thursday morning. The fan has been on all night and so has Mara.' }] },
+    { kind: 'say', mode: 'talk', lines: [{ who: 'Narrator', text: 'Flat 704, Greenview Towers, UIT Sector 9. Thursday morning. The fan has been on all night and so has Mara.' }] },
     { kind: 'objective', text: 'Look at the case board', goal: { type: 'interact', x: caseBoard.x, z: caseBoard.z, radius: 1.6, prompt: 'Study the case board', inside: 'flat' }, hint: 'The board is over the desk in the bedroom.' },
     {
       kind: 'say', mode: 'talk',
@@ -91,8 +91,8 @@ export const chapter03: Chapter = {
     {
       kind: 'say', mode: 'talk',
       lines: [
-        { who: 'Juno', text: 'The tracker kept talking after you dropped the case. Six weeks of Thursdays. Bay 7, then the Old Dye Works, then the hills, then back.' },
-        { who: 'Juno', text: 'The Dye Works has been shut since the seventies. Nobody goes there. Except one grey van, every Thursday at noon.' },
+        { who: 'Juno', text: 'The tracker kept talking after you dropped the case. Six weeks of Thursdays. Bay 7 in RIICO Phase II, then the Old Dye Works in Phase III, then the Aravalli hills, then back.' },
+        { who: 'Juno', text: 'The Dye Works has been shut since the seventies, when RIICO moved the dyers out. Nobody goes there. Except one grey van, every Thursday at noon.' },
       ],
     },
     {

@@ -166,7 +166,7 @@ export const chapter02: Chapter = {
       kind: 'checkpoint', id: 'c2-dhaba',
       spawn: { x: dhabaWait.x, z: dhabaWait.z, heading: faceRoad(L.diner), car: { tag: 'courier', kind: 'courier', x: L.diner.carX, z: L.diner.carZ, heading: L.diner.heading } },
     },
-    { kind: 'objective', text: 'Meet the clerk at the Highway Dhaba', goal: { type: 'reach', x: L.diner.x, z: L.diner.z, radius: 14 }, hint: 'Follow the yellow marker west to the highway.' },
+    { kind: 'objective', text: 'Meet the clerk at the Highway Dhaba on NH-919', goal: { type: 'reach', x: L.diner.x, z: L.diner.z, radius: 14 }, hint: 'Follow the yellow marker west to the highway.' },
     { kind: 'objective', text: 'Sit down with her', goal: { type: 'interact', x: dhabaTable.x, z: dhabaTable.z, radius: 3.4, prompt: 'Sit down' } },
     {
       kind: 'say', mode: 'talk',

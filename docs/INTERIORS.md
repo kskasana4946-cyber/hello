@@ -18,16 +18,16 @@ and canvas textures: there are no third-party models or photos in the game.
 
 | Room | Outside it is | Modelled on | What is in it |
 |---|---|---|---|
-| Flat 704, Greenview Towers | apartment | A 2BHK of about 900 sq ft in a Bhiwadi housing society (Ashiana, Omaxe) | Vitrified tile floor, L-shaped sofa, TV unit, dining table for four, open kitchen with a two-burner stove and LPG cylinder, pooja shelf, split AC, balcony window, Mara's bedroom with bed, almirah, study desk and her case board |
-| Highway Dhaba | diner | NH-48 truck-stop dhabas | Charpais and steel tables, a clay tandoor with a flickering glow, an open kitchen, truck art ("HORN OK PLEASE"), a menu board |
+| Flat 704, Greenview Towers, UIT Sector 9 | apartment | A 2BHK of about 900 sq ft in a Bhiwadi housing society (Ashiana, Omaxe) | Vitrified tile floor, L-shaped sofa, TV unit, dining table for four, open kitchen with a two-burner stove and LPG cylinder, pooja shelf, split AC, balcony window, Mara's bedroom with bed, almirah, study desk and her case board |
+| Highway Dhaba, NH-919 | diner | NH-48 truck-stop dhabas | Charpais and steel tables, a clay tandoor with a flickering glow, an open kitchen, truck art ("HORN OK PLEASE"), a menu board |
 | Quinn & Co. Couriers | depot | A small courier franchise office | Counter, parcel racks along the back, sorting table with parcels, Juno's dispatch desk with two screens and a route board |
 | Bhiwadi Police Station | policeHQ | A town thana front office | Duty officer's desk with the general diary register and a wireless set, public benches, a notice board (112, 1930, 1091), the SHO's glass cabin, file bundles in red cloth, a barred lockup, CCTV monitor |
 | Saltmarket shed | warehouse | RIICO industrial-area warehouses | Concrete floor with painted aisle lines, blue-and-orange pallet racking with crates and sacks, the loose crates from Chapter 2, a forklift, a roller shutter at the dock, a site office, roof trusses and skylights |
-| Kirana store | market | A neighbourhood general store | A counter across the shop with the owner behind it, covered grain bins in front, packed goods on the wall shelves, strips of snack sachets hanging from the ceiling, a cold-drinks fridge, sacks |
-| Chai Corner | bistro | A tea stall with benches | Counter with a gas stove and brass kettle, glass jars of biscuits, cutting-chai glasses, a menu board, benches with steel tables, a ceiling fan, the chaiwala |
-| Chemist | boatyard | A town medical store | Glass display counter with medicine boxes, billing screen, wall-to-wall medicine shelves, a green PHARMACY sign, a medicine fridge, the pharmacist |
-| Studio Nine Photo Lab | studio | A small-town photo studio | Grey backdrop and stool, umbrella light, camera on a stand, a counter with a printer, framed wedding, passport, birthday and graduation prints, the photographer |
-| Trade Centre lobby | tower | An office-block reception | Reception desk with a clerk, waiting sofa, lift doors, plants |
+| Kirana store, Bhagat Singh Colony | market | A neighbourhood general store | A counter across the shop with the owner behind it, covered grain bins in front, packed goods on the wall shelves, strips of snack sachets hanging from the ceiling, a cold-drinks fridge, sacks |
+| Chai Corner, Kamal Chowk | bistro | A tea stall with benches | Counter with a gas stove and brass kettle, glass jars of biscuits, cutting-chai glasses, a menu board, benches with steel tables, a ceiling fan, the chaiwala |
+| Chemist, UIT Sector 2 | boatyard | A town medical store | Glass display counter with medicine boxes, billing screen, wall-to-wall medicine shelves, a green PHARMACY sign, a medicine fridge, the pharmacist |
+| Studio Nine Photo Lab, Phool Bagh | studio | A small-town photo studio | Grey backdrop and stool, umbrella light, camera on a stand, a counter with a printer, framed wedding, passport, birthday and graduation prints, the photographer |
+| Trade Centre lobby, Alwar Bypass Road | tower | An office-block reception | Reception desk with a clerk, waiting sofa, lift doors, plants |
 
 ## Physics inside
 

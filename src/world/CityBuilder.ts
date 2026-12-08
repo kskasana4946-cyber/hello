@@ -378,7 +378,7 @@ function makeFacadeMaterial() {
               fBump = 1.0 - win;
               // Window grilles on houses.
               if (kind < 1.5) col = mix(col, vec3(0.25, 0.24, 0.22), win * box1(0.47, 0.53, fract(fx * 3.0), 0.05) * 0.6);
-              fLit = win * step(0.55, fh(vec3(bay, lv, seed + 3.1)));
+              fLit = win * step(0.55, fh(vec3(bay, lv, seed + 3.1))) * (0.4 + 0.6 * fh(vec3(bay, lv, seed + 5.7))); // some rooms dim, some bright
               // Far away the facade averages out instead of shimmering.
               col = mix(col, col * 0.78, far * 0.5);
               fLit = mix(fLit, 0.3, far * step(0.5, kind) * 0.0);
@@ -409,7 +409,7 @@ function makeFacadeMaterial() {
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance += fGlass * fLit * uNight * mix(vec3(1.0, 0.72, 0.4), vec3(0.75, 0.85, 1.0), step(0.7, fract(vInfo.y * 13.0))) * 0.9;
+        totalEmissiveRadiance += fGlass * fLit * uNight * mix(vec3(1.0, 0.72, 0.4), vec3(0.75, 0.85, 1.0), step(0.7, fract(vInfo.y * 13.0))) * 0.62;
         totalEmissiveRadiance += fGlow;`,
       );
   };
@@ -507,9 +507,11 @@ function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: nu
     u = u1;
     // Two triangles; winding chosen so the face points along (nx, nz).
     const A = [p0.x, base, p0.z, u0, 0], B = [p1.x, base, p1.z, u1, 0], C = [p1.x, top, p1.z, u1, b.height + 0.3], D = [p0.x, top, p0.z, u0, b.height + 0.3];
-    // Face normal of (A,B,C) = (B-A) x (C-A); y-up walls: sign of (dx, dz) x up.
-    const cx = (B[2] - A[2]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[2] - A[2]);
-    const cz = (B[1] - A[1]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[1] - A[1]);
+    // Face normal of (A,B,C) = (B-A) x (C-A), with A/B/C stored as [x, y, z]. The visible
+    // (counter-clockwise) side must face out along (nx, nz).
+    const ex = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], ey = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+    const cx = ex[1] * ey[2] - ex[2] * ey[1];
+    const cz = ex[0] * ey[1] - ex[1] * ey[0];
     const ok = cx * nx + cz * nz > 0;
     const tri = ok ? [A, B, C, A, C, D] : [A, C, B, A, D, C];
     for (const v of tri) push(v[0], v[1], v[2], nx, nz, v[3], v[4] + (v[1] === base ? 0 : 0), 0);
@@ -684,7 +686,7 @@ function buildFacadeDetails(scene: THREE.Scene, d: FacadeDetails) {
 // ---------------------------------------------------------------------------------------------
 
 function addSign(scene: THREE.Scene, text: string, sub: string | undefined, x: number, y: number, z: number, rotY: number, w: number, bg: string, fg: string) {
-  const tex = makeSignTexture(text, bg, fg, 512, 128, sub);
+  const tex = makeSignTexture(text, bg, fg, 1024, 256, sub);
   const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.3 });
   const m = new THREE.Mesh(new THREE.PlaneGeometry(w, w / 4), mat);
   m.position.set(x, y, z);
@@ -758,7 +760,7 @@ function buildLandmarks(scene: THREE.Scene, physics: Physics) {
     lotBox(scene, physics, l, 0, 22, 0, 36, 22, 11, 0x7e8a86, 'shed');
     lotBox(scene, physics, l, 0, 9.5, 0, 14, 3, 1.2, 0x9a958c); // dock platform
     lotBox(scene, null, l, 0, 10.98, 1.2, 8, 0.12, 4.6, solid(0x4d5458, 0.5, 0.6));
-    lotSign(scene, l, 0, 10.9, 8.8, 14, 'SALTMARKET', 'LOGISTICS · DOCK B', '#2a3a38', '#e8e3d0');
+    lotSign(scene, l, 0, 10.9, 8.8, 14, 'SALTMARKET', 'LOGISTICS · DOCK B · RIICO PHASE I', '#2a3a38', '#e8e3d0');
   }
   // Bay 7 freight yard: walls, containers and a gate cabin.
   {
@@ -767,7 +769,7 @@ function buildLandmarks(scene: THREE.Scene, physics: Physics) {
     for (let i = 0; i < 8; i++) lotBox(scene, physics, l, -14 + (i % 4) * 9, 18 + Math.floor(i / 4) * 4, 0, 6.1, 2.5, 2.6, cols[i % cols.length]);
     lotBox(scene, physics, l, -14, 18, 2.6, 6.1, 2.5, 2.6, cols[2]);
     lotBox(scene, physics, l, 14, 7, 0, 3.4, 3, 3, 0xe0d8c8);
-    lotSign(scene, l, 0, 4.5, 3.6, 9, 'BAY 7', 'FREIGHT YARD', '#f2b544', '#1a1a1a');
+    lotSign(scene, l, 0, 4.5, 3.6, 9, 'BAY 7', 'FREIGHT YARD · RIICO PHASE II', '#f2b544', '#1a1a1a');
     lotBox(scene, null, l, -20, 4, 0, 0.4, 0.4, 3.8, 0x333333);
     lotBox(scene, null, l, 20, 4, 0, 0.4, 0.4, 3.8, 0x333333);
   }
@@ -776,47 +778,92 @@ function buildLandmarks(scene: THREE.Scene, physics: Physics) {
     const l = L.cannery;
     lotBox(scene, physics, l, 0, 20, 0, 40, 20, 10, 0x8a5a3c, 'shed');
     lotBox(scene, physics, l, 15, 24, 0, 3, 3, 30, 0x6b4a36);
-    lotSign(scene, l, 0, 9.9, 7.4, 15, 'OLD DYE WORKS', 'EST. 1974', '#4a2c1e', '#d9b28a');
+    lotSign(scene, l, 0, 9.9, 7.4, 15, 'OLD DYE WORKS', 'EST. 1974 · RIICO PHASE III', '#4a2c1e', '#d9b28a');
   }
   // Mara's tower block.
   {
     const l = L.apartment;
     lotBox(scene, physics, l, 0, 16, 0, 18, 14, 38, 0xe7dccb, 'tower');
     lotBox(scene, physics, l, 0, 8.4, 0, 5, 2.4, 3.2, 0xbdb5a6); // entrance porch
-    lotSign(scene, l, 0, 7.15, 2.6, 6, 'GREENVIEW TOWERS', 'BLOCK C', '#1d4d3a', '#f4f1de');
+    lotSign(scene, l, 0, 7.15, 3.45, 6, 'GREENVIEW TOWERS', 'BLOCK C · UIT SECTOR 9', '#1d4d3a', '#f4f1de');
   }
   // Police station.
   {
     const l = L.policeHQ;
     lotBox(scene, physics, l, 0, 15, 0, 26, 14, 8, 0xe8e0d2, 'block');
     lotBox(scene, null, l, 0, 8.05, 6.2, 26.2, 0.2, 0.8, 0x1d3557);
-    lotSign(scene, l, 0, 7.9, 4.6, 12, 'POLICE STATION', 'BHIWADI', '#1d3557', '#f1faee');
+    lotSign(scene, l, 0, 7.9, 4.6, 12, 'POLICE STATION', 'THANA BHIWADI', '#1d3557', '#f1faee');
   }
   // Bus stand canopy.
   {
     const l = L.airfield;
     lotBox(scene, null, l, 0, 6, 4, 22, 8, 0.4, 0x2b6f9e);
     for (const a of [-10, 10]) for (const o of [2.5, 9.5]) lotBox(scene, physics, l, a, o, 0, 0.3, 0.3, 4, 0x666666);
-    lotSign(scene, l, 0, 2.1, 4.9, 10, 'BUS STAND', 'BHIWADI', '#2b6f9e', '#ffffff');
+    lotSign(scene, l, 0, 2.1, 4.9, 10, 'BHIWADI BUS STAND', 'RAJASTHAN ROADWAYS', '#2b6f9e', '#ffffff');
   }
   // Highway dhaba.
   {
     const l = L.diner;
     lotBox(scene, physics, l, 0, 12, 0, 14, 8, 4, 0xe6b84f, 'house');
+    // Veranda roof on posts, with the board standing on its front edge.
     lotBox(scene, null, l, 0, 6.5, 3.4, 14, 3, 0.2, 0xb03a2e);
-    lotSign(scene, l, 0, 7.9, 3.0, 8, 'HIGHWAY DHABA', 'PURE VEG · 24 HRS', '#b03a2e', '#fff3d6');
+    for (const al of [-6.7, -4.8, 4.8, 6.7]) lotBox(scene, physics, l, al, 5.15, 0, 0.18, 0.18, 3.4, 0x6b4a2b);
+    lotSign(scene, l, 0, 5.05, 4.6, 8, 'HIGHWAY DHABA', 'PURE VEG · 24 HRS · NH-919', '#b03a2e', '#fff3d6');
   }
-  // Temple: a small shrine with a tapering spire.
+  // Hanuman temple, Nagara style (as in most Rajasthan neighbourhood temples): a white plinth with
+  // steps, a saffron sanctum with a pillared porch, and a curved, ribbed shikhara topped by an
+  // amalaka disc, a golden kalash and a saffron pennant.
   {
     const l = L.lookout;
-    lotBox(scene, physics, l, 0, 10, 0, 7, 7, 4, 0xf0e6d8);
-    const p = locPoint(l, 0, 10);
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(3, 7, 8), solid(0xe67e22));
-    spire.position.set(p.x, terrainHeight(p.x, p.z) + 7.5, p.z);
-    spire.castShadow = true;
-    scene.add(spire);
-    const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.8), new THREE.MeshStandardMaterial({ color: 0xff6a00, side: THREE.DoubleSide }));
-    flag.position.set(p.x + 0.6, terrainHeight(p.x, p.z) + 11.6, p.z);
+    const marble = solid(0xeee8dc, 0.45);
+    const saffron = solid(0xe2702a, 0.7);
+    // Plinth (jagati) and the sanctum, both solid.
+    lotBox(scene, physics, l, 0, 10, 0, 11, 11, 1.0, marble);
+    for (let i = 0; i < 3; i++) lotBox(scene, null, l, 0, 4.2 - i * 0.35, 0, 3.2, 0.35, 0.33 * (i + 1), marble);
+    lotBox(scene, physics, l, 0, 11.2, 1.0, 5.4, 5.4, 3.8, 0xf3e3c8, 'house');
+    // Doorway: dark recess with a saffron frame, facing the road.
+    lotBox(scene, null, l, 0, 8.47, 1.0, 1.5, 0.05, 2.3, solid(0x1c140e, 0.9));
+    lotBox(scene, null, l, 0, 8.44, 3.3, 1.9, 0.08, 0.22, saffron);
+    for (const a of [-0.85, 0.85]) lotBox(scene, null, l, a, 8.44, 1.0, 0.2, 0.08, 2.5, saffron);
+    // Porch (mandapa): four pillars and a flat roof with a parapet band.
+    for (const a of [-2.1, 2.1]) for (const o of [5.6, 7.9]) lotBox(scene, null, l, a, o, 1.0, 0.36, 0.36, 3.0, marble);
+    lotBox(scene, null, l, 0, 6.75, 4.0, 5.0, 3.0, 0.28, marble);
+    lotBox(scene, null, l, 0, 6.75, 4.28, 5.0, 3.0, 0.22, saffron);
+    // Shikhara: a curved, ribbed tower (lathe profile), square-ish in plan (8 sides, rotated).
+    const p = locPoint(l, 0, 11.2);
+    const gy = terrainHeight(p.x, p.z) + 4.8;
+    const H = 8.2;
+    const prof: THREE.Vector2[] = [];
+    for (let i = 0; i <= 16; i++) {
+      const t = i / 16;
+      prof.push(new THREE.Vector2(3.0 * Math.pow(1 - t, 0.75) * (1 - 0.12 * Math.sin(t * Math.PI)) + 0.45 * t, t * H));
+    }
+    const shikhara = new THREE.Mesh(new THREE.LatheGeometry(prof, 8), new THREE.MeshStandardMaterial({ map: makeShikharaTexture(), roughness: 0.75 }));
+    shikhara.rotation.y = Math.PI / 8 + l.heading;
+    shikhara.position.set(p.x, gy, p.z);
+    shikhara.castShadow = true;
+    shikhara.receiveShadow = true;
+    scene.add(shikhara);
+    // Amalaka (ribbed stone disc), kalash and flag.
+    const amalaka = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.5, 20), solid(0xd8cbb0, 0.8));
+    amalaka.scale.set(1, 1, 1);
+    amalaka.position.set(p.x, gy + H + 0.2, p.z);
+    amalaka.castShadow = true;
+    scene.add(amalaka);
+    const gold = solid(0xd4a537, 0.3, 0.9);
+    const pot = new THREE.Mesh(new THREE.SphereGeometry(0.38, 16, 12), gold);
+    pot.position.set(p.x, gy + H + 0.8, p.z);
+    scene.add(pot);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.7, 12), gold);
+    tip.position.set(p.x, gy + H + 1.4, p.z);
+    scene.add(tip);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.6, 6), solid(0x6e4b2e, 0.8));
+    pole.position.set(p.x + 0.5, gy + H + 1.6, p.z);
+    scene.add(pole);
+    const flagShape = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(1.5, -0.35), new THREE.Vector2(0, -0.8)]);
+    const flag = new THREE.Mesh(new THREE.ShapeGeometry(flagShape), new THREE.MeshStandardMaterial({ color: 0xff7a1a, side: THREE.DoubleSide, roughness: 0.9 }));
+    flag.position.set(p.x + 0.5, gy + H + 2.85, p.z);
+    flag.rotation.y = l.heading;
     scene.add(flag);
   }
   // Shops used by courier jobs.
@@ -826,7 +873,7 @@ function buildLandmarks(scene: THREE.Scene, physics: Physics) {
   for (const [id, [color, bg]] of Object.entries(shopColors)) {
     const l = L[id];
     lotBox(scene, physics, l, 0, 8, 0, 9, 8, 6.4, color, 'shops');
-    lotSign(scene, l, 0, 3.9, 3.4, 8, l.name.toUpperCase(), undefined, bg, '#fdf6e3');
+    lotSign(scene, l, 0, 3.6, 3.45, 8, l.short.toUpperCase(), l.area?.toUpperCase(), bg, '#fdf6e3');
   }
 }
 
@@ -893,6 +940,39 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics) {
   for (const sp of spots) physics.addStaticBox(sp.x, terrainHeight(sp.x, sp.z) + sp.h / 2, sp.z, 0.14, sp.h / 2, 0.14);
   scene.add(pole, arm, head, pool);
   return { lampMat, poolMat, pool };
+}
+
+/** Shikhara surface: saffron with horizontal courses and lighter vertical ribs. */
+function makeShikharaTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#e2702a';
+  g.fillRect(0, 0, 256, 512);
+  // Courses of carved stone.
+  for (let y = 0; y < 512; y += 24) {
+    g.fillStyle = 'rgba(80,30,5,0.35)';
+    g.fillRect(0, y, 256, 3);
+    g.fillStyle = 'rgba(255,220,170,0.25)';
+    g.fillRect(0, y + 3, 256, 2);
+  }
+  // Ribs: a light band at the middle of each face and at its edges.
+  for (let x = 0; x < 256; x += 32) {
+    g.fillStyle = 'rgba(255,235,200,0.45)';
+    g.fillRect(x + 14, 0, 4, 512);
+    g.fillStyle = 'rgba(70,25,5,0.25)';
+    g.fillRect(x, 0, 2, 512);
+  }
+  // Weathering.
+  for (let i = 0; i < 1500; i++) {
+    g.fillStyle = `rgba(60,30,10,${Math.random() * 0.08})`;
+    g.fillRect(Math.random() * 256, Math.random() * 512, 2 + Math.random() * 6, 2 + Math.random() * 10);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
 }
 
 function makePoolTexture() {

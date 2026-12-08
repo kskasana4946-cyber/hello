@@ -3,6 +3,7 @@ import { fbm, smoothstep } from '../core/math';
 import type { Physics } from '../physics/Physics';
 import { TERRAIN_SAMPLES, WORLD_SIZE, terrainHeight } from './CityLayout';
 import { makeSoilTexture } from './textures';
+import { worldUniforms } from './CityBuilder';
 
 /**
  * Terrain mesh and the Jolt heightfield built from the same samples and the same triangle
@@ -72,6 +73,68 @@ export function buildTerrain(scene: THREE.Scene, physics: Physics) {
     roughness: 0.95,
     metalness: 0,
   });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWet = worldUniforms.uWet;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform float uWet;
+float tBump = 0.0;
+vec2 tUv = vec2(0.0);
+float tHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float tNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(tHash(i), tHash(i + vec2(1.0, 0.0)), f.x), mix(tHash(i + vec2(0.0, 1.0)), tHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}`)
+      .replace(
+        '#include <map_fragment>',
+        `{
+          // Anti-tiling: the same soil at three scales. Large blotches break the 14 m repeat,
+          // close-up grit adds detail that fades out before it can shimmer.
+          tUv = vMapUv;
+          vec4 base = texture2D(map, vMapUv);
+          vec4 macro = texture2D(map, vMapUv * 0.161 + vec2(0.37, 0.11));
+          vec4 grit = texture2D(map, vMapUv * 3.7 + vec2(0.5, 0.2));
+          float gFade = 1.0 - smoothstep(0.02, 0.09, length(fwidth(vMapUv * 3.7)));
+          vec3 col = mix(base.rgb, macro.rgb, 0.45);
+          float ml = dot(macro.rgb, vec3(0.333));
+          col *= 0.82 + 0.4 * smoothstep(0.35, 0.75, ml);
+          col *= mix(1.0, 0.8 + 0.4 * dot(grit.rgb, vec3(0.333)), gFade);
+          // Patches of dry grass and scrub on the open ground (UV is world metres / 14), with
+          // trampled bare earth between them, so empty plots are not one flat brown.
+          vec2 wp = vMapUv * 14.0;
+          float pn = tNoise(wp * 0.045) * 0.6 + tNoise(wp * 0.13 + 17.0) * 0.3 + tNoise(wp * 0.5 + 3.0) * 0.1;
+          float grassK = smoothstep(0.5, 0.68, pn);
+          float tuft = smoothstep(0.35, 0.8, tNoise(wp * 2.1)) * gFade;
+          vec3 dryGrass = vec3(0.78, 0.74, 0.45) * (0.75 + 0.5 * dot(grit.rgb, vec3(0.333)));
+          vec3 greenGrass = vec3(0.55, 0.62, 0.34) * (0.75 + 0.5 * dot(grit.rgb, vec3(0.333)));
+          vec3 grassCol = mix(dryGrass, greenGrass, smoothstep(0.62, 0.8, tNoise(wp * 0.02 + 40.0)));
+          col = mix(col, grassCol * (0.85 + 0.3 * tuft), grassK * 0.75);
+          float bare = smoothstep(0.62, 0.8, tNoise(wp * 0.08 + 9.0)) * (1.0 - grassK);
+          col *= 1.0 - 0.12 * bare;
+          // Rain soaks the dust darker.
+          col *= 1.0 - 0.33 * uWet;
+          diffuseColor.rgb *= col;
+          tBump = dot(base.rgb, vec3(0.333)) * 0.6 + dot(grit.rgb, vec3(0.333)) * 0.4 * gFade;
+        }`,
+      )
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.55, uWet);')
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          // Small relief from the soil itself (three's perturbNormalArb, derivative bump).
+          vec3 dpdx = dFdx(-vViewPosition), dpdy = dFdy(-vViewPosition);
+          float hx = dFdx(tBump), hy = dFdy(tBump);
+          float fade = 1.0 - smoothstep(0.03, 0.12, length(fwidth(tUv)));
+          vec3 r1 = cross(dpdy, normal), r2 = cross(normal, dpdx);
+          float det = dot(dpdx, r1);
+          vec3 grad = sign(det) * (hx * r1 + hy * r2);
+          normal = normalize(mix(normal, normalize(abs(det) * normal - grad * 0.6), fade));
+        }`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'bhiwadi-terrain';
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.name = 'terrain';

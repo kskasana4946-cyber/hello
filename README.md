@@ -15,6 +15,14 @@ building footprints). About 5,000 of those buildings use their real height as me
 > **ten buildings you can walk into**, and **Chapter 1, “Wrong Package”**, **Chapter 2, “Night Shift”**
 > and **Chapter 3, “Second Signature”**, start to finish.
 
+### Real places
+
+Story spots and courier stops sit in real Bhiwadi localities: **RIICO Industrial Area Phases I–III**
+(the warehouse, freight yard and the Old Dye Works), **UIT** sectors (Mara's flat in Sector 9, the
+Hanuman Mandir in Sector 3, the medical store in Sector 2), **Bhagat Singh Colony** (market and the
+**Bhiwadi Bus Stand**), **Phool Bagh**, **Kamal Chowk**, **Alwar Bypass Road** and **NH-919**. **ESIC Hospital**
+stands at its real OpenStreetMap position. The businesses and characters are fictional.
+
 ## Run it locally
 
 You need [Node.js](https://nodejs.org) 18 or newer.
@@ -190,6 +198,12 @@ The story, characters, code and procedural art are original.
   PMREM and becomes the scene environment, so car paint, window glass, puddles and water reflect the
   buildings, trees, traffic and street lights actually around them. Soft shadows, car contact shadows, and an EffectComposer chain (GTAO, bloom, colour grade, FXAA / SMAA /
   MSAA). Pooled GPU particles for sparks, tyre smoke, dust and engine smoke.
+- **Surfaces:** all textures are drawn procedurally at load time (no binary art). Roads carry
+  aggregate, tyre-polished wheel paths, oil drips, tar-sealed cracks, repair patches and worn paint;
+  the ground mixes the soil texture at three scales with noise-driven dry-grass and scrub patches,
+  and darkens and turns glossy in rain; building walls get derivative bump relief; shop doors have
+  painted corrugated-tin awnings; and signs auto-fit their text. Heavy instanced meshes are split
+  into 400 m cells so the camera only draws the cells it can see.
 - **Interiors:** each room is a sealed box 60 m under its own building, built the first time you
   enter. Inside, the sun becomes the ceiling light, fog and rain switch off, the camera moves in, and
   loose objects are Jolt dynamic bodies that Mara pushes with an impulse from her walking speed.

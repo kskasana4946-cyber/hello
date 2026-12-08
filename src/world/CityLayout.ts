@@ -71,7 +71,12 @@ export interface Poi { name: string; kind: string; x: number; z: number }
 
 export interface Location {
   id: string;
+  /** Full name shown in jobs and the taxi list, with the real Bhiwadi locality. */
   name: string;
+  /** Short name for signs. */
+  short: string;
+  /** Real Bhiwadi locality the spot is in (RIICO phases, UIT sectors, colonies, roads). */
+  area?: string;
   /** Pavement spot just off the road (where the player walks to / NPCs stand near). */
   x: number;
   z: number;
@@ -309,6 +314,7 @@ export function areaKindAt(x: number, z: number): AreaKind | null {
 
 interface LocSpec {
   name: string;
+  area?: string;
   near: [number, number];
   /** Road classes allowed for the frontage (default: any but tracks). */
   classes?: number[];
@@ -338,7 +344,9 @@ function makeLocation(id: string, s: LocSpec): Location {
   const carDir = leftX * nx + leftZ * nz > 0 ? 1 : -1; // drive the direction whose left lane is on our side
   return {
     id,
-    name: s.name,
+    name: s.area ? `${s.name}, ${s.area}` : s.name,
+    short: s.name,
+    area: s.area,
     x: px + nx * off,
     z: pz + nz * off,
     heading: Math.atan2(ux * carDir, uz * carDir),
@@ -359,21 +367,21 @@ const poi = (name: string): [number, number] => {
 };
 
 const SPECS: Record<string, LocSpec> = {
-  depot: { name: 'Quinn & Co. Courier Depot', near: [-600, 300], classes: [1, 2, 3, 4], clear: 26, courier: true, landmark: 'depot' },
-  warehouse: { name: 'Saltmarket Logistics Warehouse', near: [1160, -140], classes: [3, 4, 5, 6], clear: 30, landmark: 'warehouse' },
-  pier7: { name: 'Bay 7 Freight Yard', near: [1330, -1330], classes: [1, 3, 4, 5, 6], clear: 30, landmark: 'yard' },
-  cannery: { name: 'Old Dye Works', near: [1730, 1000], classes: [1, 3, 4, 5, 6], clear: 30, landmark: 'factory' },
-  apartment: { name: "Mara's flat, Greenview Towers", near: [0, 540], classes: [3, 4, 5], clear: 18, landmark: 'tower' },
-  hospital: { name: 'ESIC Hospital', near: poi('ESIC Hospital'), clear: 0, landmark: 'hospital' },
-  policeHQ: { name: 'City Police Station', near: [-430, -735], classes: [1, 2, 3, 4], clear: 22, landmark: 'police' },
-  airfield: { name: 'Bus Stand', near: [-930, 300], classes: [0, 1, 2, 3], clear: 20, courier: true, landmark: 'busstand' },
-  diner: { name: 'Highway Dhaba', near: [-1000, -670], classes: [0, 1, 2, 3, 4], clear: 14, courier: true, landmark: 'dhaba' },
-  market: { name: 'Central Market', near: [-130, -330], clear: 12, courier: true, landmark: 'shop' },
-  studio: { name: 'Studio Nine Photo Lab', near: [-1170, -170], clear: 12, courier: true, landmark: 'shop' },
-  bistro: { name: 'Chai Corner', near: [330, 170], clear: 10, courier: true, landmark: 'shop' },
-  lookout: { name: 'Hanuman Temple', near: [730, 1330], clear: 14, courier: true, landmark: 'temple' },
-  tower: { name: 'Trade Centre', near: [70, -900], classes: [1, 2, 3, 4], clear: 14, courier: true, landmark: 'shop' },
-  boatyard: { name: 'Sector 2 Medical Store', near: [-380, 470], clear: 10, courier: true, landmark: 'shop' },
+  depot: { name: 'Quinn & Co. Courier Depot', area: 'Alwar Bypass Road', near: [-600, 300], classes: [1, 2, 3, 4], clear: 26, courier: true, landmark: 'depot' },
+  warehouse: { name: 'Saltmarket Logistics Warehouse', area: 'RIICO Phase I', near: [1160, -140], classes: [3, 4, 5, 6], clear: 30, landmark: 'warehouse' },
+  pier7: { name: 'Bay 7 Freight Yard', area: 'RIICO Phase II', near: [1330, -1330], classes: [1, 3, 4, 5, 6], clear: 30, landmark: 'yard' },
+  cannery: { name: 'Old Dye Works', area: 'RIICO Phase III', near: [1730, 1000], classes: [1, 3, 4, 5, 6], clear: 30, landmark: 'factory' },
+  apartment: { name: "Mara's flat, Greenview Towers", area: 'UIT Sector 9', near: [0, 540], classes: [3, 4, 5], clear: 18, landmark: 'tower' },
+  hospital: { name: 'ESIC Hospital', area: 'Bhiwadi', near: poi('ESIC Hospital'), clear: 0, landmark: 'hospital' },
+  policeHQ: { name: 'Bhiwadi Police Station', area: 'UIT', near: [-430, -735], classes: [1, 2, 3, 4], clear: 22, landmark: 'police' },
+  airfield: { name: 'Bhiwadi Bus Stand', area: 'Bhagat Singh Colony', near: [-930, 300], classes: [0, 1, 2, 3], clear: 20, courier: true, landmark: 'busstand' },
+  diner: { name: 'Highway Dhaba', area: 'NH-919', near: [-1000, -670], classes: [0, 1, 2, 3, 4], clear: 14, courier: true, landmark: 'dhaba' },
+  market: { name: 'Bhagat Singh Colony Market', area: 'UIT', near: [-130, -330], clear: 12, courier: true, landmark: 'shop' },
+  studio: { name: 'Studio Nine Photo Lab', area: 'Phool Bagh', near: [-1170, -170], clear: 12, courier: true, landmark: 'shop' },
+  bistro: { name: 'Chai Corner', area: 'Kamal Chowk', near: [330, 170], clear: 10, courier: true, landmark: 'shop' },
+  lookout: { name: 'Hanuman Mandir', area: 'UIT Sector 3', near: [730, 1330], clear: 14, courier: true, landmark: 'temple' },
+  tower: { name: 'Trade Centre', area: 'Alwar Bypass Road', near: [70, -900], classes: [1, 2, 3, 4], clear: 14, courier: true, landmark: 'shop' },
+  boatyard: { name: 'Sector 2 Medical Store', area: 'UIT Sector 2', near: [-380, 470], clear: 10, courier: true, landmark: 'shop' },
 };
 
 export const LOCATIONS: Record<string, Location> = {};
@@ -382,7 +390,7 @@ for (const [id, s] of Object.entries(SPECS)) LOCATIONS[id] = makeLocation(id, s)
 // The courier car parks in front of the depot.
 {
   const d = LOCATIONS.depot;
-  LOCATIONS.depotCar = { ...d, id: 'depotCar', name: 'Depot parking', x: d.carX, z: d.carZ, clear: 0, landmark: undefined, courier: false };
+  LOCATIONS.depotCar = { ...d, id: 'depotCar', name: 'Depot parking', short: 'Depot parking', x: d.carX, z: d.carZ, clear: 0, landmark: undefined, courier: false };
 }
 
 /** A point relative to a location: `along` the road (in its heading direction), `out` away from the road. */

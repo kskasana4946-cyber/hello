@@ -104,7 +104,7 @@ export const chapter01: Chapter = {
       lines: [
         { who: 'Unknown', text: 'Ms. Quinn. You are holding something of mine.' },
         { who: 'Mara', text: 'Then you can come sign for it.' },
-        { who: 'Unknown', text: 'Bring it to the Old Dye Works. Five hundred for your trouble, and we never speak again.' },
+        { who: 'Unknown', text: 'Bring it to the Old Dye Works, RIICO Phase III. Five hundred for your trouble, and we never speak again.' },
         {
           who: 'Unknown', text: 'Or open it, and learn what curiosity costs in this town.',
           choices: [

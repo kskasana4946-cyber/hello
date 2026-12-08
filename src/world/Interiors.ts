@@ -428,6 +428,34 @@ function shelfGoodsTexture(seed: number, palette: string[]) {
   });
 }
 
+/** Painted corrugated tin for shop-door awnings: ribs, chipped paint, rust streaks at the lip. */
+function tinTexture(paint: string) {
+  return cached(`tin-${paint}`, () => {
+    const { c, g } = canvas(256, 128);
+    const r = rnd(paint.length * 977 + paint.charCodeAt(1));
+    g.fillStyle = paint;
+    g.fillRect(0, 0, 256, 128);
+    for (let x = 0; x < 256; x += 16) {
+      const gr = g.createLinearGradient(x, 0, x + 16, 0);
+      gr.addColorStop(0, 'rgba(0,0,0,0.22)');
+      gr.addColorStop(0.45, 'rgba(255,255,255,0.18)');
+      gr.addColorStop(1, 'rgba(0,0,0,0.22)');
+      g.fillStyle = gr;
+      g.fillRect(x, 0, 16, 128);
+    }
+    for (let i = 0; i < 60; i++) {
+      g.fillStyle = `rgba(${140 + r() * 40},${70 + r() * 30},${30 + r() * 20},${0.15 + r() * 0.35})`;
+      g.fillRect(r() * 256, 100 + r() * 28, 1 + r() * 3, 4 + r() * 20);
+    }
+    for (let i = 0; i < 90; i++) {
+      g.fillStyle = `rgba(170,170,165,${0.2 + r() * 0.4})`;
+      g.fillRect(r() * 256, r() * 128, 1 + r() * 4, 1 + r() * 3);
+    }
+    return tex(c);
+  });
+}
+const AWNING_PAINT = ['#2f7d6d', '#2b5c9e', '#b8462e', '#3f7f3a', '#c08a1e', '#6d4c8f'];
+
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
 function mat(key: string, make: () => THREE.MeshStandardMaterial) {
   let m = matCache.get(key);
@@ -676,7 +704,7 @@ export const INTERIORS: Record<string, InteriorDef> = {
   // Mara's flat: a 2BHK of about 900 sq ft, the size Bhiwadi societies (Ashiana, Omaxe) sell most.
   // Living-dining room with an open kitchen, Mara's bedroom behind a partition, balcony window.
   flat: {
-    id: 'flat', loc: 'apartment', name: 'Flat 704, Greenview Towers', door: [0, 7.15], size: [12, 10, 3.0],
+    id: 'flat', loc: 'apartment', name: 'Flat 704, Greenview Towers, UIT Sector 9', door: [0, 7.15], size: [12, 10, 3.0],
     light: HOME_LIGHT, ambience: 'home',
     interact: [{ x: 3.9, z: 7.6, prompt: 'Sleep until morning (saves the game)', action: 'sleep' }],
     build(k) {
@@ -749,7 +777,7 @@ export const INTERIORS: Record<string, InteriorDef> = {
 
   // Highway dhaba: charpais and steel tables, a clay tandoor and an open kitchen you can watch.
   dhaba: {
-    id: 'dhaba', loc: 'diner', name: 'Highway Dhaba', door: [0, 7.9], size: [14, 8, 3.6],
+    id: 'dhaba', loc: 'diner', name: 'Highway Dhaba, NH-919', door: [0, 7.9], size: [14, 8, 3.6],
     light: { color: 0xffd29a, intensity: 1.8, ambient: 0.75, sky: 0xffe8c8, ground: 0x7a5a3a, tilt: [0.3, 0.2] }, ambience: 'dhaba',
     interact: [{ x: -2.2, z: 5.6, prompt: 'Eat a thali (₹60, full health)', action: 'eat', cost: 60 }],
     build(k) {
@@ -977,7 +1005,7 @@ export const INTERIORS: Record<string, InteriorDef> = {
   // Kirana store: covered bins of rice and dal in front of the counter, the scale on it,
   // packed goods on the shelves behind, the owner where he can see the door.
   kirana: {
-    id: 'kirana', loc: 'market', name: 'Central Market General Store', door: [0, 3.95], size: [8, 6.5, 3.2],
+    id: 'kirana', loc: 'market', name: 'Bhagat Singh Colony General Store', door: [0, 3.95], size: [8, 6.5, 3.2],
     light: SHOP_LIGHT, ambience: 'shop',
     build(k) {
       const [w, d, h] = this.size;
@@ -1021,7 +1049,7 @@ export const INTERIORS: Record<string, InteriorDef> = {
 
   // Chai stall: a kettle that never leaves the flame, rusk jars, benches, the menu board.
   chai: {
-    id: 'chai', loc: 'bistro', name: 'Chai Corner', door: [0, 3.95], size: [8, 6.5, 3.2],
+    id: 'chai', loc: 'bistro', name: 'Chai Corner, Kamal Chowk', door: [0, 3.95], size: [8, 6.5, 3.2],
     light: { color: 0xffdcae, intensity: 1.9, ambient: 0.8, sky: 0xffefd8, ground: 0x7a5a3a, tilt: [0.25, 0.2] }, ambience: 'shop',
     interact: [{ x: 0.9, z: 3.7, prompt: 'Cutting chai (₹10, +30 health)', action: 'chai', cost: 10 }],
     build(k) {
@@ -1073,7 +1101,7 @@ export const INTERIORS: Record<string, InteriorDef> = {
 
   // Photo lab: a studio corner with a backdrop and umbrella light, and the print counter.
   photo: {
-    id: 'photo', loc: 'studio', name: 'Studio Nine Photo Lab', door: [0, 3.95], size: [8, 6.5, 3.2],
+    id: 'photo', loc: 'studio', name: 'Studio Nine Photo Lab, Phool Bagh', door: [0, 3.95], size: [8, 6.5, 3.2],
     light: SHOP_LIGHT, ambience: 'shop',
     build(k) {
       const [w, d, h] = this.size;
@@ -1098,7 +1126,7 @@ export const INTERIORS: Record<string, InteriorDef> = {
 
   // Trade Centre lobby: reception desk, waiting sofa, lift doors, plants.
   lobby: {
-    id: 'lobby', loc: 'tower', name: 'Trade Centre', door: [0, 3.95], size: [8, 6.5, 3.4],
+    id: 'lobby', loc: 'tower', name: 'Trade Centre, Alwar Bypass Road', door: [0, 3.95], size: [8, 6.5, 3.4],
     light: SHOP_LIGHT, ambience: 'office',
     build(k) {
       const [w, d, h] = this.size;
@@ -1184,7 +1212,22 @@ export class Interiors {
       if (shop) add(0.04, 2.0, 0.08, 0, 0.1, 0.12, frameM);
       add(0.1, 0.05, 0.05, 0.42, 1.0, 0.14, STEEL());
       add(0.22, 0.12, 0.16, 0, 2.55, 0.12, lampM);
-      add(1.6, 0.08, 0.6, 0, 2.48, 0.3, frameM); // little canopy over the door
+      // Sloped tin awning over the door, painted a shop colour (reads as an awning, not a dark slab
+      // when the camera is close above it).
+      {
+        const paint = AWNING_PAINT[[...def.id].reduce((a, ch) => a + ch.charCodeAt(0), 0) % AWNING_PAINT.length];
+        const tinM = mat(`ext-tin-${paint}`, () => new THREE.MeshStandardMaterial({ map: tinTexture(paint), roughness: 0.55, metalness: 0.35 }));
+        const edgeM = solid(0x8a8f94, 0.5, 0.6);
+        const aw = new THREE.Mesh(BOX, [edgeM, edgeM, tinM, edgeM, edgeM, edgeM]);
+        aw.scale.set(1.9, 0.04, 0.85);
+        aw.position.set(0, 2.5, 0.42);
+        aw.rotation.x = 0.22;
+        aw.castShadow = true;
+        aw.receiveShadow = true;
+        g.add(aw);
+      }
+      // Thin collider so the follow camera pulls in under the canopy instead of hovering on top of it.
+      this.physics.addStaticBox(p.x + Math.sin(rot) * 0.42, y + 2.5, p.z + Math.cos(rot) * 0.42, 0.95, 0.08, 0.42, rot);
       this.scene.add(g);
     }
   }
