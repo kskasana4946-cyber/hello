@@ -40,6 +40,9 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Omit<Gr
   ultra: { resolution: 1, shadows: 3, drawDistance: 1800, antialias: 'msaa', bloom: true, ambientOcclusion: true, reflections: 2, colorGrade: true, traffic: 1.3, crowd: 1.3 },
 };
 
+/** Most pixels (in millions) each preset renders per frame, whatever the screen's density. */
+const PIXEL_BUDGET: Record<GraphicsPreset, number> = { low: 1.0, medium: 1.6, high: 2.4, ultra: 3.7, custom: 2.4 };
+
 export function presetSettings(p: Exclude<GraphicsPreset, 'custom'>, keep?: Partial<GraphicsSettings>): GraphicsSettings {
   return { preset: p, fpsCap: keep?.fpsCap ?? 0, showFps: keep?.showFps ?? false, ...GRAPHICS_PRESETS[p] };
 }
@@ -123,7 +126,7 @@ export class Graphics {
     const prev = this.settings;
     this.settings = { ...s };
     const r = this.renderer;
-    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * s.resolution);
+    r.setPixelRatio(this.pixelRatio());
     const sizes = [0, 1024, 2048, 4096];
     const shadowsWereOn = r.shadowMap.enabled;
     r.shadowMap.enabled = s.shadows > 0;
@@ -186,8 +189,22 @@ export class Graphics {
     }
   }
 
+  /**
+   * Retina screens and tablets report 2-3x density: rendering every one of those pixels through
+   * MSAA, bloom and the grade is the single biggest cost on an iPad or a high-DPI laptop. The
+   * preset's resolution scales the density, then a pixel budget caps the total per frame.
+   */
+  private pixelRatio() {
+    const s = this.settings;
+    const want = Math.min(window.devicePixelRatio || 1, 2) * s.resolution;
+    const budget = (PIXEL_BUDGET[s.preset] ?? PIXEL_BUDGET.high) * 1e6;
+    const area = Math.max(1, window.innerWidth * window.innerHeight);
+    return Math.max(0.5, Math.min(want, Math.sqrt(budget / area)));
+  }
+
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
+    this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.setSize(w, h, false);
     if (this.composer) {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());

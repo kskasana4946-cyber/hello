@@ -1,7 +1,20 @@
 import * as THREE from 'three';
 
+/** A cell and how far away it stops being drawn (small things vanish sooner). */
+interface Cell { mesh: THREE.InstancedMesh; centre: THREE.Vector3; radius: number; reach: number }
+const allCells: Cell[] = [];
+
 /**
- * Splits heavy static InstancedMeshes (trees, water tanks, balconies, poles...) into 400 m grid
+ * Hide cells beyond their reach or the draw distance. A hidden cell skips the main pass, the
+ * shadow map and the reflection probe alike: bushes, roof tanks and AC units a few hundred metres
+ * away are a pixel or two each but cost as much to draw as the ones beside the camera.
+ */
+export function cullInstanceCells(eye: THREE.Vector3, drawDistance: number) {
+  for (const c of allCells) c.mesh.visible = c.centre.distanceTo(eye) - c.radius < Math.min(c.reach, drawDistance);
+}
+
+/**
+ * Splits heavy static InstancedMeshes (trees, water tanks, balconies, poles...) into 160 m grid
  * cells. Light ones are left whole: splitting them would only add draw calls.
  *
  * three.js frustum-culls an InstancedMesh as one object, against a bounding sphere around all of
@@ -15,7 +28,7 @@ import * as THREE from 'three';
  * original (to toggle `visible` at night, or to change its material) keeps working.
  * Meshes flagged `userData.dynamic` (instances that move at runtime) are left alone.
  */
-export function chunkInstances(root: THREE.Object3D, cellSize = 400, minTriangles = 60000) {
+export function chunkInstances(root: THREE.Object3D, cellSize = 160, minTriangles = 60000) {
   const targets: THREE.InstancedMesh[] = [];
   root.traverse((o) => {
     const m = o as THREE.InstancedMesh;
@@ -60,6 +73,13 @@ export function chunkInstances(root: THREE.Object3D, cellSize = 400, minTriangle
       m.computeBoundingSphere();
       src.add(m);
       made++;
+      // Reach from the object's size: ~110x its radius (a 1 m bush fades out at ~160 m, a tree
+      // crown at ~450 m, an 8 m lamp post at ~480 m).
+      src.geometry.boundingSphere ?? src.geometry.computeBoundingSphere();
+      let scale = 0;
+      for (let j = 0; j < idx.length; j++) { m.getMatrixAt(j, mat); scale = Math.max(scale, mat.getMaxScaleOnAxis()); }
+      const size = src.geometry.boundingSphere!.radius * scale;
+      allCells.push({ mesh: m, centre: m.boundingSphere!.center.clone(), radius: m.boundingSphere!.radius, reach: Math.max(160, size * 110) });
     }
     src.layers.disableAll();
     src.userData.chunked = true;

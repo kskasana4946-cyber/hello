@@ -40,11 +40,15 @@ import { Environment } from '../world/Environment';
 import { Markers } from '../world/Markers';
 import { INTERIORS, INTERIOR_FLOOR_Y, Interiors, doorStep, interiorPoint, type InteriorDef, type Interactable } from '../world/Interiors';
 import { buildTerrain } from '../world/Terrain';
+import { cullInstanceCells } from '../world/chunkInstances';
 import { EventBus } from './EventBus';
 import { clamp, formatMoney } from './math';
 import { SaveSystem, newSave, type SaveData } from './SaveSystem';
 
 type GameState = 'title' | 'playing' | 'paused' | 'complete';
+
+/** Bump when an update makes frames notably heavier, so saved graphics get re-tuned once. */
+const TUNE_REV = 1;
 
 function loadSettings(): Settings {
   const defaults: Settings = { volume: 0.8, invertY: false, sensitivity: 1, graphics: presetSettings(detectPreset()) };
@@ -172,7 +176,11 @@ export class Game implements StoryHost {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // Count draw calls over the whole frame, not just the last post-processing pass.
     this.renderer.info.autoReset = false;
-    if (!SaveSystem.loadSettings<{ graphics?: unknown }>({}).graphics) this.autoTune = { samples: [], wait: 5, rejected: new Set(), raised: false };
+    // Tune on first run, and once again after an update that made the game heavier (the saved
+    // preset may have been fine before the crowd and cloth got more detailed).
+    const saved = SaveSystem.loadSettings<{ graphics?: unknown; tuneRev?: number }>({});
+    const qa = new URLSearchParams(location.search).has('qa'); // test runs keep the preset they ask for
+    if (!qa && (!saved.graphics || (saved.tuneRev ?? 0) < TUNE_REV)) this.autoTune = { samples: [], wait: 5, rejected: new Set(), raised: false };
 
     buildTerrain(this.scene, physics);
     progress('Paving roads and raising towers…', 0.55);
@@ -307,12 +315,14 @@ export class Game implements StoryHost {
       onNew: () => this.newGame(),
       onContinue: () => existing && this.loadGame(existing),
       settings: this.settings,
-      onSettings: (s) => this.applySettings(s),
+      onSettings: (s) => this.applySettings(s, true),
     });
   }
 
-  private applySettings(s: Settings) {
+  private applySettings(s: Settings, byPlayer = false) {
     this.settings = { ...s, graphics: { ...s.graphics } };
+    // The player's own choice stands: no more automatic changes.
+    if (byPlayer) { this.settings.tuneRev = TUNE_REV; this.autoTune = null; }
     SaveSystem.writeSettings(this.settings);
     this.audio.setVolume(s.volume);
     this.input.mouseSensitivity = 0.0022 * s.sensitivity;
@@ -410,7 +420,7 @@ export class Game implements StoryHost {
       onSave: () => { this.writeSave(true); this.resume(); },
       onQuit: () => { this.audio.suspend(false); this.resetWorld(); this.showTitle(); },
       settings: this.settings,
-      onSettings: (s) => this.applySettings(s),
+      onSettings: (s) => this.applySettings(s, true),
     });
   }
 
@@ -1200,6 +1210,7 @@ export class Game implements StoryHost {
     if (this.driving) this.probeHidden.push(this.driving.car.visual.root);
     this.env.probeHidden = this.probeHidden;
     this.renderer.info.reset();
+    cullInstanceCells(this.camera.position, this.settings.graphics.drawDistance);
     this.env.update(dt, focus, this.camera);
     this.graphics.setNight(this.env.night);
     this.markers.update(dt, this.camera.position);
@@ -1240,7 +1251,8 @@ export class Game implements StoryHost {
       next = order[i + 1];
     }
     if (!next) {
-      // Settled: remember the choice so this only ever runs once.
+      // Settled: remember the choice so this only runs again after a heavier update.
+      this.settings.tuneRev = TUNE_REV;
       SaveSystem.writeSettings(this.settings);
       this.autoTune = null;
       return;

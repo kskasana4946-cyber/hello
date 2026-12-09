@@ -9,6 +9,8 @@ export interface Settings {
   graphics: GraphicsSettings;
   /** Legacy (pre-graphics-menu) field, migrated on load. */
   quality?: 'high' | 'low';
+  /** Which revision of the game last settled the graphics (by the player or by auto-tuning). */
+  tuneRev?: number;
 }
 
 const CONTROLS_HTML = `

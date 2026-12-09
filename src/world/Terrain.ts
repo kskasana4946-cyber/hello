@@ -160,9 +160,38 @@ float tNoise(vec2 p) {
       );
   };
   mat.customProgramCacheKey = () => `bhiwadi-terrain-${pbr.ground ? 'pbr' : 'flat'}`;
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
+  // Drawn as tiles that share the vertex data (normals already smooth across the seams), so the
+  // ground behind the camera or past the far plane is culled instead of all 520k triangles being
+  // drawn every frame.
+  const mesh = new THREE.Group();
   mesh.name = 'terrain';
+  const T = 8, per = Math.ceil((n - 1) / T);
+  for (let tz = 0; tz < T; tz++) {
+    for (let tx = 0; tx < T; tx++) {
+      const sub: number[] = [];
+      let lo = Infinity, hi = -Infinity;
+      for (let iz = tz * per; iz < Math.min(n - 1, (tz + 1) * per); iz++) {
+        for (let ix = tx * per; ix < Math.min(n - 1, (tx + 1) * per); ix++) {
+          const v00 = iz * n + ix, v10 = v00 + 1, v01 = v00 + n, v11 = v01 + 1;
+          sub.push(v00, v01, v11, v00, v11, v10);
+          for (const v of [v00, v11]) { lo = Math.min(lo, heights[v]); hi = Math.max(hi, heights[v]); }
+        }
+      }
+      if (!sub.length) continue;
+      const tg = new THREE.BufferGeometry();
+      for (const k of ['position', 'normal', 'color', 'uv']) tg.setAttribute(k, geo.getAttribute(k));
+      tg.setIndex(sub);
+      const x0 = -half + tx * per * cell, x1 = -half + Math.min(n - 1, (tx + 1) * per) * cell;
+      const z0 = -half + tz * per * cell, z1 = -half + Math.min(n - 1, (tz + 1) * per) * cell;
+      tg.boundingBox = new THREE.Box3(new THREE.Vector3(x0, lo, z0), new THREE.Vector3(x1, hi, z1));
+      tg.boundingSphere = tg.boundingBox.getBoundingSphere(new THREE.Sphere());
+      const tile = new THREE.Mesh(tg, mat);
+      tile.receiveShadow = true;
+      tile.name = 'terrain';
+      tile.matrixAutoUpdate = false;
+      mesh.add(tile);
+    }
+  }
   mesh.matrixAutoUpdate = false;
   scene.add(mesh);
 
