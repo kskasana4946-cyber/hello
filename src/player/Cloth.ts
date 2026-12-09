@@ -14,6 +14,7 @@ export const smooth = (a: number, b: number, x: number) => {
 
 const _c = new THREE.Vector3(), _d = new THREE.Vector3(), _ab = new THREE.Vector3();
 const _p = new THREE.Vector3(), _w = new THREE.Vector3(), _s = new THREE.Vector3();
+const _q = new THREE.Quaternion();
 
 /** Something cloth and hair are kept out of. */
 export interface Hit {
@@ -389,6 +390,7 @@ export class ClothStrip {
   private pins: Pin[] = [];
   private time = Math.random() * 100;
   private lastAnchor = new THREE.Vector3();
+  private lastTurn = new THREE.Quaternion();
   private restLocal: Float32Array;
   private faceDrag: number;
   private wind: number;
@@ -425,6 +427,7 @@ export class ClothStrip {
     this.restLocal = new Float32Array(this.n * 3);
     this.storeRest();
     anchor.getWorldPosition(this.lastAnchor);
+    anchor.getWorldQuaternion(this.lastTurn);
 
     const pairs: number[] = [], k: number[] = [];
     const id = (r: number, c: number) => r * cols + c;
@@ -512,6 +515,7 @@ export class ClothStrip {
   /** Rigid: carry the rest drape on the anchor bone (cheap, for people a little way off). */
   follow() {
     this.anchor.getWorldPosition(this.lastAnchor);
+    this.anchor.getWorldQuaternion(this.lastTurn);
     for (const pin of this.pins) {
       pin.to.copy(pin.local).applyMatrix4(pin.bone.matrixWorld);
       pin.from.copy(pin.to);
@@ -522,8 +526,11 @@ export class ClothStrip {
 
   update(dt: number) {
     this.anchor.getWorldPosition(_w);
-    const jump = _w.distanceTo(this.lastAnchor) > 0.8;
+    this.anchor.getWorldQuaternion(_q);
+    // A teleport or an instant turn (respawn, cutscene placement): start again from the drape.
+    const jump = _w.distanceTo(this.lastAnchor) > 0.8 || _q.angleTo(this.lastTurn) > 0.7;
     this.lastAnchor.copy(_w);
+    this.lastTurn.copy(_q);
     for (const pin of this.pins) {
       pin.from.copy(pin.to);
       pin.to.copy(pin.local).applyMatrix4(pin.bone.matrixWorld);
@@ -662,7 +669,7 @@ export function drapeStole(model: THREE.Object3D, root: THREE.Object3D, cols: Hi
   const front = (x: number, y: number) => new THREE.Vector3(x, y, frontZ(x, y) + 0.016);
   const back = (x: number, y: number, all = false) => new THREE.Vector3(x, y, backZ(x, y, all) - 0.016);
   // Left half: hanging end in front, up over the shoulder, to the back.
-  const frontRun = [1, 0.72, 0.48, 0.28, 0.13].map((t) => front(pinX * (1.05 + 0.18 * t), pinY - t * L));
+  const frontRun = [1, 0.72, 0.48, 0.28, 0.13].map((t) => front(pinX * (1.0 + 0.12 * t), pinY - t * L));
   const top = [front(pinX, pinY - 0.035), new THREE.Vector3(pinX, pinY, pinZ)];
   let path: THREE.Vector3[];
   if (st.kind === 'gamchha') {
@@ -680,7 +687,7 @@ export function drapeStole(model: THREE.Object3D, root: THREE.Object3D, cols: Hi
   const spacing = 0.04;
   const rows = Math.max(4, Math.round(total / spacing) + 1);
   const colsN = st.kind === 'shawl' ? 6 : 5;
-  const wide = st.kind === 'shawl' ? 0.3 : st.kind === 'gamchha' ? 0.13 : 0.21;
+  const wide = st.kind === 'shawl' ? 0.3 : st.kind === 'gamchha' ? 0.13 : 0.18;
   const narrow = st.kind === 'shawl' ? 0.16 : st.kind === 'gamchha' ? 0.09 : 0.08;
   const init = new Float32Array(rows * colsN * 3);
   const along = new Float32Array(rows);
