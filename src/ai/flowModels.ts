@@ -14,6 +14,35 @@ import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/Buff
 
 export const M_PAINT = 0, M_GLASS = 1, M_CHROME = 2, M_MATTE = 3;
 
+/** While set, wheels and seated people are collected separately (drivable vehicles). */
+let wheelSink: { geos: THREE.BufferGeometry[]; centre: THREE.Vector3; r: number }[] | null = null;
+let peopleSink: THREE.BufferGeometry[] | null = null;
+
+export interface DetailParts {
+  body: THREE.BufferGeometry;
+  /** Driver and passengers (shown while someone drives it). */
+  people: THREE.BufferGeometry | null;
+  /** Each wheel centred on its hub. */
+  wheels: { geo: THREE.BufferGeometry; centre: THREE.Vector3; r: number }[];
+}
+
+/** Build a detailed model with separate wheels and occupants, for a physics vehicle. */
+export function detailParts(build: () => THREE.BufferGeometry): DetailParts {
+  wheelSink = [];
+  peopleSink = [];
+  try {
+    const body = build();
+    return {
+      body,
+      people: peopleSink.length ? merge(peopleSink) : null,
+      wheels: wheelSink.map((w) => ({ geo: merge(w.geos), centre: w.centre, r: w.r })),
+    };
+  } finally {
+    wheelSink = null;
+    peopleSink = null;
+  }
+}
+
 export function vp(g: THREE.BufferGeometry, color: number, slot = 0, glow = 0, surface = M_PAINT) {
   const out = g.index ? g.toNonIndexed() : g;
   if (out.getAttribute('uv')) out.deleteAttribute('uv');
@@ -89,7 +118,13 @@ const sphere = (r: number, x: number, y: number, z: number, w = 10, h = 8) => ne
 const rbox = (w: number, h: number, d: number, r: number, x: number, y: number, z: number) => side([[-d / 2 + r, -h / 2 + r], [d / 2 - r, -h / 2 + r], [d / 2 - r, h / 2 - r], [-d / 2 + r, h / 2 - r]], w, r * 0.9, x).translate(0, y, z);
 
 /** Tyre, rim and hub on an axle along x. `spokes` draws a wire-spoke (motorcycle) wheel. */
-function wheel(p: THREE.BufferGeometry[], r: number, w: number, x: number, y: number, z: number, opts: { rim?: number; rimR?: number; spokes?: boolean; tread?: boolean } = {}) {
+function wheel(dest: THREE.BufferGeometry[], r: number, w: number, x: number, y: number, z: number, opts: { rim?: number; rimR?: number; spokes?: boolean; tread?: boolean } = {}) {
+  // Drivable builds take each wheel as its own part, centred on its hub, so it can spin and steer.
+  const p: THREE.BufferGeometry[] = wheelSink ? [] : dest;
+  wheelParts(p, r, w, x, y, z, opts);
+  if (wheelSink) wheelSink.push({ geos: p.map((g) => g.translate(-x, -y, -z)), centre: new THREE.Vector3(x, y, z), r });
+}
+function wheelParts(p: THREE.BufferGeometry[], r: number, w: number, x: number, y: number, z: number, opts: { rim?: number; rimR?: number; spokes?: boolean; tread?: boolean }) {
   const put = (g: THREE.BufferGeometry) => g.rotateZ(Math.PI / 2).translate(x, y, z);
   const rimR = opts.rimR ?? 0.62;
   if (opts.spokes) {
@@ -130,37 +165,38 @@ const HAIR = 0x161210;
  */
 export function seated(parts: THREE.BufferGeometry[], x: number, y: number, z: number, shirtSlot: number,
   opts: { helmet?: boolean | number; sari?: boolean; side?: boolean; arms?: 'bar' | 'lap' | 'wheel'; reach?: number; dark?: boolean } = {}) {
+  const out = peopleSink ?? parts;
   const yaw = opts.side ? Math.PI / 2 : 0;
   const tr = (g: THREE.BufferGeometry) => g.rotateY(yaw).translate(x, y, z);
   const skin = opts.dark ? SKIN2 : SKIN;
-  const cloth = (g: THREE.BufferGeometry, slot = shirtSlot) => parts.push(vp(tr(g), 0xffffff, slot, 0, M_MATTE));
+  const cloth = (g: THREE.BufferGeometry, slot = shirtSlot) => out.push(vp(tr(g), 0xffffff, slot, 0, M_MATTE));
   // Pelvis and torso, leaning a little forward to the bars.
   const lean = opts.arms === 'bar' ? 0.22 : 0.05;
   const pelvis = new THREE.CapsuleGeometry(0.15, 0.06, 3, 10).scale(1.15, 1, 0.85).translate(0, 0.05, 0);
   if (opts.sari) cloth(pelvis);
-  else parts.push(vp(tr(pelvis), 0x2c2c34, 0, 0, M_MATTE));
+  else out.push(vp(tr(pelvis), 0x2c2c34, 0, 0, M_MATTE));
   cloth(new THREE.CapsuleGeometry(0.16, 0.3, 4, 10).scale(1.12, 1, 0.72).rotateX(lean).translate(0, 0.36, 0.06 * lean / 0.22));
   const sh = 0.58, shz = 0.13 * lean / 0.22;
   // Neck and head.
-  parts.push(vp(tr(cyl(0.05, 0.055, 0.1, 8).translate(0, sh + 0.06, shz + 0.02)), skin, 0, 0, M_MATTE));
-  parts.push(vp(tr(new THREE.SphereGeometry(0.105, 12, 10).scale(0.92, 1.08, 1).translate(0, sh + 0.2, shz + 0.03)), skin, 0, 0, M_MATTE));
-  parts.push(vp(tr(box(0.03, 0.05, 0.04, 0, sh + 0.19, shz + 0.135)), skin, 0, 0, M_MATTE)); // nose
+  out.push(vp(tr(cyl(0.05, 0.055, 0.1, 8).translate(0, sh + 0.06, shz + 0.02)), skin, 0, 0, M_MATTE));
+  out.push(vp(tr(new THREE.SphereGeometry(0.105, 12, 10).scale(0.92, 1.08, 1).translate(0, sh + 0.2, shz + 0.03)), skin, 0, 0, M_MATTE));
+  out.push(vp(tr(box(0.03, 0.05, 0.04, 0, sh + 0.19, shz + 0.135)), skin, 0, 0, M_MATTE)); // nose
   if (opts.helmet) {
     const fixed = typeof opts.helmet === 'number';
-    parts.push(vp(tr(new THREE.SphereGeometry(0.14, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.6).scale(1, 1.05, 1.12).translate(0, sh + 0.21, shz + 0.01)), fixed ? opts.helmet as number : 0xffffff, fixed ? 0 : 3));
-    parts.push(vp(tr(new THREE.SphereGeometry(0.143, 12, 6, -0.9, 1.8, Math.PI * 0.38, Math.PI * 0.2).scale(1, 1.05, 1.12).translate(0, sh + 0.21, shz + 0.01)), 0x101418, 0, 0, M_GLASS));
+    out.push(vp(tr(new THREE.SphereGeometry(0.14, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.6).scale(1, 1.05, 1.12).translate(0, sh + 0.21, shz + 0.01)), fixed ? opts.helmet as number : 0xffffff, fixed ? 0 : 3));
+    out.push(vp(tr(new THREE.SphereGeometry(0.143, 12, 6, -0.9, 1.8, Math.PI * 0.38, Math.PI * 0.2).scale(1, 1.05, 1.12).translate(0, sh + 0.21, shz + 0.01)), 0x101418, 0, 0, M_GLASS));
   } else if (opts.sari) {
-    parts.push(vp(tr(new THREE.SphereGeometry(0.125, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.62).scale(1, 1.1, 1.08).translate(0, sh + 0.21, shz)), 0xffffff, shirtSlot, 0, M_MATTE));
-    parts.push(vp(tr(box(0.24, 0.32, 0.03, 0, sh + 0.02, shz - 0.13).rotateX(-0.12)), 0xffffff, shirtSlot, 0, M_MATTE)); // pallu
+    out.push(vp(tr(new THREE.SphereGeometry(0.125, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.62).scale(1, 1.1, 1.08).translate(0, sh + 0.21, shz)), 0xffffff, shirtSlot, 0, M_MATTE));
+    out.push(vp(tr(box(0.24, 0.32, 0.03, 0, sh + 0.02, shz - 0.13).rotateX(-0.12)), 0xffffff, shirtSlot, 0, M_MATTE)); // pallu
   } else {
-    parts.push(vp(tr(new THREE.SphereGeometry(0.112, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45).scale(1, 1, 1.05).translate(0, sh + 0.215, shz + 0.01)), HAIR, 0, 0, M_MATTE));
+    out.push(vp(tr(new THREE.SphereGeometry(0.112, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45).scale(1, 1, 1.05).translate(0, sh + 0.215, shz + 0.01)), HAIR, 0, 0, M_MATTE));
   }
   // Legs: thighs forward, shins down, shoes.
   const legC = opts.sari ? 0xffffff : 0x2c2c34, legS = opts.sari ? shirtSlot : 0;
   for (const sx of [-0.1, 0.1]) {
-    parts.push(vp(tr(new THREE.CapsuleGeometry(0.068, 0.32, 3, 8).rotateX(Math.PI / 2 - 0.12).translate(sx * 1.1, 0.04, 0.2)), legC, legS, 0, M_MATTE));
-    parts.push(vp(tr(new THREE.CapsuleGeometry(0.056, 0.32, 3, 8).rotateX(-0.12).translate(sx * 1.15, -0.2, 0.4)), legC, legS, 0, M_MATTE));
-    parts.push(vp(tr(box(0.09, 0.07, 0.2, sx * 1.15, -0.4, 0.45)), 0x1e1a17, 0, 0, M_MATTE));
+    out.push(vp(tr(new THREE.CapsuleGeometry(0.068, 0.32, 3, 8).rotateX(Math.PI / 2 - 0.12).translate(sx * 1.1, 0.04, 0.2)), legC, legS, 0, M_MATTE));
+    out.push(vp(tr(new THREE.CapsuleGeometry(0.056, 0.32, 3, 8).rotateX(-0.12).translate(sx * 1.15, -0.2, 0.4)), legC, legS, 0, M_MATTE));
+    out.push(vp(tr(box(0.09, 0.07, 0.2, sx * 1.15, -0.4, 0.45)), 0x1e1a17, 0, 0, M_MATTE));
   }
   // Arms: to the handlebar / steering wheel, or resting on the lap.
   for (const sx of [-1, 1]) {
@@ -169,12 +205,12 @@ export function seated(parts: THREE.BufferGeometry[], x: number, y: number, z: n
       const reach = opts.reach ?? 0.42;
       const hand: [number, number, number] = [sx * (opts.arms === 'wheel' ? 0.16 : 0.28), opts.arms === 'wheel' ? 0.42 : 0.36, reach];
       const elbow: [number, number, number] = [sx * 0.25, 0.3, (shz + reach) * 0.5];
-      parts.push(vp(tr(rod(0.048, [sxw, sh - 0.02, shz], elbow, 7)), 0xffffff, shirtSlot, 0, M_MATTE));
-      parts.push(vp(tr(rod(0.04, elbow, hand, 7)), skin, 0, 0, M_MATTE));
-      parts.push(vp(tr(sphere(0.045, ...hand, 6, 5)), skin, 0, 0, M_MATTE));
+      out.push(vp(tr(rod(0.048, [sxw, sh - 0.02, shz], elbow, 7)), 0xffffff, shirtSlot, 0, M_MATTE));
+      out.push(vp(tr(rod(0.04, elbow, hand, 7)), skin, 0, 0, M_MATTE));
+      out.push(vp(tr(sphere(0.045, ...hand, 6, 5)), skin, 0, 0, M_MATTE));
     } else {
-      parts.push(vp(tr(rod(0.048, [sxw, sh - 0.02, 0.02], [sx * 0.2, 0.25, 0.12], 7)), 0xffffff, shirtSlot, 0, M_MATTE));
-      parts.push(vp(tr(rod(0.04, [sx * 0.2, 0.25, 0.12], [sx * 0.1, 0.12, 0.3], 7)), skin, 0, 0, M_MATTE));
+      out.push(vp(tr(rod(0.048, [sxw, sh - 0.02, 0.02], [sx * 0.2, 0.25, 0.12], 7)), 0xffffff, shirtSlot, 0, M_MATTE));
+      out.push(vp(tr(rod(0.04, [sx * 0.2, 0.25, 0.12], [sx * 0.1, 0.12, 0.3], 7)), skin, 0, 0, M_MATTE));
     }
   }
 }
@@ -353,9 +389,13 @@ export function erickDetail() {
   seated(p, -0.24, 1.02, -0.28, 2, { sari: true, arms: 'lap' });
   seated(p, 0.24, 1.02, -0.28, 3, { arms: 'lap', dark: true });
   const back: THREE.BufferGeometry[] = [];
+  // Rear-facing pair: built locally, then turned round (into the occupants when collecting them).
+  const sink = peopleSink;
+  peopleSink = null;
   seated(back, -0.24, 1.02, 0, 3, { arms: 'lap' });
   seated(back, 0.24, 1.02, 0, 2, { sari: true, arms: 'lap' });
-  p.push(merge(back).rotateY(Math.PI).translate(0, 0, -0.86));
+  peopleSink = sink;
+  (peopleSink ?? p).push(merge(back).rotateY(Math.PI).translate(0, 0, -0.86));
   return merge(p);
 }
 

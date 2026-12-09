@@ -6,7 +6,7 @@ import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
  * which are baked onto each body at load time with a world-space retarget, because the rigs differ
  * in units (metres vs centimetres), rest orientation and bone naming.
  */
-export type BodyKind = 'woman' | 'man' | 'officer';
+export type BodyKind = 'woman' | 'man' | 'officer' | 'heroine';
 export type ClipName = 'idle' | 'walk' | 'run';
 
 interface Template {
@@ -16,17 +16,19 @@ interface Template {
   tintable: string[];
 }
 
-const FILES: Record<BodyKind, string> = { woman: 'Woman.glb', man: 'Man.glb', officer: 'Officer.glb' };
-export const HEIGHTS: Record<BodyKind, number> = { woman: 1.68, man: 1.78, officer: 1.8 };
+// heroine: Mara, built with MakeHuman/MPFB (CC0): realistic skin, eyes and lashes, a rigged ponytail.
+const FILES: Record<BodyKind, string> = { woman: 'Woman.glb', man: 'Man.glb', officer: 'Officer.glb', heroine: 'Heroine.glb' };
+export const HEIGHTS: Record<BodyKind, number> = { woman: 1.68, man: 1.78, officer: 1.8, heroine: 1.65 };
 const TINTABLE: Record<BodyKind, string[]> = {
   woman: [],
   man: ['Wolf3D_Outfit_Top', 'Wolf3D_Outfit_Bottom', 'Wolf3D_Outfit_Footwear', 'Wolf3D_Headwear'],
   officer: [],
+  heroine: [],
 };
 
 const templates = new Map<BodyKind, Template>();
 
-export const humanAssetsReady = () => templates.size === 3;
+export const humanAssetsReady = () => templates.size === Object.keys(FILES).length;
 
 export function getTemplate(kind: BodyKind): Template {
   const t = templates.get(kind);
@@ -149,6 +151,36 @@ function retarget(source: THREE.Object3D, target: THREE.Object3D, clip: THREE.An
   return new THREE.AnimationClip(name, clip.duration, tracks);
 }
 
+/**
+ * Turns the target's limbs so their rest pose points the same way as the source's (an A-pose body
+ * retargeted from a T-pose clip would otherwise swing its arms into its sides). Parents first.
+ */
+const LIMBS: [string, string][] = [
+  ['LeftShoulder', 'LeftArm'], ['RightShoulder', 'RightArm'],
+  ['LeftArm', 'LeftForeArm'], ['RightArm', 'RightForeArm'],
+  ['LeftForeArm', 'LeftHand'], ['RightForeArm', 'RightHand'],
+  ['LeftUpLeg', 'LeftLeg'], ['RightUpLeg', 'RightLeg'],
+  ['LeftLeg', 'LeftFoot'], ['RightLeg', 'RightFoot'],
+];
+function alignRest(source: THREE.Object3D, target: THREE.Object3D) {
+  const sb = bonesByName(source), tb = bonesByName(target);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), d = new THREE.Vector3();
+  const q = new THREE.Quaternion(), wq = new THREE.Quaternion(), pq = new THREE.Quaternion();
+  for (const [bone, child] of LIMBS) {
+    const s0 = sb.get(bone), s1 = sb.get(child), t0 = tb.get(bone), t1 = tb.get(child);
+    if (!s0 || !s1 || !t0 || !t1) continue;
+    source.updateMatrixWorld(true);
+    target.updateMatrixWorld(true);
+    const sd = s1.getWorldPosition(a).sub(s0.getWorldPosition(b)).normalize();
+    const td = t1.getWorldPosition(c).sub(t0.getWorldPosition(d)).normalize();
+    q.setFromUnitVectors(td, sd);
+    t0.getWorldQuaternion(wq).premultiply(q);
+    t0.parent!.getWorldQuaternion(pq);
+    t0.quaternion.copy(pq.invert().multiply(wq));
+  }
+  target.updateMatrixWorld(true);
+}
+
 function remember(root: THREE.Object3D) {
   root.traverse((o) => {
     o.userData.rest = [o.position.clone(), o.quaternion.clone()];
@@ -212,6 +244,8 @@ export async function loadHumanAssets(onProgress?: (f: number) => void) {
   for (const k of kinds) wraps.set(k, normalise(byKind.get(k)!, HEIGHTS[k]));
   const source = wraps.get('officer')!;
   remember(source);
+  const hero = wraps.get('heroine');
+  if (hero) alignRest(source, hero);
   for (const k of kinds) {
     const target = wraps.get(k)!;
     const clips = {} as Record<ClipName, THREE.AnimationClip>;

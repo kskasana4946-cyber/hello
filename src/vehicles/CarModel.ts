@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { buildDetailCar } from './DetailCar';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildGltfCar } from './GltfCar';
@@ -13,6 +14,10 @@ export interface CarVisual {
   /** Wheels are separate model parts: place them from physics, spin and steer them ourselves. */
   spinWheels?: boolean;
   wheelRadius?: number;
+  /** Extra axles and dual tyres that only spin (their spin groups, rotated about X). */
+  extraWheels?: THREE.Object3D[];
+  /** Driver and passengers, shown while someone else is driving. */
+  people?: THREE.Object3D;
 }
 
 export interface CarShape {
@@ -25,6 +30,13 @@ export interface CarShape {
   /** Optional axle positions (default from the body size). */
   wheelZ?: number;
   wheelX?: number;
+  /** Detailed street model this vehicle uses (see DetailCar). */
+  detail?: 'hatch' | 'auto' | 'erick' | 'truck' | 'bus' | 'tractor';
+  /** Collision box centre along the body (long vehicles whose axles are off-centre). */
+  boxZ?: number;
+  /** Front axle half-track and wheel radius when they differ from the rear. */
+  frontX?: number;
+  frontRadius?: number;
 }
 
 // Shared materials. Glass and chrome lean on the scene's environment map for reflections.
@@ -93,7 +105,8 @@ const sstep = (a: number, b: number, x: number) => {
  * gently bulging flanks and a glasshouse that leans inward (tumblehome). Clear-coated paint and
  * reflective glass pick up the sky's environment map.
  */
-export function buildCarModel(shape: CarShape, color: number, police = false, livery?: string): CarVisual {
+export function buildCarModel(shape: CarShape, color: number, police = false, livery?: string, alt?: [number, number]): CarVisual {
+  if (shape.detail) return buildDetailCar(shape, color, alt?.[0] ?? 0xf1c40f, alt?.[1] ?? 0xdedad0);
   if (!police && !livery) {
     const real = buildGltfCar(shape, color);
     if (real) return real;

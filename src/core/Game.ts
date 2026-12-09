@@ -3,7 +3,7 @@ import { PoliceForce } from '../ai/Police';
 import { Pedestrians } from '../ai/Pedestrians';
 import { StreetTraffic } from '../ai/StreetTraffic';
 import { RoadGraph } from '../ai/RoadGraph';
-import { VehicleManager, type ManagedCar } from '../ai/Traffic';
+import { ALL_KINDS, KindPicker, VehicleManager, type ManagedCar } from '../ai/Traffic';
 import { Driver } from '../ai/Driver';
 import { AudioEngine } from '../audio/AudioEngine';
 import { CameraRig } from '../camera/CameraRig';
@@ -17,6 +17,7 @@ import { Humanoid, type HumanoidLook } from '../player/Humanoid';
 import { randomPersona } from '../player/Persona';
 import { loadHumanAssets } from '../player/HumanAssets';
 import { loadCarModels } from '../vehicles/GltfCar';
+import { loadPBR } from '../world/pbr';
 import { CHAPTER1_SPOTS } from '../story/chapters/chapter01';
 import { CHAPTER2_SPOTS } from '../story/chapters/chapter02';
 import { CHAPTER3_SPOTS } from '../story/chapters/chapter03';
@@ -31,7 +32,7 @@ import { Dialogue } from '../ui/Dialogue';
 import { HUD } from '../ui/HUD';
 import { Menus, type Settings } from '../ui/Menus';
 import { Phone, type PhoneHost } from '../ui/Phone';
-import type { CarKind } from '../vehicles/Car';
+import { CAR_SPECS, type CarKind } from '../vehicles/Car';
 import { buildCity, worldUniforms, type CityHandles } from '../world/CityBuilder';
 import { LOCATIONS, PLAYER_START, SEA_LEVEL, insideBuilding, isWater, onRoad, terrainHeight } from '../world/CityLayout';
 import { Environment } from '../world/Environment';
@@ -80,6 +81,8 @@ export class Game implements StoryHost {
   private knocks: PropKnock[] = [];
   readonly env: Environment;
   readonly player: Player;
+  /** Cheat spawns cycle through every vehicle kind, never the same twice in a row. */
+  private spawnDeck = new KindPicker(ALL_KINDS.map((k) => [k, 1] as [CarKind, number]));
   private probeHidden: THREE.Object3D[] = [];
   private physAcc = 0;
   private streetAudioTimer = 0;
@@ -150,6 +153,7 @@ export class Game implements StoryHost {
     await loadHumanAssets((f) => progress('Loading people…', 0.2 + f * 0.1));
     progress('Loading vehicles…', 0.3);
     await loadCarModels((f) => progress('Loading vehicles…', 0.3 + f * 0.05));
+    await loadPBR((f) => progress('Loading materials…', 0.35 + f * 0.05));
     progress('Building the city…', 0.35);
     await new Promise((r) => setTimeout(r, 0));
     const game = new Game(canvas, uiRoot, physics, progress);
@@ -837,21 +841,26 @@ export class Game implements StoryHost {
         return true;
       },
       spawnCar: (kind) => {
+        const k: CarKind = kind === 'random' ? this.spawnDeck.next() : kind;
         const p = this.playerPos();
         const h = this.driving ? this.driving.car.heading : this.player.facing;
         // Find a clear spot near the player: not inside a building, not on top of another car.
+        // Long vehicles (buses, trucks, tractor-trolleys) park further ahead.
+        const reach = CAR_SPECS[k].shape.halfLength + 1.5;
         const sx = Math.cos(h), sz = -Math.sin(h);
-        const tries: [number, number][] = [[6, 0], [6, 3.5], [6, -3.5], [0, 4], [0, -4], [10, 0], [-6, 0], [10, 4], [10, -4], [14, 0]];
-        let x = p.x + Math.sin(h) * 6, z = p.z + Math.cos(h) * 6;
-        for (const [f, sd] of tries) {
+        const tries: [number, number][] = [[1, 0], [1, 3.5], [1, -3.5], [0, 4 + reach * 0.3], [0, -4 - reach * 0.3], [1.6, 0], [1.6, 4], [1.6, -4], [2.2, 0]];
+        let x = p.x + Math.sin(h) * (reach + 3), z = p.z + Math.cos(h) * (reach + 3);
+        for (const [f0, sd] of tries) {
+          const f = f0 ? f0 * (reach + 3) : 0;
           const cx = p.x + Math.sin(h) * f + sx * sd, cz = p.z + Math.cos(h) * f + sz * sd;
-          if (insideBuilding(cx, cz, 1.4)) continue;
-          if (this.vehicles.cars.some((c) => Math.hypot(c.car.position.x - cx, c.car.position.z - cz) < 5)) continue;
+          if (insideBuilding(cx, cz, 1.4 + reach * 0.3)) continue;
+          if (this.vehicles.cars.some((c) => Math.hypot(c.car.position.x - cx, c.car.position.z - cz) < 4 + reach)) continue;
           x = cx; z = cz;
           break;
         }
-        const m = this.vehicles.spawn(kind, new THREE.Vector3(x, terrainHeight(x, z) + 1.2, z), h, 'parked');
+        const m = this.vehicles.spawn(k, new THREE.Vector3(x, terrainHeight(x, z) + 1.2, z), h, 'parked');
         m.car.occupied = false;
+        return m.car.spec.name;
       },
       setWeather: (w) => this.env.setWeather(w, true),
       setHour: (h) => this.env.setHour(h),
@@ -1579,6 +1588,18 @@ export class Game implements StoryHost {
       this.scene.add(h.root);
       h.update(0.016);
     }
+  }
+
+  /** QA: spawn a drivable vehicle next to Mara as the cheat does; returns its name. */
+  debugSpawnCar(kind: CarKind | 'random' = 'random') {
+    return this.cheatHost().spawnCar(kind as 'random');
+  }
+  /** QA: put Mara behind the wheel of the nearest parked vehicle. */
+  debugDriveNearest() {
+    const p = this.playerPos();
+    const m = this.vehicles.cars.filter((c) => c.role === 'parked').sort((a, b) => a.car.position.distanceTo(p) - b.car.position.distanceTo(p))[0];
+    if (m) this.enterVehicle(m);
+    return m?.car.spec.name;
   }
 
   /** QA: detailed traffic models parked in a row `dist` metres in front of the camera. */

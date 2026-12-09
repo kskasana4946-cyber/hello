@@ -1,11 +1,12 @@
 import * as THREE from 'three';
+import { pbr, pbrUniforms, pbrDecl, PBR_GLSL } from './pbr';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from '../core/math';
 import type { Physics } from '../physics/Physics';
 import {
   BUILDINGS, LOCATIONS, PLAY_HALF, ROAD_WAYS, addGeneratedBuilding, buildingsNear, districtAt, insideBuilding, isIndustrial, onRoad, terrainHeight,
 } from './CityLayout';
-import { HOARDINGS, R, SHOP_SIGNS, WALL_ADS, hoardingTexture, streetAtlas, uvRect, type Rect } from './streetAtlas';
+import { ATLAS, ATLAS_H, HOARDINGS, R, SHOP_SIGNS, WALL_ADS, hoardingTexture, streetAtlas, uvRect, type Rect } from './streetAtlas';
 
 /**
  * Street life that the map data does not have: the rows of small shops that line almost every
@@ -659,16 +660,71 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
 
   // Shop geometry, one mesh per 400 m cell, with night glow from shop lights and lit signs.
   const mat = new THREE.MeshStandardMaterial({ map: streetAtlas(), vertexColors: true, roughness: 0.86, side: THREE.FrontSide });
+  const usePbr = !!pbr.plaster;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uNight = uNight;
+    if (usePbr) {
+      pbrUniforms(shader, 'uPl', pbr.plaster);
+      pbrUniforms(shader, 'uBr', pbr.brick);
+    }
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
+      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;\nvarying vec3 vSW;\nvarying vec3 vSN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;\nvSW = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvSN = normalize(mat3(modelMatrix) * objectNormal);');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;')
+      .replace('#include <common>', `#include <common>
+        uniform float uNight;
+        varying float vGlow;
+        varying vec3 vSW;
+        varying vec3 vSN;
+        #define SHOP_PBR ${usePbr ? 1 : 0}
+        #if SHOP_PBR
+        ${usePbr ? pbrDecl('uPl') + '\n' + pbrDecl('uBr') + '\n' + PBR_GLSL : ''}
+        PbrS pbrS = PbrS(vec3(1.0), vec3(0.0, 0.0, 1.0), vec3(1.0, 0.9, 0.0));
+        vec2 pbrUv = vec2(0.0);
+        float pbrK = 0.0;
+        #endif`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        #if SHOP_PBR
+        {
+          // Plaster and brick parts of the atlas get photoscanned surfaces, mapped along the wall
+          // itself in metres (so angled walls are not stretched); roofs and ledges use plan x/z.
+          float isPlaster = step(vMapUv.x, ${(R.plaster[2] / ATLAS).toFixed(4)}) * step(${(1 - (R.plaster[1] + R.plaster[3]) / ATLAS_H).toFixed(4)}, vMapUv.y);
+          float isBrick = step(vMapUv.x, ${(R.brick[2] / ATLAS).toFixed(4)}) * step(vMapUv.y, ${(1 - R.brick[1] / ATLAS_H).toFixed(4)});
+          vec3 n = normalize(vSN);
+          vec3 t = normalize(vec3(-n.z, 0.0, n.x) + vec3(1e-4, 0.0, 0.0));
+          vec2 wuv = abs(n.y) > 0.7 ? vSW.xz : vec2(dot(vSW, t), vSW.y);
+          if (isBrick > 0.5) {
+            pbrUv = wuv / 1.6;
+            pbrS = pbrFetch(uBrD, uBrN, uBrA, pbrUv);
+            diffuseColor.rgb = pbrS.alb * mix(vec3(1.0), vColor.rgb, 0.35) * 1.1;
+            pbrK = 1.0;
+          } else if (isPlaster > 0.5) {
+            pbrUv = wuv / 2.6;
+            pbrS = pbrFetch(uPlD, uPlN, uPlA, pbrUv);
+            diffuseColor.rgb *= mix(vec3(1.0), pbrS.alb / uPlM, 0.9);
+            pbrK = 1.0;
+          }
+        }
+        #endif`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        #if SHOP_PBR
+        roughnessFactor = mix(roughnessFactor, pbrS.arm.g, 0.85 * pbrK);
+        #endif`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        #if SHOP_PBR
+        if (pbrK > 0.5) {
+          vec3 pn = pbrS.nrm;
+          pn.xy *= 1.3 * pbrFade(pbrUv, 2048.0);
+          normal = normalize(pbrTBN(normal, -vViewPosition, pbrUv) * pn);
+        }
+        #endif`)
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+        #if SHOP_PBR
+        { float ao = mix(1.0, pbrS.arm.r, 0.85 * pbrK); reflectedLight.indirectDiffuse *= ao; reflectedLight.directDiffuse *= mix(1.0, ao, 0.4); }
+        #endif`)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vGlow * (0.06 + uNight * 0.85);');
   };
-  mat.customProgramCacheKey = () => 'street-shops';
+  mat.customProgramCacheKey = () => `street-shops-${usePbr ? 'pbr' : 'flat'}`;
   for (const geo of cells.values()) {
     const mesh = new THREE.Mesh(geo.build(), mat);
     mesh.castShadow = true;

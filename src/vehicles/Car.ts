@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { clamp, lerp } from '../core/math';
 import { LAYER_MOVING, type JoltModule, type Physics } from '../physics/Physics';
 import { buildCarModel, type CarShape, type CarVisual } from './CarModel';
+import { detailShape } from './DetailCar';
 
-export type CarKind = 'courier' | 'sedan' | 'police' | 'van' | 'coupe';
+export type CarKind = 'courier' | 'sedan' | 'police' | 'van' | 'coupe' | 'hatch' | 'auto' | 'erick' | 'truck' | 'bus' | 'tractor';
 
 export interface CarSpec {
   kind: CarKind;
@@ -14,6 +15,8 @@ export interface CarSpec {
   maxSpeed: number; // m/s
   maxSteer: number;
   color: number;
+  /** Second and third colours for the detailed models (roof / canopy, seat covers, trim). */
+  alt?: [number, number];
   livery?: string;
 }
 
@@ -23,6 +26,13 @@ export const CAR_SPECS: Record<CarKind, Omit<CarSpec, 'color'>> = {
   police: { kind: 'police', name: 'Patrol Interceptor', mass: 1500, maxTorque: 620, maxSpeed: 52, maxSteer: 0.55, shape: { halfWidth: 0.95, halfHeight: 0.52, halfLength: 2.4, wheelRadius: 0.37, wheelWidth: 0.26, cabin: 'sedan' } },
   van: { kind: 'van', name: 'Gullwing Cargo Van', mass: 2000, maxTorque: 560, maxSpeed: 36, maxSteer: 0.5, shape: { halfWidth: 1.0, halfHeight: 0.62, halfLength: 2.5, wheelRadius: 0.38, wheelWidth: 0.27, cabin: 'van' } },
   coupe: { kind: 'coupe', name: 'Strand GT Coupe', mass: 1250, maxTorque: 600, maxSpeed: 58, maxSteer: 0.58, shape: { halfWidth: 0.98, halfHeight: 0.42, halfLength: 2.25, wheelRadius: 0.37, wheelWidth: 0.28, cabin: 'coupe', wheelZ: 1.38, wheelX: 0.94 } },
+  // Detailed Indian street vehicles (shapes derived from their models on first use).
+  hatch: { kind: 'hatch', name: 'Pavan Hatchback', mass: 920, maxTorque: 400, maxSpeed: 40, maxSteer: 0.6, get shape() { return detailShape('hatch'); } },
+  auto: { kind: 'auto', name: 'Auto-rickshaw', mass: 430, maxTorque: 190, maxSpeed: 16, maxSteer: 0.62, get shape() { return detailShape('auto'); } },
+  erick: { kind: 'erick', name: 'E-rickshaw', mass: 400, maxTorque: 150, maxSpeed: 8, maxSteer: 0.58, get shape() { return detailShape('erick'); } },
+  truck: { kind: 'truck', name: 'Goods Truck', mass: 7800, maxTorque: 2600, maxSpeed: 22, maxSteer: 0.5, get shape() { return detailShape('truck'); } },
+  bus: { kind: 'bus', name: 'Roadways Bus', mass: 10500, maxTorque: 3300, maxSpeed: 22, maxSteer: 0.5, get shape() { return detailShape('bus'); } },
+  tractor: { kind: 'tractor', name: 'Tractor-trolley', mass: 4200, maxTorque: 1700, maxSpeed: 10, maxSteer: 0.55, get shape() { return detailShape('tractor'); } },
 };
 
 type J = JoltModule;
@@ -108,7 +118,8 @@ export class Car {
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading);
 
     const boxSettings = new P.BoxShapeSettings(new P.Vec3(s.halfWidth, s.halfHeight, s.halfLength), 0.05);
-    const shapeSettings = new P.OffsetCenterOfMassShapeSettings(new P.Vec3(0, -s.halfHeight * 0.9, 0.1), boxSettings);
+    const placed = s.boxZ ? new P.RotatedTranslatedShapeSettings(new P.Vec3(0, 0, s.boxZ), new P.Quat(0, 0, 0, 1), boxSettings) : boxSettings;
+    const shapeSettings = new P.OffsetCenterOfMassShapeSettings(new P.Vec3(0, -s.halfHeight * 0.9, 0.1), placed);
     const shape = shapeSettings.Create().Get();
     const bcs = new P.BodyCreationSettings(shape, new P.RVec3(pos.x, pos.y, pos.z), new P.Quat(q.x, q.y, q.z, q.w), P.EMotionType_Dynamic, LAYER_MOVING);
     bcs.mOverrideMassProperties = P.EOverrideMassProperties_CalculateInertia;
@@ -127,15 +138,20 @@ export class Car {
     const wheelY = -s.halfHeight * 0.55;
     const wheelZ = s.wheelZ ?? s.halfLength - s.wheelRadius - 0.22;
     const wheelX = s.wheelX ?? s.halfWidth - s.wheelWidth * 0.5;
+    // Front axle: its own track (three-wheelers) and wheel size (tractors); the mount moves so
+    // the hub sits where the model's hub is.
+    const frontX = s.frontX ?? wheelX, frontR = s.frontRadius ?? s.wheelRadius;
+    const frontY = wheelY + (frontR - s.wheelRadius);
     const positions: [number, number, number][] = [
-      [wheelX, wheelY, wheelZ], [-wheelX, wheelY, wheelZ], // front left, front right (+X is left)
+      [frontX, frontY, wheelZ], [-frontX, frontY, wheelZ], // front left, front right (+X is left)
       [wheelX, wheelY, -wheelZ], [-wheelX, wheelY, -wheelZ],
     ];
+    const heavy = Math.max(1, spec.mass / 1400);
     vcs.mWheels.clear();
     positions.forEach(([x, y, z], i) => {
       const w = new P.WheelSettingsWV();
       w.mPosition = new P.Vec3(x, y, z);
-      w.mRadius = s.wheelRadius;
+      w.mRadius = i < 2 ? frontR : s.wheelRadius;
       w.mWidth = s.wheelWidth;
       w.mSuspensionMinLength = 0.12;
       w.mSuspensionMaxLength = 0.38;
@@ -143,8 +159,8 @@ export class Car {
       w.mSuspensionSpring.mDamping = 0.6;
       const front = i < 2;
       w.mMaxSteerAngle = front ? spec.maxSteer : 0;
-      w.mMaxHandBrakeTorque = front ? 0 : 5000;
-      w.mMaxBrakeTorque = 2600;
+      w.mMaxHandBrakeTorque = front ? 0 : 5000 * heavy;
+      w.mMaxBrakeTorque = 2600 * heavy;
       vcs.mWheels.push_back(w);
     });
 
@@ -168,7 +184,7 @@ export class Car {
     vcs.mAntiRollBars.clear();
     for (const [l, r] of [[0, 1], [2, 3]]) {
       const bar = new P.VehicleAntiRollBar();
-      bar.mLeftWheel = l; bar.mRightWheel = r; bar.mStiffness = 2500;
+      bar.mLeftWheel = l; bar.mRightWheel = r; bar.mStiffness = 2500 * Math.sqrt(Math.max(1, spec.mass / 1400));
       vcs.mAntiRollBars.push_back(bar);
     }
 
@@ -182,7 +198,7 @@ export class Car {
     this.wheelRight = new P.Vec3(0, 1, 0);
     this.wheelUp = new P.Vec3(1, 0, 0);
 
-    this.visual = buildCarModel(s, spec.color, spec.kind === 'police', spec.livery);
+    this.visual = buildCarModel(s, spec.color, spec.kind === 'police', spec.livery, spec.alt);
     // Contact shadow: a soft occlusion pad where the car meets the road. Sun shadows alone leave
     // cars looking pasted on, especially in shade, overcast weather and at night.
     const pad = new THREE.Mesh(CONTACT_GEO, contactMaterial());
@@ -277,11 +293,14 @@ export class Car {
         // Model wheels: steer the pivot about Y, roll the hub about X.
         if (i === 0) this.wheelSpin += (this.speed * dt) / (this.visual.wheelRadius ?? 0.35);
         w.rotation.set(0, this.constraint.GetWheel(i).GetSteerAngle(), 0);
-        w.children[0].rotation.x = this.wheelSpin;
+        w.children[0].rotation.x = this.wheelSpin * ((w.children[0].userData.k as number | undefined) ?? 1);
       } else {
         w.quaternion.set(q.GetX(), q.GetY(), q.GetZ(), q.GetW());
       }
     }
+
+    for (const e of this.visual.extraWheels ?? []) e.rotation.x = this.wheelSpin * ((e.userData.k as number | undefined) ?? 1);
+    if (this.visual.people) this.visual.people.visible = this.occupied && !this.isPlayerCar;
 
     // Lights.
     this.visual.brakeLights.emissiveIntensity = this.brake > 0.1 && this.speed > 0.5 ? 3 : this.headlightsOn ? 1 : 0.2;

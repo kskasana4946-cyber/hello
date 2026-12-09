@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { pbr, pbrUniforms, pbrDecl, PBR_GLSL, chainShader } from './pbr';
 import { chunkInstances } from './chunkInstances';
 import { buildStreetLife, type StreetLifeHandles } from './StreetLife';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -158,6 +159,54 @@ function roadMaterial(kind: RoadTextureKind, offset: number) {
   return m;
 }
 
+/**
+ * Photoscanned surface detail over the painted road textures: cracked grey asphalt on roads,
+ * interlocking cement pavers on footpaths, dry earth on dirt tracks. Albedo, normal map,
+ * roughness and cavity AO all come from the scan; lane paint and dust stay from the base texture.
+ */
+function surfacePBR(m: THREE.MeshStandardMaterial, mode: 'road' | 'foot' | 'track') {
+  const set = mode === 'road' ? pbr.asphalt : mode === 'foot' ? pbr.pavers : pbr.ground;
+  if (!set) return;
+  chainShader(m, `pbr-${mode}`, (shader) => {
+    pbrUniforms(shader, 'uP', set);
+    const uv = mode === 'foot' ? 'vec2(vMapUv.x * 2.6, vMapUv.y * 4.4) / 2.1' : mode === 'road' ? 'vRoadW / 3.4' : 'vRoadW / 2.6';
+    const albedo = mode === 'road'
+      ? 'diffuseColor.rgb *= mix(vec3(1.0), pbrS.alb / uPM, 0.85);'
+      : mode === 'track'
+        ? 'diffuseColor.rgb *= mix(vec3(1.0), pbrS.alb / uPM, 0.8);'
+        : `{
+            // Cement pavers: mostly grey, some stretches laid in red or ochre ones.
+            float l = dot(pbrS.alb, vec3(0.2126, 0.7152, 0.0722));
+            // Stretches change along the path (never in a diagonal across it), and differ per street.
+            float pick = pbrHash(vec2(floor(vMapUv.y * 4.4 / 17.0), floor(vRoadW.x / 160.0) + floor(vRoadW.y / 160.0) * 7.0) + 0.5);
+            vec3 tint = pick < 0.62 ? vec3(1.0, 0.97, 0.92) : pick < 0.86 ? vec3(1.18, 0.66, 0.55) : vec3(1.18, 1.0, 0.66);
+            // The painted texture carries the dust, sand drifts and edge grime: keep its light and dark.
+            float cl = dot(diffuseColor.rgb, vec3(0.333));
+            diffuseColor.rgb = vec3(l) * 2.0 * tint * (0.5 + 1.0 * cl);
+          }`;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${pbrDecl('uP')}\n${PBR_GLSL}\nPbrS pbrS; vec2 pbrUv;`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        pbrUv = ${uv};
+        pbrS = pbrFetch(uPD, uPN, uPA, pbrUv);
+        ${albedo}`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = mix(roughnessFactor, pbrS.arm.g, 0.9);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+        {
+          vec3 n = pbrS.nrm;
+          n.xy *= ${mode === 'foot' ? '1.3' : '1.0'} * pbrFade(pbrUv, 2048.0);
+          normal = normalize(pbrTBN(normal, -vViewPosition, pbrUv) * n);
+        }`)
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+        {
+          float ao = mix(1.0, pbrS.arm.r, 0.85);
+          reflectedLight.indirectDiffuse *= ao;
+          reflectedLight.directDiffuse *= mix(1.0, ao, 0.4);
+        }`);
+  });
+}
+
 function buildRoads(scene: THREE.Scene): THREE.MeshStandardMaterial[] {
   const kinds: RoadTextureKind[] = ['highway', 'main', 'street', 'lane', 'track'];
   const builders = new Map<RoadTextureKind, GeoBuilder>(kinds.map((k) => [k, new GeoBuilder()]));
@@ -193,6 +242,7 @@ function buildRoads(scene: THREE.Scene): THREE.MeshStandardMaterial[] {
   const mats: THREE.MeshStandardMaterial[] = [];
   kinds.forEach((k, i) => {
     const mat = roadMaterial(k, -2 - i * 0.2);
+    surfacePBR(mat, k === 'track' ? 'track' : 'road');
     mats.push(mat);
     const mesh = new THREE.Mesh(builders.get(k)!.build(), mat);
     mesh.receiveShadow = true;
@@ -200,6 +250,7 @@ function buildRoads(scene: THREE.Scene): THREE.MeshStandardMaterial[] {
     scene.add(mesh);
   });
   const footMat = roadMaterial('footpath', -1);
+  surfacePBR(footMat, 'foot');
   const fm = new THREE.Mesh(foot.build(), footMat);
   fm.receiveShadow = true;
   scene.add(fm);
@@ -210,6 +261,7 @@ function buildRoads(scene: THREE.Scene): THREE.MeshStandardMaterial[] {
   scene.add(km);
   const jMat = roadMaterial('junction', -4);
   jMat.map!.wrapS = THREE.RepeatWrapping;
+  surfacePBR(jMat, 'road');
   const jm = new THREE.Mesh(junc.build(), jMat);
   jm.receiveShadow = true;
   jm.renderOrder = 2;
@@ -270,6 +322,12 @@ function makeFacadeMaterial() {
     shader.uniforms.uNight = worldUniforms.uNight;
     shader.uniforms.uWet = worldUniforms.uWet;
     shader.uniforms.uGrime = { value: grime };
+    const usePbr = !!pbr.plaster;
+    if (usePbr) {
+      pbrUniforms(shader, 'uPl', pbr.plaster);
+      pbrUniforms(shader, 'uDm', pbr.damaged);
+      pbrUniforms(shader, 'uCo', pbr.concrete);
+    }
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec2 aFacade;\nattribute vec4 aInfo;\nvarying vec2 vFacade;\nflat varying vec4 vInfo;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFacade = aFacade;\nvInfo = aInfo;');
@@ -289,7 +347,14 @@ function makeFacadeMaterial() {
         float box1(float a, float b, float x, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
         float fGlass = 0.0;
         float fLit = 0.0;
-        vec3 fGlow = vec3(0.0);`,
+        vec3 fGlow = vec3(0.0);
+        ${usePbr ? `${pbrDecl('uPl')}\n${pbrDecl('uDm')}\n${pbrDecl('uCo')}\n${PBR_GLSL}` : ''}
+        #define FACADE_PBR ${usePbr ? 1 : 0}
+        #if FACADE_PBR
+        PbrS pbrS = PbrS(vec3(1.0), vec3(0.0, 0.0, 1.0), vec3(1.0, 0.9, 0.0));
+        #endif
+        vec2 pbrUv = vec2(0.0);
+        float pbrK = 0.0;`,
       )
       .replace(
         '#include <color_fragment>',
@@ -305,10 +370,20 @@ function makeFacadeMaterial() {
           if (roof > 0.5) {
             // Roof slab: concrete with stains; sheds get corrugated sheet metal.
             float n = fh(vec3(floor(f * 0.7), seed));
+            #if FACADE_PBR
+            if (!(kind > 2.5 && kind < 3.5)) {
+              pbrUv = f / 3.0 + seed * 7.0;
+              pbrS = pbrFetch(uCoD, uCoN, uCoA, pbrUv);
+              pbrK = 1.0;
+            }
+            #endif
             if (kind > 2.5 && kind < 3.5) {
               diffuseColor.rgb *= 0.82 + 0.18 * sin(f.x * 6.0 + f.y * 0.0);
             } else {
               diffuseColor.rgb = mix(vec3(0.58, 0.56, 0.52), diffuseColor.rgb, 0.18) * (0.85 + n * 0.12);
+              #if FACADE_PBR
+              diffuseColor.rgb *= mix(vec3(1.0), pbrS.alb / uCoM, 0.9);
+              #endif
             }
           } else {
             float fw = max(fwidth(f.x), fwidth(f.y));
@@ -326,6 +401,28 @@ function makeFacadeMaterial() {
             // Weathering: darker streaks near the ground and under ledges.
             col *= 0.86 + 0.14 * smoothstep(0.0, 2.2, f.y);
             col *= 0.95 + 0.05 * fh(vec3(floor(f.x * 0.5), floor(f.y * 0.25), seed));
+            #if FACADE_PBR
+            if (!(kind > 2.5 && kind < 3.5)) {
+              // Photoscanned painted plaster under the paint colour. On older houses and shop
+              // rows it has fallen away in patches, mostly low down, to the brick underneath.
+              pbrUv = f / 2.6 + vec2(fract(seed * 0.37) * 17.0, fract(seed * 0.71) * 9.0);
+              pbrS = pbrFetch(uPlD, uPlN, uPlA, pbrUv);
+              pbrK = 1.0 - far;
+              col *= mix(vec3(1.0), pbrS.alb / uPlM, 0.9 * pbrK);
+              if (kind < 0.5 || kind > 3.5) {
+                float old = step(0.55, fract(seed * 7.13));
+                float dn = pbrNoise(f * vec2(0.45, 0.6) + seed * 13.0) * 0.7 + pbrNoise(f * 1.7 + 5.0) * 0.3;
+                float low = 1.0 - smoothstep(0.3, 2.6, f.y);
+                float dmg = smoothstep(0.64, 0.7, dn + low * 0.24 - (1.0 - old) * 0.3) * pbrK;
+                if (dmg > 0.001) {
+                  PbrS d = pbrFetch(uDmD, uDmN, uDmA, f / 2.2 + seed * 3.0);
+                  col = mix(col, d.alb * 1.05, dmg);
+                  pbrS.nrm = normalize(mix(pbrS.nrm, d.nrm, dmg));
+                  pbrS.arm = mix(pbrS.arm, d.arm, dmg);
+                }
+              }
+            }
+            #endif
             if (kind > 2.5 && kind < 3.5) {
               // Industrial shed: corrugated cladding, a band of high windows, big roller doors.
               col *= 0.84 + 0.16 * smoothstep(-0.2, 0.9, sin(f.x * 9.0));
@@ -405,10 +502,23 @@ function makeFacadeMaterial() {
           float det = dot(dpdx, r1);
           vec3 grad = sign(det) * (hx * r1 + hy * r2);
           normal = normalize(mix(normal, normalize(abs(det) * normal - grad * 0.22), fBump * bfade * (1.0 - vInfo.w * 0.5)));
+          #if FACADE_PBR
+          vec3 pn = pbrS.nrm;
+          pn.xy *= 1.4 * pbrK * fBump * pbrFade(pbrUv, 2048.0);
+          normal = normalize(pbrTBN(normal, -vViewPosition, pbrUv) * pn);
+          #endif
         }`,
       )
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+        #if FACADE_PBR
+        {
+          float ao = mix(1.0, pbrS.arm.r, 0.8 * pbrK * fBump);
+          reflectedLight.indirectDiffuse *= ao;
+          reflectedLight.directDiffuse *= mix(1.0, ao, 0.35);
+        }
+        #endif`)
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nmetalnessFactor = mix(metalnessFactor, 0.3, fGlass);')
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.06, fGlass);\nroughnessFactor = mix(roughnessFactor, 0.3, uWet * 0.5);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n#if FACADE_PBR\nroughnessFactor = mix(roughnessFactor, pbrS.arm.g, 0.8 * pbrK);\n#endif\nroughnessFactor = mix(roughnessFactor, 0.06, fGlass);\nroughnessFactor = mix(roughnessFactor, 0.3, uWet * 0.5);')
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
@@ -416,7 +526,7 @@ function makeFacadeMaterial() {
         totalEmissiveRadiance += fGlow;`,
       );
   };
-  mat.customProgramCacheKey = () => 'bhiwadi-facade';
+  mat.customProgramCacheKey = () => `bhiwadi-facade-${pbr.plaster ? 'pbr' : 'flat'}`;
   return mat;
 }
 

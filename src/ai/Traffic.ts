@@ -1,11 +1,35 @@
 import * as THREE from 'three';
 import type { Physics } from '../physics/Physics';
 import { Car, CAR_SPECS, type CarKind } from '../vehicles/Car';
+import { detailColors, isDetailKind } from '../vehicles/DetailCar';
 import { DRIVE_SIDE, roadsNear, terrainHeight } from '../world/CityLayout';
 import { Driver } from './Driver';
 import type { RoadGraph } from './RoadGraph';
 
-const COLORS = [0xc0392b, 0x2c3e50, 0xecf0f1, 0x7f8c8d, 0x16a085, 0x8e44ad, 0xd35400, 0x2980b9, 0x1e1e1e, 0xb8a27a];
+const COLORS = [0xecf0f1, 0xecf0f1, 0xc0c4c8, 0x7f8c8d, 0xc0392b, 0x2c3e50, 0x2980b9, 0x1e1e1e, 0xb8a27a, 0x6e2c00];
+
+/** Ambient traffic mix for Bhiwadi's roads (weights). */
+const TRAFFIC_MIX: [CarKind, number][] = [
+  ['hatch', 30], ['sedan', 14], ['auto', 16], ['erick', 6], ['van', 6], ['truck', 9], ['bus', 5], ['tractor', 5], ['coupe', 3], ['courier', 3],
+];
+/** Everything the spawner can make (cheats, random spawns). */
+export const ALL_KINDS: CarKind[] = ['hatch', 'sedan', 'auto', 'erick', 'van', 'truck', 'bus', 'tractor', 'coupe', 'courier'];
+
+/** Weighted random kind that differs from the last few picks, so traffic never looks cloned. */
+export class KindPicker {
+  private recent: CarKind[] = [];
+  constructor(private mix: [CarKind, number][]) {}
+  next(): CarKind {
+    const pool = this.mix.filter(([k]) => !this.recent.includes(k));
+    const list = pool.length ? pool : this.mix;
+    let t = Math.random() * list.reduce((s, [, w]) => s + w, 0);
+    let kind = list[0][0];
+    for (const [k, w] of list) { if ((t -= w) <= 0) { kind = k; break; } }
+    this.recent.push(kind);
+    if (this.recent.length > 2) this.recent.shift();
+    return kind;
+  }
+}
 
 export interface ManagedCar {
   car: Car;
@@ -24,8 +48,15 @@ export class VehicleManager {
 
   constructor(private physics: Physics, private scene: THREE.Scene, readonly graph: RoadGraph) {}
 
+  private picker = new KindPicker(TRAFFIC_MIX);
+
   spawn(kind: CarKind, pos: THREE.Vector3, heading: number, role: ManagedCar['role'], color?: number): ManagedCar {
     const spec = { ...CAR_SPECS[kind], color: color ?? (kind === 'police' ? 0x1b2a4a : kind === 'courier' ? 0x1f7a7a : COLORS[Math.floor(Math.random() * COLORS.length)]) };
+    if (isDetailKind(kind)) {
+      const [paint, a1, a2] = detailColors(kind);
+      spec.color = color ?? paint;
+      spec.alt = [a1, a2];
+    }
     const car = new Car(this.physics, this.scene, spec, pos, heading);
     const m: ManagedCar = { car, driver: null, role, despawnTimer: 0 };
     this.cars.push(m);
@@ -77,8 +108,7 @@ export class VehicleManager {
       this.spawnTimer = 0.4;
       const s = this.findRoadSpawn(focus, 70, 260, camFwd);
       if (s) {
-        const r = Math.random();
-        const kind: CarKind = r < 0.6 ? 'sedan' : r < 0.82 ? 'van' : 'coupe';
+        const kind = this.picker.next();
         const m = this.spawn(kind, s.pos, s.heading, 'traffic');
         m.driver = new Driver(m.car, this.graph, 'wander');
         m.driver.startWander();

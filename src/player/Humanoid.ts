@@ -3,6 +3,7 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { HEIGHTS, getTemplate, type BodyKind } from './HumanAssets';
 import { PersonaRig, type Persona } from './Persona';
+import { HeroineRig } from './Heroine';
 
 export interface HumanoidLook {
   /** Which rigged body to use. Defaults from the colours if omitted. */
@@ -129,11 +130,19 @@ export class Humanoid {
   }
 
   private personaRig: PersonaRig | null = null;
+  /** Mara only: shoes, blinks, ponytail spring bones and dupatta cloth. */
+  private hero: HeroineRig | null = null;
+  private bag: THREE.Object3D | null = null;
+
+  /** Secondary motion (hair, cloth). Call after the animation and after placing the root this frame. */
+  lateUpdate(dt: number) {
+    this.hero?.update(dt);
+  }
   private model!: THREE.Object3D;
 
   /** Give this person their own face, skin tone, build, hair/headwear and facial hair. */
   setPersona(p: Persona) {
-    if (this.body === 'officer') return;
+    if (this.body === 'officer' || this.body === 'heroine') return;
     if (!this.personaRig) this.personaRig = new PersonaRig(this.model, this.body);
     this.personaRig.apply(p);
   }
@@ -210,7 +219,9 @@ export class Humanoid {
         this.root.updateMatrixWorld(true);
         spine.attach(bag);
       }
+      this.bag = bag;
     }
+    if (this.body === 'heroine') this.hero = new HeroineRig(model, this.root, this.bag);
 
     this.mixer = new THREE.AnimationMixer(model);
     this.actions = {

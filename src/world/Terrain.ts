@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { pbr, pbrUniforms, pbrDecl, PBR_GLSL } from './pbr';
 import { fbm, smoothstep } from '../core/math';
 import type { Physics } from '../physics/Physics';
 import { TERRAIN_SAMPLES, WORLD_SIZE, terrainHeight } from './CityLayout';
@@ -75,8 +76,12 @@ export function buildTerrain(scene: THREE.Scene, physics: Physics) {
   });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWet = worldUniforms.uWet;
+    const usePbr = !!pbr.ground;
+    if (usePbr) pbrUniforms(shader, 'uGr', pbr.ground);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
+#define TERRAIN_PBR ${usePbr ? 1 : 0}
+${usePbr ? pbrDecl('uGr') + '\n' + PBR_GLSL + '\nPbrS pbrS; vec2 pbrUv;' : ''}
 uniform float uWet;
 float tBump = 0.0;
 vec2 tUv = vec2(0.0);
@@ -99,7 +104,14 @@ float tNoise(vec2 p) {
           vec3 col = mix(base.rgb, macro.rgb, 0.45);
           float ml = dot(macro.rgb, vec3(0.333));
           col *= 0.82 + 0.4 * smoothstep(0.35, 0.75, ml);
+          #if TERRAIN_PBR
+          // Photoscanned dry earth with pebbles (about 2.4 m across), anti-tiled.
+          pbrUv = vMapUv * 14.0 / 2.4;
+          pbrS = pbrFetch(uGrD, uGrN, uGrA, pbrUv);
+          col *= mix(vec3(1.0), pbrS.alb / uGrM, 0.85);
+          #else
           col *= mix(1.0, 0.8 + 0.4 * dot(grit.rgb, vec3(0.333)), gFade);
+          #endif
           // Patches of dry grass and scrub on the open ground (UV is world metres / 14), with
           // trampled bare earth between them, so empty plots are not one flat brown.
           vec2 wp = vMapUv * 14.0;
@@ -121,7 +133,11 @@ float tNoise(vec2 p) {
           tBump = dot(base.rgb, vec3(0.333)) * 0.6 + dot(grit.rgb, vec3(0.333)) * 0.4 * gFade;
         }`,
       )
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.55, uWet);')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n#if TERRAIN_PBR\nroughnessFactor = mix(roughnessFactor, pbrS.arm.g, 0.8);\n#endif\nroughnessFactor = mix(roughnessFactor, 0.55, uWet);')
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+        #if TERRAIN_PBR
+        { float ao = mix(1.0, pbrS.arm.r, 0.85); reflectedLight.indirectDiffuse *= ao; reflectedLight.directDiffuse *= mix(1.0, ao, 0.4); }
+        #endif`)
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
@@ -133,11 +149,17 @@ float tNoise(vec2 p) {
           vec3 r1 = cross(dpdy, normal), r2 = cross(normal, dpdx);
           float det = dot(dpdx, r1);
           vec3 grad = sign(det) * (hx * r1 + hy * r2);
+          #if TERRAIN_PBR
+          vec3 pn = pbrS.nrm;
+          pn.xy *= 1.2 * pbrFade(pbrUv, 2048.0);
+          normal = normalize(pbrTBN(normal, -vViewPosition, pbrUv) * pn);
+          #else
           normal = normalize(mix(normal, normalize(abs(det) * normal - grad * 0.6), fade));
+          #endif
         }`,
       );
   };
-  mat.customProgramCacheKey = () => 'bhiwadi-terrain';
+  mat.customProgramCacheKey = () => `bhiwadi-terrain-${pbr.ground ? 'pbr' : 'flat'}`;
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.name = 'terrain';

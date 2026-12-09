@@ -13,3 +13,9 @@ CarConcept.glb  ("Car Concept", Khronos glTF Sample Assets)
 TrafficCone.glb  ("Traffic Cone", Khronos glTF Sample Assets)
   © 2024 hinndia. Creative Commons Attribution 4.0 International.
   https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/TrafficCone
+
+Heroine.glb  (Mara)
+  Based on "mpfb.glb" from TalkingHead (github.com/met4citizen), created with Blender and
+  MPFB (MakeHuman). Licensed CC0. Re-textured for the game (skin tone, hair colour, plain top),
+  unused facial morph targets and mouth meshes removed, textures re-encoded.
+  https://github.com/met4citizen/TalkingHead

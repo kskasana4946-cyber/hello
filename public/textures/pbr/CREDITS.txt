@@ -1,0 +1,5 @@
+Photoscanned PBR textures (albedo, OpenGL normal, AO/roughness/metal) from Poly Haven, CC0.
+https://polyhaven.com
+
+asphalt_02, worn_patterned_pavers, brown_mud_dry, painted_plaster_wall, damaged_plaster,
+large_red_bricks, concrete_wall_008. Re-encoded as JPEG for the web.

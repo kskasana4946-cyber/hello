@@ -65,7 +65,7 @@ export class Player {
     this.updateSettings.mStickToFloorStepDown = new P.Vec3(0, -0.5, 0);
     this.updateSettings.mWalkStairsStepUp = new P.Vec3(0, 0.4, 0);
 
-    this.model = new Humanoid({ body: 'woman', skin: 0xc68a63, top: 0xffffff, bottom: 0x2b2f3a, hair: 0x2a1a12, shoes: 0xf2b544, bag: true });
+    this.model = new Humanoid({ body: 'heroine', skin: 0xc68a63, top: 0x2c6a66, bottom: 0x2b2f3a, hair: 0x15100d, shoes: 0xe8e6e0, bag: true });
     scene.add(this.model.root);
     this.position.copy(spawn);
     this.lastSafe.copy(spawn);
@@ -201,6 +201,7 @@ export class Player {
     this.model.setCarrying(this.carrying);
     this.model.update(dt);
     this.syncModel();
+    this.model.lateUpdate(dt);
   }
 
   private syncModel() {
