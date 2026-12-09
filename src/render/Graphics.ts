@@ -63,6 +63,8 @@ const LADDER: ((g: GraphicsSettings) => void)[] = [
   (g) => { g.resolution *= 0.88; g.drawDistance = Math.min(g.drawDistance, 520); g.colorGrade = false; },
   (g) => { g.shadows = 0; g.crowd *= 0.7; g.traffic *= 0.7; g.antialias = 'off'; },
   (g) => { g.resolution *= 0.85; g.drawDistance = Math.min(g.drawDistance, 400); },
+  // Last resort for very weak devices: a soft picture and quiet streets, but playable.
+  (g) => { g.resolution *= 0.8; g.crowd *= 0.6; g.traffic *= 0.6; g.drawDistance = Math.min(g.drawDistance, 320); },
 ];
 export const MAX_QUALITY_DROP = LADDER.length;
 
