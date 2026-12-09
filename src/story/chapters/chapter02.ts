@@ -2,8 +2,8 @@ import type { HumanoidLook } from '../../player/Humanoid';
 import { LOCATIONS as L, locPoint } from '../../world/CityLayout';
 import type { Chapter, Line } from '../types';
 
-const TEO: HumanoidLook = { body: 'man', skin: 0x8d5524, top: 0x4d5656, bottom: 0x1c2833, hair: 0x111111, hat: 0xd35400 };
-const INES: HumanoidLook = { body: 'woman', skin: 0xe0ac69, top: 0x2c3e50, bottom: 0x1b2631, hair: 0x5b2c0f };
+const TEO: HumanoidLook = { crowd: 'teo', body: 'man', skin: 0x8d5524, top: 0x4d5656, bottom: 0x1c2833, hair: 0x111111, hat: 0xd35400 };
+const INES: HumanoidLook = { crowd: 'ines', body: 'woman', skin: 0xe0ac69, top: 0x2c3e50, bottom: 0x1b2631, hair: 0x5b2c0f };
 
 const faceRoad = (l: typeof L.depot) => Math.atan2(-l.nx, -l.nz);
 const back = (l: typeof L.depot, m: number) => ({ x: l.carX - Math.sin(l.heading) * m, z: l.carZ - Math.cos(l.heading) * m });

@@ -2,8 +2,8 @@ import type { HumanoidLook } from '../../player/Humanoid';
 import { LOCATIONS as L, PLAYER_START, locPoint } from '../../world/CityLayout';
 import type { Chapter, Step } from '../types';
 
-const TEO: HumanoidLook = { body: 'man', skin: 0x8d5524, top: 0x4d5656, bottom: 0x1c2833, hair: 0x111111, hat: 0xd35400 };
-const INES: HumanoidLook = { body: 'woman', skin: 0xe0ac69, top: 0x1f618d, bottom: 0x283747, hair: 0x5b2c0f };
+const TEO: HumanoidLook = { crowd: 'teo', body: 'man', skin: 0x8d5524, top: 0x4d5656, bottom: 0x1c2833, hair: 0x111111, hat: 0xd35400 };
+const INES: HumanoidLook = { crowd: 'ines', body: 'woman', skin: 0xe0ac69, top: 0x1f618d, bottom: 0x283747, hair: 0x5b2c0f };
 
 // Story spots, placed relative to the real lots (along the road, out from the road).
 const pier7Clerk = locPoint(L.pier7, 11, 3.2);

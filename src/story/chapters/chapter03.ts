@@ -3,7 +3,7 @@ import { LOCATIONS as L, locPoint } from '../../world/CityLayout';
 import { interiorPoint } from '../../world/Interiors';
 import type { Chapter, Line } from '../types';
 
-const INES: HumanoidLook = { body: 'woman', skin: 0xe0ac69, top: 0x2c3e50, bottom: 0x1b2631, hair: 0x5b2c0f };
+const INES: HumanoidLook = { crowd: 'ines', body: 'woman', skin: 0xe0ac69, top: 0x2c3e50, bottom: 0x1b2631, hair: 0x5b2c0f };
 
 const faceRoad = (l: typeof L.depot) => Math.atan2(-l.nx, -l.nz);
 

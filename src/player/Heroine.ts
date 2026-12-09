@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BoxCollider, ClothStrip, Collider, collider, clamp01, smooth, stoleMaterial, HEROINE_STOLE, type Hit } from './Cloth';
 
 /**
  * Mara's extras on top of the rigged body: fitted sneakers (skinned to the feet), eye blinks,
@@ -6,58 +7,6 @@ import * as THREE from 'three';
  * particles with distance constraints, air drag and wind, colliding with her body, arms, legs and
  * the courier bag). Everything runs after the animation and the body's placement each frame.
  */
-
-const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
-const smooth = (a: number, b: number, x: number) => {
-  const t = clamp01((x - a) / (b - a));
-  return t * t * (3 - 2 * t);
-};
-
-// ---------------------------------------------------------------------------------------------
-// Colliders: spheres or capsules riding on bones.
-
-const _c = new THREE.Vector3(), _d = new THREE.Vector3(), _ab = new THREE.Vector3();
-
-class Collider {
-  readonly a = new THREE.Vector3();
-  readonly b = new THREE.Vector3();
-  constructor(
-    private boneA: THREE.Object3D,
-    private la: THREE.Vector3,
-    private boneB: THREE.Object3D | null,
-    private lb: THREE.Vector3 | null,
-    readonly r: number,
-  ) {}
-
-  update() {
-    this.a.copy(this.la).applyMatrix4(this.boneA.matrixWorld);
-    if (this.boneB && this.lb) this.b.copy(this.lb).applyMatrix4(this.boneB.matrixWorld);
-    else this.b.copy(this.a);
-  }
-
-  /** Push p out of the collider (p has radius pr). Returns true on contact. */
-  push(p: THREE.Vector3, pr: number) {
-    _ab.subVectors(this.b, this.a);
-    const l2 = _ab.lengthSq();
-    const t = l2 > 1e-10 ? clamp01(_d.subVectors(p, this.a).dot(_ab) / l2) : 0;
-    _c.copy(this.a).addScaledVector(_ab, t);
-    _d.subVectors(p, _c);
-    const dist = _d.length(), R = this.r + pr;
-    if (dist >= R) return false;
-    if (dist < 1e-6) _d.set(0, 0, 1);
-    else _d.multiplyScalar(1 / dist);
-    p.copy(_c).addScaledVector(_d, R);
-    return true;
-  }
-}
-
-/** Build a collider from points given in world space at construction (rest pose). */
-function collider(boneA: THREE.Object3D, wa: THREE.Vector3, r: number, boneB?: THREE.Object3D, wb?: THREE.Vector3) {
-  const inv = new THREE.Matrix4();
-  const la = wa.clone().applyMatrix4(inv.copy(boneA.matrixWorld).invert());
-  const lb = boneB && wb ? wb.clone().applyMatrix4(inv.copy(boneB.matrixWorld).invert()) : null;
-  return new Collider(boneA, la, boneB ?? null, lb, r);
-}
 
 // ---------------------------------------------------------------------------------------------
 // Spring bones (ponytail).
@@ -82,7 +31,7 @@ class SpringChain {
   constructor(
     bones: THREE.Object3D[],
     stiffness: number[],
-    private colliders: Collider[],
+    private colliders: Hit[],
     private drag = 0.28,
     private gravity = 0.85,
     private hitRadius = 0.018,
@@ -152,267 +101,6 @@ class SpringChain {
       j.prev.copy(j.tail);
       j.tail.copy(_p);
       this.orient(j, j.tail);
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Dupatta (cloth).
-
-function dupattaTexture() {
-  const W = 128, H = 512;
-  const cv = document.createElement('canvas');
-  cv.width = W;
-  cv.height = H;
-  const g = cv.getContext('2d')!;
-  g.fillStyle = '#8a2b1c';
-  g.fillRect(0, 0, W, H);
-  // Fine weave.
-  const img = g.getImageData(0, 0, W, H);
-  for (let i = 0; i < W * H; i++) {
-    const x = i % W, y = (i / W) | 0;
-    const n = ((x * 7 + y * 13) % 5) * 1.5 + Math.random() * 7 - 3.5 + ((y & 1) ? 3 : -3);
-    img.data[i * 4] += n;
-    img.data[i * 4 + 1] += n * 0.6;
-    img.data[i * 4 + 2] += n * 0.5;
-  }
-  g.putImageData(img, 0, 0);
-  // Gold zari border down both long edges, with a fine inner line.
-  for (const x0 of [0, W - 9]) {
-    g.fillStyle = '#b8913f';
-    g.fillRect(x0, 0, 9, H);
-    g.fillStyle = '#6e2214';
-    g.fillRect(x0 + (x0 ? 0 : 6), 0, 2, H);
-  }
-  // Fine block-printed buttis, low contrast like a washed print.
-  g.fillStyle = 'rgba(222, 176, 120, 0.42)';
-  for (let y = 6; y < H; y += 18) {
-    for (let x = 22 + ((y / 18) % 2) * 9; x < W - 18; x += 18) {
-      g.beginPath();
-      for (let k = 0; k < 4; k++) {
-        const a = (k / 4) * Math.PI * 2 + 0.6;
-        g.ellipse(x + Math.cos(a) * 1.6, y + Math.sin(a) * 1.6, 1.3, 0.8, a, 0, Math.PI * 2);
-      }
-      g.fill();
-    }
-  }
-  const t = new THREE.CanvasTexture(cv);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = THREE.ClampToEdgeWrapping;
-  t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 4;
-  return t;
-}
-
-interface Pin {
-  i: number;
-  bone: THREE.Object3D;
-  local: THREE.Vector3;
-  from: THREE.Vector3;
-  to: THREE.Vector3;
-}
-
-class Dupatta {
-  readonly mesh: THREE.Mesh;
-  private n: number;
-  private pos: Float32Array;
-  private prev: Float32Array;
-  private free: Uint8Array;
-  private cons: Int32Array;
-  private rest: Float32Array;
-  private stiff: Float32Array;
-  private pins: Pin[] = [];
-  private time = Math.random() * 100;
-  private lastAnchor = new THREE.Vector3();
-  private restWorld: Float32Array;
-  private anchor: THREE.Object3D;
-
-  constructor(
-    rows: number,
-    cols: number,
-    init: Float32Array,
-    pinRows: { row: number; bone: THREE.Object3D }[],
-    private colliders: Collider[],
-    uvLength: Float32Array,
-    anchor: THREE.Object3D,
-  ) {
-    this.anchor = anchor;
-    this.n = rows * cols;
-    this.pos = init.slice();
-    this.prev = init.slice();
-    this.free = new Uint8Array(this.n).fill(1);
-    const inv = new THREE.Matrix4();
-    for (const pr of pinRows) {
-      inv.copy(pr.bone.matrixWorld).invert();
-      for (let c = 0; c < cols; c++) {
-        const i = pr.row * cols + c;
-        this.free[i] = 0;
-        const w = new THREE.Vector3(init[i * 3], init[i * 3 + 1], init[i * 3 + 2]);
-        this.pins.push({ i, bone: pr.bone, local: w.clone().applyMatrix4(inv), from: w.clone(), to: w.clone() });
-      }
-    }
-    // Rest shape relative to the anchor bone, for resets after teleports.
-    inv.copy(anchor.matrixWorld).invert();
-    this.restWorld = new Float32Array(this.n * 3);
-    for (let i = 0; i < this.n; i++) {
-      _p.set(init[i * 3], init[i * 3 + 1], init[i * 3 + 2]).applyMatrix4(inv);
-      this.restWorld.set([_p.x, _p.y, _p.z], i * 3);
-    }
-    anchor.getWorldPosition(this.lastAnchor);
-
-    const pairs: number[] = [], k: number[] = [];
-    const id = (r: number, c: number) => r * cols + c;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        if (c + 1 < cols) { pairs.push(id(r, c), id(r, c + 1)); k.push(1); }
-        if (r + 1 < rows) { pairs.push(id(r, c), id(r + 1, c)); k.push(1); }
-        if (r + 1 < rows && c + 1 < cols) {
-          pairs.push(id(r, c), id(r + 1, c + 1), id(r, c + 1), id(r + 1, c));
-          k.push(0.7, 0.7);
-        }
-        if (r + 2 < rows) { pairs.push(id(r, c), id(r + 2, c)); k.push(0.18); }
-        if (c + 2 < cols) { pairs.push(id(r, c), id(r, c + 2)); k.push(0.25); }
-      }
-    }
-    this.cons = new Int32Array(pairs);
-    this.stiff = new Float32Array(k);
-    this.rest = new Float32Array(k.length);
-    for (let q = 0; q < k.length; q++) {
-      const a = this.cons[q * 2] * 3, b = this.cons[q * 2 + 1] * 3;
-      this.rest[q] = Math.hypot(init[a] - init[b], init[a + 1] - init[b + 1], init[a + 2] - init[b + 2]);
-    }
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
-    const uv = new Float32Array(this.n * 2);
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-      uv[(r * cols + c) * 2] = c / (cols - 1);
-      uv[(r * cols + c) * 2 + 1] = uvLength[r] / 0.55;
-    }
-    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    const index: number[] = [];
-    for (let r = 0; r < rows - 1; r++) for (let c = 0; c < cols - 1; c++) {
-      const a = id(r, c), b = id(r, c + 1), d = id(r + 1, c), e = id(r + 1, c + 1);
-      index.push(a, d, b, b, d, e);
-    }
-    geo.setIndex(index);
-    geo.computeVertexNormals();
-    const mat = new THREE.MeshPhysicalMaterial({
-      map: dupattaTexture(), side: THREE.DoubleSide, roughness: 0.62, metalness: 0,
-      sheen: 1, sheenRoughness: 0.45, sheenColor: new THREE.Color(0xe0a080), envMapIntensity: 0.7,
-    });
-    this.mesh = new THREE.Mesh(geo, mat);
-    this.mesh.castShadow = true;
-    this.mesh.receiveShadow = true;
-    this.mesh.frustumCulled = false;
-    this.mesh.matrixAutoUpdate = false;
-    this.mesh.matrixWorldAutoUpdate = false;
-  }
-
-  private resetToRest() {
-    const m = this.anchor.matrixWorld;
-    for (let i = 0; i < this.n; i++) {
-      _p.fromArray(this.restWorld, i * 3).applyMatrix4(m);
-      _p.toArray(this.pos, i * 3);
-      _p.toArray(this.prev, i * 3);
-    }
-  }
-
-  update(dt: number) {
-    this.anchor.getWorldPosition(_head);
-    const jump = _head.distanceTo(this.lastAnchor) > 0.8;
-    this.lastAnchor.copy(_head);
-    for (const pin of this.pins) {
-      pin.from.copy(pin.to);
-      pin.to.copy(pin.local).applyMatrix4(pin.bone.matrixWorld);
-      if (jump) pin.from.copy(pin.to);
-    }
-    if (jump) this.resetToRest();
-    for (const c of this.colliders) c.update();
-    this.time += dt;
-    const sub = Math.min(4, Math.max(1, Math.ceil(dt * 150)));
-    const h = Math.min(dt, 1 / 30) / sub;
-    const normals = (this.mesh.geometry.getAttribute('normal') as THREE.BufferAttribute).array as Float32Array;
-    // Gusty breeze across the street.
-    const gust = 0.6 + 0.5 * Math.sin(this.time * 0.9) * Math.sin(this.time * 0.37 + 1.3);
-    const wx = 0.9 * gust, wz = 0.5 * gust;
-    for (let s = 0; s < sub; s++) {
-      const f = (s + 1) / sub;
-      this.integrate(h, normals, wx, wz);
-      for (const pin of this.pins) {
-        _p.lerpVectors(pin.from, pin.to, f).toArray(this.pos, pin.i * 3);
-      }
-      for (let it = 0; it < 5; it++) this.solve();
-      this.collide();
-    }
-    for (const pin of this.pins) pin.to.toArray(this.pos, pin.i * 3);
-    // Guard against blow-ups (e.g. a car hit): snap back to the drape.
-    let bad = false;
-    for (let i = 0; i < this.n * 3 && !bad; i++) if (!Number.isFinite(this.pos[i])) bad = true;
-    if (bad) this.resetToRest();
-    const geo = this.mesh.geometry;
-    (geo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-    geo.computeVertexNormals();
-  }
-
-  private integrate(h: number, normals: Float32Array, wx: number, wz: number) {
-    const p = this.pos, q = this.prev;
-    const g = -9.81 * h * h;
-    for (let i = 0; i < this.n; i++) {
-      if (!this.free[i]) continue;
-      const o = i * 3;
-      const vx = (p[o] - q[o]) / h, vy = (p[o + 1] - q[o + 1]) / h, vz = (p[o + 2] - q[o + 2]) / h;
-      // Air: drag against the wind on the cloth's face (makes it flutter) plus a little overall drag.
-      const rx = vx - wx, ry = vy, rz = vz - wz;
-      const nx = normals[o], ny = normals[o + 1], nz = normals[o + 2];
-      const dn = rx * nx + ry * ny + rz * nz;
-      const ax = -dn * nx * 3.2 - rx * 0.35, ay = -dn * ny * 3.2 - ry * 0.35, az = -dn * nz * 3.2 - rz * 0.35;
-      const k = 0.992;
-      const x = p[o], y = p[o + 1], z = p[o + 2];
-      p[o] = x + (x - q[o]) * k + ax * h * h;
-      p[o + 1] = y + (y - q[o + 1]) * k + g + ay * h * h;
-      p[o + 2] = z + (z - q[o + 2]) * k + az * h * h;
-      q[o] = x;
-      q[o + 1] = y;
-      q[o + 2] = z;
-    }
-  }
-
-  private solve() {
-    const p = this.pos, c = this.cons, free = this.free;
-    for (let k = 0; k < this.rest.length; k++) {
-      const a = c[k * 2], b = c[k * 2 + 1];
-      const wa = free[a], wb = free[b];
-      if (!wa && !wb) continue;
-      const ao = a * 3, bo = b * 3;
-      const dx = p[bo] - p[ao], dy = p[bo + 1] - p[ao + 1], dz = p[bo + 2] - p[ao + 2];
-      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (d < 1e-7) continue;
-      // Cloth resists stretching far more than compressing (it just folds).
-      const diff = d - this.rest[k];
-      const s = (diff > 0 ? this.stiff[k] : this.stiff[k] * 0.3) * diff / d / (wa + wb);
-      if (wa) { p[ao] += dx * s; p[ao + 1] += dy * s; p[ao + 2] += dz * s; }
-      if (wb) { p[bo] -= dx * s; p[bo + 1] -= dy * s; p[bo + 2] -= dz * s; }
-    }
-  }
-
-  private collide() {
-    const p = this.pos, q = this.prev;
-    for (let i = 0; i < this.n; i++) {
-      if (!this.free[i]) continue;
-      const o = i * 3;
-      _p.set(p[o], p[o + 1], p[o + 2]);
-      let hit = false;
-      for (const c of this.colliders) if (c.push(_p, 0.012)) hit = true;
-      if (hit) {
-        p[o] = _p.x;
-        p[o + 1] = _p.y;
-        p[o + 2] = _p.z;
-        // Friction against the body.
-        q[o] += (p[o] - q[o]) * 0.35;
-        q[o + 1] += (p[o + 1] - q[o + 1]) * 0.35;
-        q[o + 2] += (p[o + 2] - q[o + 2]) * 0.35;
-      }
     }
   }
 }
@@ -579,12 +267,20 @@ function addShoes(body: THREE.SkinnedMesh) {
 
 export class HeroineRig {
   private hair: SpringChain | null = null;
-  private cloth: Dupatta | null = null;
+  private cloth: ClothStrip | null = null;
   private blinkers: { mesh: THREE.Mesh; l: number; r: number }[] = [];
   private blinkIn = 1.5 + Math.random() * 2;
   private blinkT = -1;
 
-  constructor(model: THREE.Object3D, private root: THREE.Object3D, bag: THREE.Object3D | null) {
+  /** Her body colliders (the bag's straps are laid over them). */
+  readonly colliders: Collider[] = [];
+
+  constructor(
+    model: THREE.Object3D,
+    private root: THREE.Object3D,
+    /** Builds the courier bag on her body colliders; returns its box for the hair and cloth. */
+    makeBag: ((body: Collider[]) => { obj: THREE.Object3D; centre: THREE.Vector3; half: THREE.Vector3 }) | null,
+  ) {
     root.updateMatrixWorld(true);
     const bone = (n: string) => model.getObjectByName(n) ?? null;
     const found: { body?: THREE.SkinnedMesh } = {};
@@ -628,18 +324,22 @@ export class HeroineRig {
       if (up && leg) cols.push(collider(up, at(up), 0.078, leg, at(leg)));
       if (leg && foot) cols.push(collider(leg, at(leg), 0.052, foot, at(foot)));
     }
-    if (bag) {
-      bag.updateWorldMatrix(true, false);
-      const bp = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyMatrix4(bag.matrixWorld);
-      cols.push(collider(bag, bp(-0.08, 0.08, 0), 0.115, bag, bp(0.08, 0.08, 0)));
-      cols.push(collider(bag, bp(-0.08, -0.08, 0), 0.115, bag, bp(0.08, -0.08, 0)));
+    // The courier bag: an exact box, so hair and cloth rest on its surface instead of sinking in.
+    this.colliders.push(...cols);
+    let bagHit: Hit | null = null;
+    if (makeBag) {
+      const bag = makeBag(cols);
+      bag.obj.updateWorldMatrix(true, false);
+      bagHit = new BoxCollider(bag.obj, bag.centre, bag.half);
     }
 
     // Ponytail spring bones.
     const tail = ['PonytailRoot', 'Ponytail1', 'Ponytail2', 'Ponytail3'].map(bone).filter((b): b is THREE.Object3D => !!b);
     if (tail.length >= 2) {
-      const hairCols = cols.filter((c, i) => i < 5 || c.r > 0.1);
-      this.hair = new SpringChain(tail, [3.2, 1.3, 0.9, 0.7], hairCols);
+      const hairCols: Hit[] = cols.slice(0, 5);
+      if (bagHit) hairCols.push(bagHit);
+      // The hair has thickness around its bones: keep it a little further off the bag and body.
+      this.hair = new SpringChain(tail, [3.2, 1.3, 0.9, 0.7], hairCols, 0.28, 0.85, 0.024);
     }
 
     // Dupatta: a folded stole over both shoulders, crossing behind the neck, both ends hanging in front.
@@ -699,7 +399,7 @@ export class HeroineRig {
       if (Math.abs(Math.abs(tmp.x) - 0.088) < 0.03 && Math.abs(tmp.z - nz - 0.01) < 0.03 && tmp.y > ny - 0.04) pinRowsBody.push({ row: r, left: tmp.x > 0 });
     }
     const pins = pinRowsBody.map((p) => ({ row: p.row, bone: p.left ? ls : rs }));
-    this.cloth = new Dupatta(rows, colsN, init, pins, cols, uvLen, sp2);
+    this.cloth = new ClothStrip(rows, colsN, init, pins, bagHit ? [...cols, bagHit] : cols, uvLen, sp2, stoleMaterial(HEROINE_STOLE));
     root.add(this.cloth.mesh);
   }
 

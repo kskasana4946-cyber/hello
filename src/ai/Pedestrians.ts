@@ -3,7 +3,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { rng, wrapAngle } from '../core/math';
 import { LAYER_DEBRIS, type Physics } from '../physics/Physics';
 import { Humanoid } from '../player/Humanoid';
-import type { BodyKind } from '../player/HumanAssets';
+import { crowdReady, crowdSettled, type BodyKind } from '../player/HumanAssets';
+import { stolesOf } from '../player/Cloth';
 import { randomPersona, type Persona } from '../player/Persona';
 import { ROADS, onRoad, roadsNear, terrainHeight, type RoadSegment, type Vec2 } from '../world/CityLayout';
 import type { StreetLifeHandles, StreetSpot } from '../world/StreetLife';
@@ -25,6 +26,10 @@ type Body = 'man' | 'woman';
 
 interface Ped {
   body: Body;
+  /** The rigged look used up close (a crowd look once they have loaded, else the plain bodies). */
+  kind: BodyKind;
+  /** Stole style worn over it, if any. */
+  stole: number | null;
   top: number;
   bottom: number;
   skin: number;
@@ -292,8 +297,10 @@ export class Pedestrians {
   private tmp2 = new THREE.Vector3();
   private far: Record<Body, FarCrowd>;
   private uTime = { value: 0 };
-  private pool: Record<Body, Humanoid[]> = { man: [], woman: [] };
-  private poolSize: Record<Body, number> = { man: 0, woman: 0 };
+  private pool = new Map<BodyKind, Humanoid[]>();
+  private created = 0;
+  /** Crowd looks are in use (all streamed in). */
+  private crowdOn = false;
   private street: StreetLifeHandles | null = null;
   private spotGrid = new Map<string, number[]>();
   private activeSpots = new Set<number>();
@@ -342,7 +349,7 @@ export class Pedestrians {
     return Math.max(6, Math.min(34, Math.round(this.target * 1.15)));
   }
 
-  private dress(p: Pick<Ped, 'body' | 'top' | 'bottom' | 'skin' | 'hair' | 'hat' | 'height' | 'phase' | 'persona'>, rand: () => number) {
+  private dress(p: Pick<Ped, 'body' | 'kind' | 'stole' | 'top' | 'bottom' | 'skin' | 'hair' | 'hat' | 'height' | 'phase' | 'persona'>, rand: () => number) {
     p.body = rand() < 0.42 ? 'woman' : 'man';
     const pick = (a: number[]) => a[Math.floor(rand() * a.length)];
     p.top = pick(p.body === 'man' ? MEN_TOPS : WOMEN_TOPS);
@@ -357,6 +364,41 @@ export class Pedestrians {
     p.skin = new THREE.Color(0x5a3822).lerp(new THREE.Color(0xc99a74), p.persona.tone).getHex();
     p.height = (p.body === 'man' ? 1.0 : 0.94) * (0.93 + rand() * 0.12);
     p.phase = rand();
+    p.kind = p.body;
+    p.stole = null;
+    if (this.crowdOn) {
+      // One of the crowd looks, in its own clothes; the far figure wears the same colours.
+      const looks = crowdReady().filter((c) => c.sex === p.body && !c.story);
+      if (!looks.length) return;
+      let x = rand() * looks.reduce((t, c) => t + c.weight, 0);
+      let c = looks[0];
+      for (const l of looks) { x -= l.weight; if (x <= 0) { c = l; break; } }
+      p.kind = c.id;
+      p.top = c.top;
+      p.bottom = c.bottom;
+      p.skin = c.skin;
+      if (c.stole && rand() < (c.stoleChance ?? 0)) {
+        const styles = stolesOf(c.stole);
+        p.stole = styles[Math.floor(rand() * styles.length)];
+      }
+    }
+  }
+
+  private poolFor(kind: BodyKind) {
+    let l = this.pool.get(kind);
+    if (!l) this.pool.set(kind, (l = []));
+    return l;
+  }
+
+  /** Free an idle pooled model of whichever look has the most spare. */
+  private evictIdle() {
+    let best: Humanoid[] | null = null;
+    for (const l of this.pool.values()) if (l.length && (!best || l.length > best.length)) best = l;
+    const h = best?.pop();
+    if (!h) return false;
+    h.dispose();
+    this.created--;
+    return true;
   }
 
   private newPed(seg: RoadSegment): Ped {
@@ -477,7 +519,7 @@ export class Pedestrians {
   private release(p: Ped) {
     if (!p.full) return;
     p.full.root.visible = false;
-    this.pool[p.full.body as Body]?.push(p.full);
+    this.poolFor(p.full.body).push(p.full);
     p.full = null;
   }
 
@@ -537,28 +579,47 @@ export class Pedestrians {
     const near = this.peds.filter((p) => p.dist < 40 || p.state === 'ragdoll').sort((a, b) => a.dist - b.dist);
     const keep = new Set(near.slice(0, budget));
     for (const p of this.peds) if (p.full && !keep.has(p) && p.state !== 'ragdoll' && p.dist > 36) this.release(p);
+    let builds = 0;
     for (const p of keep) {
       if (p.full) continue;
-      let h = this.pool[p.body].pop();
+      let h = this.poolFor(p.kind).pop();
       if (!h) {
-        if (this.poolSize.man + this.poolSize.woman >= budget + 6) continue;
-        h = new Humanoid({ body: p.body as BodyKind, skin: p.skin, top: p.top, bottom: p.bottom, hair: 0 });
-        this.poolSize[p.body]++;
+        // New models are built a couple at a time (each drapes its stole as it is made).
+        if (builds >= 2) continue;
+        if (this.created >= budget + 6 && !this.evictIdle()) continue;
+        h = new Humanoid({ body: p.kind, skin: p.skin, top: p.top, bottom: p.bottom, hair: 0 });
+        builds++;
+        this.created++;
         this.root.add(h.root);
       }
-      h.plainClothes();
-      h.setOutfit(p.top, p.bottom);
-      h.setPersona(p.persona);
+      if (p.kind === 'man' || p.kind === 'woman') {
+        h.plainClothes();
+        h.setOutfit(p.top, p.bottom);
+        h.setPersona(p.persona);
+      }
+      h.setStole(p.stole);
       h.root.visible = true;
       h.root.position.copy(p.position);
       h.root.rotation.set(0, p.yaw, 0);
       h.root.scale.setScalar(p.body === 'man' ? p.height / 1.0 : p.height / 0.94);
       p.full = h;
     }
+    // Cloth: the nearest few simulate; the rest carry their stole rigidly.
+    let sims = 0;
+    for (const p of near) {
+      if (!p.full) continue;
+      p.full.clothLevel = p.dist < 16 && sims < 6 ? 2 : 1;
+      if (p.full.clothLevel === 2) sims++;
+    }
   }
 
   update(dt: number, focus: THREE.Vector3, cars: Car[], onHit: (car: Car, speed: number) => void, camFwd: THREE.Vector3 | null = null) {
     this.uTime.value += dt;
+    // Once every crowd look has streamed in, re-dress everyone not shown up close.
+    if (!this.crowdOn && crowdSettled() && crowdReady().length) {
+      this.crowdOn = true;
+      for (const p of this.peds) if (!p.full) this.dress(p, this.r);
+    }
     // Population: walkers topped up toward the target, standing people at nearby spots.
     const wantWalkers = this.walkerTarget();
     let walkers = 0;
@@ -652,6 +713,7 @@ export class Pedestrians {
           if (p.ragdollTime > 7) h.root.visible = Math.floor(p.ragdollTime * 8) % 2 === 0;
         }
         h.update(dt);
+        h.lateUpdate(dt);
       } else if (p.state === 'walk' && p.dist < FAR_RADIUS) {
         this.far[p.body].push(p, run ? 1.5 : moving ? 1 : 0, run ? 1.6 : moving ? p.speed / 1.25 : 0.2);
       }

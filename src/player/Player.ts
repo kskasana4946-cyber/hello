@@ -7,6 +7,7 @@ import { SEA_LEVEL, isWater } from '../world/CityLayout';
 type J = JoltModule;
 
 const RADIUS = 0.32;
+const UP = new THREE.Vector3(0, 1, 0);
 const HALF_HEIGHT = 0.58; // cylinder half height; total height = 2*(HALF+RADIUS) = 1.8 m
 
 /**
@@ -42,6 +43,7 @@ export class Player {
   private character: InstanceType<J['CharacterVirtual']>;
   private updateSettings: InstanceType<J['ExtendedUpdateSettings']>;
   private desired = new THREE.Vector3();
+  private facingQ = new THREE.Quaternion();
   private P: J;
 
   constructor(private physics: Physics, scene: THREE.Scene, spawn: THREE.Vector3) {
@@ -50,9 +52,13 @@ export class Player {
     settings.mMass = 70;
     settings.mMaxSlopeAngle = THREE.MathUtils.degToRad(50);
     settings.mMaxStrength = 120;
-    settings.mShape = new P.RotatedTranslatedShapeSettings(
-      new P.Vec3(0, HALF_HEIGHT + RADIUS, 0), P.Quat.prototype.sIdentity(), new P.CapsuleShapeSettings(HALF_HEIGHT, RADIUS),
-    ).Create().Get();
+    // Her capsule, plus the courier bag on her back as a solid box: walls, cars and doorways stop
+    // the bag itself instead of letting it slide through them. The character turns with her.
+    const body = new P.StaticCompoundShapeSettings();
+    const ident = P.Quat.prototype.sIdentity();
+    body.AddShapeShape(new P.Vec3(0, HALF_HEIGHT + RADIUS, 0), ident, new P.CapsuleShape(HALF_HEIGHT, RADIUS), 0);
+    body.AddShapeShape(new P.Vec3(0, 1.11, -0.27), ident, new P.BoxShape(new P.Vec3(0.18, 0.19, 0.115), 0.03), 0);
+    settings.mShape = body.Create().Get();
     settings.mBackFaceMode = P.EBackFaceMode_CollideWithBackFaces;
     settings.mCharacterPadding = 0.02;
     settings.mPenetrationRecoverySpeed = 1;
@@ -166,6 +172,7 @@ export class Player {
     }
 
     const prevVy = this.velocity.y;
+    this.character.SetRotation(ph.quat(this.facingQ.setFromAxisAngle(UP, this.facing)));
     this.character.SetLinearVelocity(ph.vec(this.velocity.x, this.velocity.y, this.velocity.z));
     this.character.ExtendedUpdate(
       dt, ph.vec(0, ph.gravity.y, 0), this.updateSettings,

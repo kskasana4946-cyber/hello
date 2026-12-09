@@ -19,3 +19,36 @@ Heroine.glb  (Mara)
   MPFB (MakeHuman). Licensed CC0. Re-textured for the game (skin tone, hair colour, plain top),
   unused facial morph targets and mouth meshes removed, textures re-encoded.
   https://github.com/met4citizen/TalkingHead
+
+people/*.glb  (the street crowd)
+  Fifteen adults from the Microsoft Rocketbox Avatar Library, MIT License,
+  © 2020 Microsoft. https://github.com/microsoft/Microsoft-Rocketbox
+  Converted with Blender (tools/rocketbox): bones renamed to the game's rig names, textures
+  downsized and re-encoded, skin tones warmed, roughness derived from the specular maps.
+    f03 Female_Adult_03   f05 Female_Adult_05   f06 Female_Adult_06   f07 Female_Adult_07
+    f08 Female_Adult_08   f10 Female_Adult_10   f11 Female_Adult_11   m02 Male_Adult_02
+    m04 Male_Adult_04     m06 Male_Adult_06     m07 Male_Adult_07     m08 Male_Adult_08
+    m12 Male_Adult_12     m14 Male_Adult_14     m15 Male_Adult_15
+    ines Female_Adult_14  juno Female_Adult_12  teo Male_Adult_13   (story characters)
+
+  MIT License
+
+  Copyright (c) 2020 Microsoft
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.

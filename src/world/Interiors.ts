@@ -679,17 +679,17 @@ export class Kit {
 // ---------------------------------------------------------------------------------------------
 
 const LOOKS: Record<string, HumanoidLook> = {
-  juno: { body: 'woman', skin: 0xc68642, top: 0x6c3483, bottom: 0x1c2833, hair: 0x1b1b1b },
-  cook: { body: 'man', skin: 0x8d5524, top: 0xf2f3f4, bottom: 0x424949, hair: 0x111111 },
-  waiter: { body: 'man', skin: 0xa0662f, top: 0xd35400, bottom: 0x17202a, hair: 0x1b1b1b },
-  grocer: { body: 'man', skin: 0x9c6b3c, top: 0xf4f6f6, bottom: 0x7b7d7d, hair: 0x4d4d4d },
-  chaiwala: { body: 'man', skin: 0x7b4a24, top: 0x5d6d7e, bottom: 0x2c3e50, hair: 0x111111 },
-  chemist: { body: 'woman', skin: 0xd2a56d, top: 0xffffff, bottom: 0x2e4053, hair: 0x2b1a10 },
+  juno: { crowd: 'juno', body: 'woman', skin: 0xc68642, top: 0x6c3483, bottom: 0x1c2833, hair: 0x1b1b1b },
+  cook: { crowd: 'm15', body: 'man', skin: 0x8d5524, top: 0xf2f3f4, bottom: 0x424949, hair: 0x111111 },
+  waiter: { crowd: 'm06', body: 'man', skin: 0xa0662f, top: 0xd35400, bottom: 0x17202a, hair: 0x1b1b1b },
+  grocer: { crowd: 'm14', body: 'man', skin: 0x9c6b3c, top: 0xf4f6f6, bottom: 0x7b7d7d, hair: 0x4d4d4d },
+  chaiwala: { crowd: 'm07', body: 'man', skin: 0x7b4a24, top: 0x5d6d7e, bottom: 0x2c3e50, hair: 0x111111 },
+  chemist: { crowd: 'f05', body: 'woman', skin: 0xd2a56d, top: 0xffffff, bottom: 0x2e4053, hair: 0x2b1a10 },
   // Rajasthan Police wear khaki with a khaki cap.
   officer: { body: 'man', skin: 0x9c6b3c, top: 0xb39a6b, bottom: 0xa88f60, hair: 0x111111, hat: 0x9c8455, shoes: 0x1b1b1b },
   loader: { body: 'man', skin: 0x7b4a24, top: 0x1f618d, bottom: 0x2c3e50, hair: 0x111111, hat: 0xf1c40f },
-  clerk: { body: 'woman', skin: 0xe0ac69, top: 0x117a65, bottom: 0x1b2631, hair: 0x2b1a10 },
-  photog: { body: 'man', skin: 0xc68642, top: 0x212f3d, bottom: 0x5d6d7e, hair: 0x1b1b1b },
+  clerk: { crowd: 'f06', body: 'woman', skin: 0xe0ac69, top: 0x117a65, bottom: 0x1b2631, hair: 0x2b1a10 },
+  photog: { crowd: 'm04', body: 'man', skin: 0xc68642, top: 0x212f3d, bottom: 0x5d6d7e, hair: 0x1b1b1b },
 };
 
 // ---------------------------------------------------------------------------------------------

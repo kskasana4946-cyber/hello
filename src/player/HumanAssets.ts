@@ -1,13 +1,60 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { StoleKind } from './Cloth';
 
 /**
  * Realistic rigged people. Three glTF bodies share one set of locomotion clips (idle / walk / run),
  * which are baked onto each body at load time with a world-space retarget, because the rigs differ
  * in units (metres vs centimetres), rest orientation and bone naming.
  */
-export type BodyKind = 'woman' | 'man' | 'officer' | 'heroine';
+export type CrowdId = 'f03' | 'f05' | 'f06' | 'f07' | 'f08' | 'f10' | 'f11' | 'm02' | 'm04' | 'm06' | 'm07' | 'm08' | 'm12' | 'm14' | 'm15' | 'ines' | 'juno' | 'teo';
+export type BodyKind = 'woman' | 'man' | 'officer' | 'heroine' | CrowdId;
 export type ClipName = 'idle' | 'walk' | 'run';
+
+/**
+ * The street crowd: Microsoft Rocketbox adults (MIT), re-rigged to the game's bone names, skin
+ * tones warmed, textures prepared for the web. Each wears their own clothes (salwar kameez with a
+ * headscarf, an abaya, a kurta-pyjama and cap, shirts, jeans, jackets); the far-LOD figures use the
+ * colours listed here so the hand-over is seamless. `stole`: what they may wear over it.
+ */
+export interface CrowdInfo {
+  id: CrowdId;
+  sex: 'man' | 'woman';
+  height: number;
+  top: number;
+  bottom: number;
+  skin: number;
+  /** Relative frequency on the street. */
+  weight: number;
+  stole?: StoleKind;
+  /** Chance a given person of this look wears it. */
+  stoleChance?: number;
+  /** A named character's own look: never handed out to the street crowd. */
+  story?: boolean;
+}
+export const CROWD: CrowdInfo[] = [
+  // The story's people first (they load first): Inspector Ines, Juno at dispatch, Teo.
+  { id: 'ines', sex: 'woman', height: 1.62, top: 0xb9b0a0, bottom: 0x1a1e1f, skin: 0xb07a5a, weight: 0, story: true },
+  { id: 'juno', sex: 'woman', height: 1.57, top: 0x1e1e1a, bottom: 0x2a3338, skin: 0xa87454, weight: 0, story: true },
+  { id: 'teo', sex: 'man', height: 1.71, top: 0x515151, bottom: 0x293236, skin: 0x986646, weight: 0, story: true },
+  { id: 'f03', sex: 'woman', height: 1.56, top: 0x83387f, bottom: 0x261e21, skin: 0xaa7656, weight: 1, stole: 'dupatta', stoleChance: 0.75 },
+  { id: 'f05', sex: 'woman', height: 1.6, top: 0xc19c95, bottom: 0x2f4c59, skin: 0xac7858, weight: 1, stole: 'dupatta', stoleChance: 0.35 },
+  { id: 'f06', sex: 'woman', height: 1.57, top: 0x715f38, bottom: 0x60512e, skin: 0xaa7654, weight: 1.4 },
+  { id: 'f07', sex: 'woman', height: 1.62, top: 0x3a2418, bottom: 0x404243, skin: 0xb68260, weight: 0.9, stole: 'dupatta', stoleChance: 0.3 },
+  { id: 'f08', sex: 'woman', height: 1.58, top: 0x7b7b74, bottom: 0x25303b, skin: 0x9e6c4c, weight: 1, stole: 'dupatta', stoleChance: 0.75 },
+  { id: 'f10', sex: 'woman', height: 1.59, top: 0x1a1a1a, bottom: 0x101010, skin: 0xa57050, weight: 0.6 },
+  { id: 'f11', sex: 'woman', height: 1.57, top: 0x4a3020, bottom: 0x20120d, skin: 0x96644a, weight: 1, stole: 'dupatta', stoleChance: 0.6 },
+  { id: 'm02', sex: 'man', height: 1.7, top: 0xb59a7a, bottom: 0x2a2520, skin: 0xa67250, weight: 1 },
+  { id: 'm04', sex: 'man', height: 1.72, top: 0x2e312d, bottom: 0x362f23, skin: 0x7a503a, weight: 1 },
+  { id: 'm06', sex: 'man', height: 1.71, top: 0xa32f2d, bottom: 0x1e2324, skin: 0xb07c58, weight: 1 },
+  { id: 'm07', sex: 'man', height: 1.69, top: 0x3b3b36, bottom: 0x1e2a30, skin: 0x966444, weight: 1 },
+  { id: 'm08', sex: 'man', height: 1.73, top: 0x8aa1b7, bottom: 0x1f2126, skin: 0xaa7856, weight: 1 },
+  { id: 'm12', sex: 'man', height: 1.7, top: 0x3e454d, bottom: 0x626f77, skin: 0x684430, weight: 0.9 },
+  { id: 'm14', sex: 'man', height: 1.67, top: 0x6e6e65, bottom: 0x8c7a5b, skin: 0x9e6c4c, weight: 1, stole: 'shawl', stoleChance: 0.4 },
+  { id: 'm15', sex: 'man', height: 1.68, top: 0xd0c8bb, bottom: 0xbbb4a7, skin: 0x845638, weight: 1.3, stole: 'gamchha', stoleChance: 0.55 },
+];
+const crowdById = new Map(CROWD.map((c) => [c.id as BodyKind, c]));
+export const crowdInfo = (kind: BodyKind) => crowdById.get(kind);
 
 interface Template {
   scene: THREE.Object3D;
@@ -17,18 +64,26 @@ interface Template {
 }
 
 // heroine: Mara, built with MakeHuman/MPFB (CC0): realistic skin, eyes and lashes, a rigged ponytail.
-const FILES: Record<BodyKind, string> = { woman: 'Woman.glb', man: 'Man.glb', officer: 'Officer.glb', heroine: 'Heroine.glb' };
-export const HEIGHTS: Record<BodyKind, number> = { woman: 1.68, man: 1.78, officer: 1.8, heroine: 1.65 };
-const TINTABLE: Record<BodyKind, string[]> = {
-  woman: [],
+type CoreKind = 'woman' | 'man' | 'officer' | 'heroine';
+const FILES: Record<CoreKind, string> = { woman: 'Woman.glb', man: 'Man.glb', officer: 'Officer.glb', heroine: 'Heroine.glb' };
+export const HEIGHTS = {
+  woman: 1.68, man: 1.78, officer: 1.8, heroine: 1.65,
+  ...Object.fromEntries(CROWD.map((c) => [c.id, c.height])),
+} as Record<BodyKind, number>;
+const TINTABLE: Partial<Record<BodyKind, string[]>> = {
   man: ['Wolf3D_Outfit_Top', 'Wolf3D_Outfit_Bottom', 'Wolf3D_Outfit_Footwear', 'Wolf3D_Headwear'],
-  officer: [],
-  heroine: [],
 };
 
 const templates = new Map<BodyKind, Template>();
 
-export const humanAssetsReady = () => templates.size === Object.keys(FILES).length;
+export const humanAssetsReady = () => (Object.keys(FILES) as CoreKind[]).every((k) => templates.has(k));
+/** Crowd looks loaded so far (they stream in after the game starts). */
+export const crowdReady = () => CROWD.filter((c) => templates.has(c.id));
+let crowdDone = false;
+/** The crowd has finished streaming in (some looks may have failed). */
+export const crowdSettled = () => crowdDone;
+
+export const hasTemplate = (kind: BodyKind) => templates.has(kind);
 
 export function getTemplate(kind: BodyKind): Template {
   const t = templates.get(kind);
@@ -145,8 +200,10 @@ function retarget(source: THREE.Object3D, target: THREE.Object3D, clip: THREE.An
   });
   source.updateMatrixWorld(true);
 
+  // Bones the clip does not drive keep their rest pose: no track (faces, fingers, hair, extras).
+  const driven = new Set(tBones.filter((b) => sBones.has(norm(b.name))));
   const tracks: THREE.KeyframeTrack[] = [];
-  for (const b of tBones) tracks.push(new THREE.QuaternionKeyframeTrack(`${b.name}.quaternion`, times, rot.get(b)!));
+  for (const b of tBones) if (driven.has(b)) tracks.push(new THREE.QuaternionKeyframeTrack(`${b.name}.quaternion`, times, rot.get(b)!));
   tracks.push(new THREE.VectorKeyframeTrack(`${tHips.name}.position`, times, hipsPos));
   return new THREE.AnimationClip(name, clip.duration, tracks);
 }
@@ -227,10 +284,10 @@ export async function loadHumanAssets(onProgress?: (f: number) => void) {
   if (humanAssetsReady()) return;
   const loader = new GLTFLoader();
   const base = `${import.meta.env.BASE_URL}models/`;
-  const kinds = Object.keys(FILES) as BodyKind[];
+  const kinds = Object.keys(FILES) as CoreKind[];
   let done = 0;
   const loaded = await Promise.all(
-    kinds.map((k) =>
+    kinds.map((k: CoreKind) =>
       loader.loadAsync(base + FILES[k]).then((g) => {
         onProgress?.(++done / kinds.length);
         return g;
@@ -240,7 +297,7 @@ export async function loadHumanAssets(onProgress?: (f: number) => void) {
   const byKind = new Map(kinds.map((k, i) => [k, loaded[i]]));
   const officer = byKind.get('officer')!;
   const srcClips = new Map(officer.animations.map((c) => [c.name.toLowerCase(), c]));
-  const wraps = new Map<BodyKind, THREE.Object3D>();
+  const wraps = new Map<CoreKind, THREE.Object3D>();
   for (const k of kinds) wraps.set(k, normalise(byKind.get(k)!, HEIGHTS[k]));
   const source = wraps.get('officer')!;
   remember(source);
@@ -254,6 +311,51 @@ export async function loadHumanAssets(onProgress?: (f: number) => void) {
       if (!src) throw new Error(`Animation "${name}" missing`);
       clips[name] = retarget(source, target, src, name);
     }
-    templates.set(k, { scene: target, clips, tintable: TINTABLE[k] });
+    templates.set(k, { scene: target, clips, tintable: TINTABLE[k] ?? [] });
   }
+  // The crowd streams in afterwards, one look at a time, without holding up the start.
+  void loadCrowd(loader, base, source, srcClips);
+}
+
+/** Rocketbox materials: hair cards alpha-tested both sides; skin and cloth tuned for the street light. */
+function crowdMaterials(root: THREE.Object3D) {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const mt = m.material as THREE.MeshStandardMaterial;
+    if (/hair/.test(mt.name)) {
+      mt.transparent = false;
+      mt.alphaTest = 0.45;
+      mt.side = THREE.DoubleSide;
+      mt.alphaToCoverage = true;
+      mt.envMapIntensity = 0.4;
+      m.castShadow = true;
+    } else {
+      mt.envMapIntensity = /head/.test(mt.name) ? 0.55 : 0.7;
+      mt.metalness = 0;
+    }
+  });
+}
+
+async function loadCrowd(loader: GLTFLoader, base: string, source: THREE.Object3D, srcClips: Map<string, THREE.AnimationClip>) {
+  const yieldFrame = () => new Promise((r) => setTimeout(r, 0));
+  // Fetch and decode in parallel; rig them one at a time between frames.
+  const pending = CROWD.map((c) => loader.loadAsync(`${base}people/${c.id}.glb`).then((g) => g, (e: unknown) => e));
+  for (const [i, c] of CROWD.entries()) {
+    try {
+      const g = await pending[i];
+      if (!(g as GLTF).scene) throw g;
+      await yieldFrame();
+      const target = normalise(g as GLTF, c.height);
+      crowdMaterials(target);
+      alignRest(source, target);
+      const clips = {} as Record<ClipName, THREE.AnimationClip>;
+      for (const name of ['idle', 'walk', 'run'] as ClipName[]) clips[name] = retarget(source, target, srcClips.get(name)!, name);
+      templates.set(c.id, { scene: target, clips, tintable: [] });
+    } catch (e) {
+      console.warn(`Crowd look ${c.id} failed to load`, e);
+    }
+    await yieldFrame();
+  }
+  crowdDone = true;
 }

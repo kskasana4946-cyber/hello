@@ -1,13 +1,16 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { HEIGHTS, getTemplate, type BodyKind } from './HumanAssets';
+import { HEIGHTS, crowdInfo, getTemplate, hasTemplate, type BodyKind, type CrowdId } from './HumanAssets';
 import { PersonaRig, type Persona } from './Persona';
 import { HeroineRig } from './Heroine';
+import { CourierBag } from './CourierBag';
+import { ClothStrip, collidersFromSpecs, drapeStole, fitColliderSpecs, stoleMaterial, stolesOf, type ColliderSpec } from './Cloth';
 
 export interface HumanoidLook {
   /** Which rigged body to use. Defaults from the colours if omitted. */
   body?: BodyKind;
+  /** A realistic crowd/story look to use instead, once it has streamed in. */
+  crowd?: CrowdId;
   skin: number;
   top: number;
   bottom: number;
@@ -19,17 +22,20 @@ export interface HumanoidLook {
   bareHead?: boolean;
 }
 
-// Insulated courier backpack (the cube delivery bag riders carry), with a dark flap band and straps.
-const BAG_GEO = new RoundedBoxGeometry(0.36, 0.38, 0.22, 3, 0.04);
-const BAG_MAT = new THREE.MeshStandardMaterial({ color: 0xf2b544, roughness: 0.62 });
-const BAND_GEO = new RoundedBoxGeometry(0.37, 0.06, 0.23, 2, 0.02);
-const STRAP_GEO = new THREE.BoxGeometry(0.045, 0.05, 0.2);
-const STRAP_MAT = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.9 });
+/** Colliders fitted once per body type (bone-local, shared by every copy of that body). */
+const fittedSpecs = new Map<BodyKind, ColliderSpec[]>();
+function bodyColliders(kind: BodyKind, model: THREE.Object3D) {
+  let specs = fittedSpecs.get(kind);
+  if (!specs) fittedSpecs.set(kind, (specs = fitColliderSpecs(model)));
+  return collidersFromSpecs(model, specs);
+}
+
 const CARRY_GEO = new THREE.BoxGeometry(0.42, 0.3, 0.3);
 const CARRY_MAT = new THREE.MeshStandardMaterial({ color: 0x3b3f46, metalness: 0.6, roughness: 0.35 });
 
 /** Pick a body for older looks that do not name one. */
 function bodyFor(look: HumanoidLook): BodyKind {
+  if (look.crowd && hasTemplate(look.crowd)) return look.crowd;
   if (look.body) return look.body;
   return (look.top + look.hair) % 2 === 0 ? 'woman' : 'man';
 }
@@ -132,17 +138,54 @@ export class Humanoid {
   private personaRig: PersonaRig | null = null;
   /** Mara only: shoes, blinks, ponytail spring bones and dupatta cloth. */
   private hero: HeroineRig | null = null;
-  private bag: THREE.Object3D | null = null;
+  private courier: CourierBag | null = null;
+  /** Crowd people: a dupatta, shawl or gamchha (prepared for their body, shown when worn). */
+  private stole: ClothStrip | null = null;
+  private stoleOn = false;
+  /** Stole detail: 2 simulated, 1 carried rigidly (a little way off), 0 not updated. */
+  clothLevel: 0 | 1 | 2 = 1;
 
-  /** Secondary motion (hair, cloth). Call after the animation and after placing the root this frame. */
+  /** Secondary motion (bag, hair, cloth). Call after the animation and after placing the root this frame. */
   lateUpdate(dt: number) {
+    if (!this.root.visible) return;
+    this.courier?.update(dt);
     this.hero?.update(dt);
+    if (this.stole && this.stoleOn && this.clothLevel > 0) {
+      this.root.updateMatrixWorld(true);
+      if (this.clothLevel === 2) this.stole.update(dt);
+      else this.stole.follow();
+    }
+  }
+
+  /** Which stole kind this body can wear ('none' if it has none prepared). */
+  get stoleKind() {
+    return this.stole ? crowdInfo(this.body)?.stole ?? 'none' : 'none';
+  }
+
+  /** Wear stole `style` (an index into the stole styles of this body's kind), or none. */
+  setStole(style: number | null) {
+    this.stoleOn = !!this.stole && style !== null;
+    if (!this.stole) return;
+    this.stole.mesh.visible = this.stoleOn;
+    if (this.stoleOn) this.stole.mesh.material = stoleMaterial(style!);
+  }
+
+  /** Free GPU resources of this copy (crowd pooling). Shared geometry and materials stay. */
+  dispose() {
+    this.root.removeFromParent();
+    this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.model);
+    this.model.traverse((o) => {
+      const m = o as THREE.SkinnedMesh;
+      if (m.isSkinnedMesh) m.skeleton.dispose();
+    });
+    this.stole?.mesh.geometry.dispose();
   }
   private model!: THREE.Object3D;
 
   /** Give this person their own face, skin tone, build, hair/headwear and facial hair. */
   setPersona(p: Persona) {
-    if (this.body === 'officer' || this.body === 'heroine') return;
+    if (this.body !== 'man' && this.body !== 'woman') return;
     if (!this.personaRig) this.personaRig = new PersonaRig(this.model, this.body);
     this.personaRig.apply(p);
   }
@@ -195,33 +238,30 @@ export class Humanoid {
     this.inner.add(model);
     this.root.add(this.inner);
 
-    if (look.bag) {
-      // Build the bag in body space at the rest pose, then re-parent it to the upper spine so it
-      // follows the torso as the animations play.
-      const k = HEIGHTS[this.body] / 1.68;
-      const bag = new THREE.Group();
-      const box = new THREE.Mesh(BAG_GEO, BAG_MAT);
-      box.castShadow = true;
-      const band = new THREE.Mesh(BAND_GEO, STRAP_MAT);
-      band.position.y = 0.1;
-      bag.add(box, band);
-      for (const sx of [-1, 1]) {
-        const st = new THREE.Mesh(STRAP_GEO, STRAP_MAT);
-        st.position.set(sx * 0.1, 0.2, 0.15);
-        bag.add(st);
-      }
-      bag.position.set(0, 1.15 * k, -0.23 * k);
-      this.inner.add(bag);
-      let spine: THREE.Object3D | undefined;
-      model.traverse((o) => { if (!spine && /Spine2$/i.test(o.name)) spine = o; });
-      if (!spine) model.traverse((o) => { if (!spine && /Spine1?$/i.test(o.name) && (o as THREE.Bone).isBone) spine = o; });
-      if (spine) {
-        this.root.updateMatrixWorld(true);
-        spine.attach(bag);
-      }
-      this.bag = bag;
+    let spine: THREE.Object3D | undefined;
+    model.traverse((o) => { if (!spine && /Spine2$/i.test(o.name)) spine = o; });
+    if (!spine) model.traverse((o) => { if (!spine && /Spine1?$/i.test(o.name) && (o as THREE.Bone).isBone) spine = o; });
+    const k = HEIGHTS[this.body] / 1.68;
+    if (this.body === 'heroine') {
+      // Mara: hand-placed colliders; the bag is seated on them before her hair and dupatta are built.
+      this.hero = new HeroineRig(model, this.root, look.bag && spine ? (body) => {
+        this.courier = new CourierBag(this.inner, spine!, k, body);
+        return this.courier.collider;
+      } : null);
+    } else if (look.bag && spine) {
+      this.courier = new CourierBag(this.inner, spine, k, bodyColliders(this.body, model));
     }
-    if (this.body === 'heroine') this.hero = new HeroineRig(model, this.root, this.bag);
+    // Crowd people with a stole: drape it at rest now (each pooled copy keeps its own).
+    const info = crowdInfo(this.body);
+    if (info?.stole) {
+      this.root.updateMatrixWorld(true);
+      const style = stolesOf(info.stole)[0];
+      this.stole = drapeStole(model, this.root, bodyColliders(this.body, model), style);
+      if (this.stole) {
+        this.root.add(this.stole.mesh);
+        this.stole.mesh.visible = false;
+      }
+    }
 
     this.mixer = new THREE.AnimationMixer(model);
     this.actions = {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { hasTemplate } from '../player/HumanAssets';
 import { Humanoid, type HumanoidLook } from '../player/Humanoid';
 
 /** Objective beacon (light column + spinning diamond) and story NPCs. */
@@ -47,6 +48,11 @@ export class Markers {
 
   setNpc(id: string, pos: THREE.Vector3, heading: number, look: HumanoidLook) {
     let h = this.npcs.get(id);
+    // Placed before their realistic look had streamed in: swap it in now.
+    if (h && look.crowd && h.body !== look.crowd && hasTemplate(look.crowd)) {
+      this.removeNpc(id);
+      h = undefined;
+    }
     if (!h) {
       h = new Humanoid(look);
       this.npcs.set(id, h);

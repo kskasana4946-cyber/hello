@@ -15,7 +15,8 @@ import { Physics } from '../physics/Physics';
 import { Player } from '../player/Player';
 import { Humanoid, type HumanoidLook } from '../player/Humanoid';
 import { randomPersona } from '../player/Persona';
-import { loadHumanAssets } from '../player/HumanAssets';
+import { CROWD, crowdReady, crowdSettled, loadHumanAssets, type CrowdId } from '../player/HumanAssets';
+import { stolesOf } from '../player/Cloth';
 import { loadCarModels } from '../vehicles/GltfCar';
 import { loadPBR } from '../world/pbr';
 import { CHAPTER1_SPOTS } from '../story/chapters/chapter01';
@@ -1151,6 +1152,10 @@ export class Game implements StoryHost {
     this.handleWater(dt);
 
     this.peds.hour = this.env.hour;
+    for (const h of this.debugPeople) {
+      h.update(dt);
+      h.lateUpdate(dt);
+    }
     this.peds.update(dt, focus, cars, (car, speed) => {
       this.rig.addTrauma(car.isPlayerCar ? 0.35 : 0);
       this.audio.thud();
@@ -1588,6 +1593,44 @@ export class Game implements StoryHost {
       this.scene.add(h.root);
       h.update(0.016);
     }
+  }
+
+  /** QA: how many crowd looks have streamed in (of how many). */
+  get crowdLoaded() {
+    return crowdSettled() ? `${crowdReady().length}/${crowdReady().length}` : `${crowdReady().length}/${CROWD.length}+`;
+  }
+  private debugPeople: Humanoid[] = [];
+  /**
+   * QA: the crowd looks in a row `dist` m in front of the camera, facing it, kept animating
+   * (`speed01` 0 = idle, 0.15 = walk on the spot) with their stoles simulated.
+   */
+  debugCrowdLineup(ids?: string[], dist = 2.6, speed01 = 0, gap = 0.7) {
+    for (const h of this.debugPeople) h.dispose();
+    this.debugPeople = [];
+    const list = (ids ?? CROWD.filter((c) => !c.story).map((c) => c.id)).filter((id) => crowdReady().some((c) => c.id === id)) as CrowdId[];
+    const f = new THREE.Vector3();
+    this.camera.getWorldDirection(f);
+    f.y = 0;
+    f.normalize();
+    const p = this.camera.position.clone();
+    p.y = this.player.position.y;
+    const side = new THREE.Vector3(f.z, 0, -f.x);
+    list.forEach((id, i) => {
+      const h = new Humanoid({ body: id, skin: 0, top: 0, bottom: 0, hair: 0 });
+      const info = CROWD.find((c) => c.id === id)!;
+      if (info.stole) {
+        const st = stolesOf(info.stole);
+        h.setStole(st[i % st.length]);
+      }
+      h.clothLevel = 2;
+      const at = p.clone().addScaledVector(f, dist).addScaledVector(side, (i - (list.length - 1) / 2) * gap);
+      h.root.position.set(at.x, p.y, at.z);
+      h.root.rotation.y = Math.atan2(-f.x, -f.z);
+      h.speed01 = speed01;
+      this.scene.add(h.root);
+      this.debugPeople.push(h);
+    });
+    return list.length;
   }
 
   /** QA: spawn a drivable vehicle next to Mara as the cheat does; returns its name. */
