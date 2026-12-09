@@ -52,19 +52,45 @@ export function detectPreset(): Exclude<GraphicsPreset, 'custom'> {
   return mem >= 8 ? 'high' : 'medium';
 }
 
+/**
+ * A photographic finish: real street photos of a dusty North Indian town are lower in saturation
+ * than a game's raw colours, with a soft filmic curve, slightly lifted blacks, warm highlights,
+ * cool shadows, a touch of lens fringing toward the edges and fine sensor grain.
+ */
 const GradeShader = {
-  uniforms: { tDiffuse: { value: null }, vignette: { value: 0.32 }, saturation: { value: 1.08 }, contrast: { value: 1.06 }, warmth: { value: 0.02 } },
+  uniforms: {
+    tDiffuse: { value: null }, uTime: { value: 0 },
+    vignette: { value: 0.28 }, saturation: { value: 0.86 }, contrast: { value: 1.08 }, warmth: { value: 0.018 },
+    grain: { value: 0.028 }, fringe: { value: 0.0016 },
+  },
   vertexShader: /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
   fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse; uniform float vignette, saturation, contrast, warmth; varying vec2 vUv;
+    uniform sampler2D tDiffuse; uniform float uTime, vignette, saturation, contrast, warmth, grain, fringe; varying vec2 vUv;
+    float h21(vec2 p) { p = fract(p * vec2(443.897, 441.423)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
     void main(){
-      vec4 c = texture2D(tDiffuse, vUv);
-      float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-      c.rgb = mix(vec3(l), c.rgb, saturation);
-      c.rgb = (c.rgb - 0.5) * contrast + 0.5;
-      c.rgb += vec3(warmth, warmth * 0.4, -warmth);
       vec2 d = vUv - 0.5;
-      c.rgb *= 1.0 - vignette * smoothstep(0.25, 0.85, dot(d, d) * 2.2);
+      float r2 = dot(d, d);
+      // Lateral chromatic aberration, growing toward the corners.
+      vec2 off = d * fringe * r2 * 4.0;
+      vec4 c = texture2D(tDiffuse, vUv);
+      c.r = texture2D(tDiffuse, vUv + off).r;
+      c.b = texture2D(tDiffuse, vUv - off).b;
+      float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+      // Saturated colours lose more than greys (how film and phone cameras render bright paint).
+      float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+      c.rgb = mix(vec3(l), c.rgb, saturation - chroma * 0.18);
+      // Soft S-curve around mid grey, slightly lifted, warm blacks.
+      vec3 x = clamp(c.rgb, 0.0, 1.0);
+      vec3 s = x * x * (3.0 - 2.0 * x);
+      c.rgb = mix(x, s, contrast - 1.0 + 0.25);
+      c.rgb = c.rgb * 0.965 + vec3(0.022, 0.018, 0.012);
+      // Split toning: cool shadows, warm highlights.
+      float lt = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+      c.rgb += mix(vec3(-0.006, 0.0, 0.012), vec3(warmth, warmth * 0.45, -warmth * 0.8), smoothstep(0.2, 0.8, lt));
+      c.rgb *= 1.0 - vignette * smoothstep(0.25, 0.85, r2 * 2.2);
+      // Grain, strongest in the mid-tones.
+      float g = h21(vUv * 1024.0 + fract(uTime * 7.31) * 97.0) - 0.5;
+      c.rgb += g * grain * (1.0 - abs(lt - 0.5) * 1.2);
       gl_FragColor = vec4(clamp(c.rgb, 0.0, 1.0), c.a);
     }`,
 };
@@ -85,6 +111,7 @@ export class Graphics {
   private bloom: UnrealBloomPass | null = null;
   private fxaa: FXAAPass | null = null;
   private gtao: GTAOPass | null = null;
+  private grade: ShaderPass | null = null;
   settings: GraphicsSettings;
   private lastFrame = 0;
 
@@ -123,6 +150,7 @@ export class Graphics {
     this.composer?.dispose();
     this.composer = null;
     this.bloom = this.fxaa = this.gtao = null;
+    this.grade = null;
     const s = this.settings;
     if (!Graphics.needsComposer(s)) return;
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -140,7 +168,7 @@ export class Graphics {
       c.addPass(this.bloom);
     }
     c.addPass(new OutputPass());
-    if (s.colorGrade) c.addPass(new ShaderPass(GradeShader));
+    if (s.colorGrade) c.addPass((this.grade = new ShaderPass(GradeShader)));
     if (s.antialias === 'fxaa') {
       this.fxaa = new FXAAPass();
       c.addPass(this.fxaa);
@@ -178,6 +206,7 @@ export class Graphics {
   }
 
   render() {
+    if (this.grade) this.grade.uniforms.uTime.value = performance.now() / 1000;
     if (this.composer) this.composer.render();
     else this.renderer.render(this.scene, this.camera);
   }

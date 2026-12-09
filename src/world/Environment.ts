@@ -120,7 +120,7 @@ export class Environment {
    * the year, so even a clear day is a pale, milky blue overhead, beige-grey at the horizon, and
    * far buildings fade out within a kilometre. 0 = clean air, 1 = a bad smog day.
    */
-  smog = 0.6;
+  smog = 0.7;
   /** Fog never extends past the draw distance. */
   maxFogFar = 1350;
   private zenith = new THREE.Color();
@@ -385,7 +385,7 @@ export class Environment {
     this.fogAmount = lerp(this.fogAmount, target.fog, k);
     // Haze: washes the blue out of the sky and turns the horizon dusty.
     const smog = this.smog * (1 - this.rain * 0.6);
-    this.zenith.lerp(HAZE_ZENITH, smog * 0.5 * this.day);
+    this.zenith.lerp(HAZE_ZENITH, smog * 0.68 * this.day);
     this.horizon.lerp(HAZE_HORIZON, smog * 0.75 * this.day + smog * 0.35 * (1 - this.day) * (1 - this.night));
     // Sodium sky-glow over the town at night, thicker in smog.
     this.horizon.lerp(NIGHT_GLOW, this.night * (0.25 + smog * 0.35));

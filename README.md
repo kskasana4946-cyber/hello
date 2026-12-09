@@ -120,6 +120,15 @@ Press **`** during play, type a code, press Enter (or use the phone's **Codes** 
   autos weave past slower traffic, everyone brakes for people crossing and honks when blocked, and
   there are morning and evening rush hours. The ones near you are solid, so you can't drive through
   them.
+- **Photographic look:**
+  - Khronos *PBR Neutral* tone mapping instead of ACES, for camera-true colour and contrast.
+  - A grade that mutes saturated paint the way a phone camera does, with a soft filmic curve,
+    warm highlights and cool shadows, slight lens fringing at the edges and fine grain.
+  - Street vehicles carry road dust over their lower bodies and wheels, sun-faded paint and grime,
+    each a different amount. Their glass catches a Fresnel sheen of the hazy sky, and soft contact
+    shadows ground them on the road.
+  - Clothes come in real dyed-cloth tones rather than flat UI colours, the open ground is
+    grey-beige Aravalli dust, and the daytime sky is hazier.
 - **Detailed vehicle models:** within about 75 m every street vehicle switches to a detailed model
   (`src/ai/flowModels.ts`), built from bevelled side profiles with real wheel arches:
   - an Activa-style scooter and a Splendor-style motorcycle with spoked wheels;

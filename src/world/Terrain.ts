@@ -106,12 +106,15 @@ float tNoise(vec2 p) {
           float pn = tNoise(wp * 0.045) * 0.6 + tNoise(wp * 0.13 + 17.0) * 0.3 + tNoise(wp * 0.5 + 3.0) * 0.1;
           float grassK = smoothstep(0.5, 0.68, pn);
           float tuft = smoothstep(0.35, 0.8, tNoise(wp * 2.1)) * gFade;
-          vec3 dryGrass = vec3(0.78, 0.74, 0.45) * (0.75 + 0.5 * dot(grit.rgb, vec3(0.333)));
-          vec3 greenGrass = vec3(0.55, 0.62, 0.34) * (0.75 + 0.5 * dot(grit.rgb, vec3(0.333)));
+          vec3 dryGrass = vec3(0.66, 0.62, 0.49) * (0.75 + 0.5 * dot(grit.rgb, vec3(0.333)));
+          vec3 greenGrass = vec3(0.47, 0.53, 0.33) * (0.75 + 0.5 * dot(grit.rgb, vec3(0.333)));
           vec3 grassCol = mix(dryGrass, greenGrass, smoothstep(0.62, 0.8, tNoise(wp * 0.02 + 40.0)));
           col = mix(col, grassCol * (0.85 + 0.3 * tuft), grassK * 0.75);
           float bare = smoothstep(0.62, 0.8, tNoise(wp * 0.08 + 9.0)) * (1.0 - grassK);
           col *= 1.0 - 0.12 * bare;
+          // Aravalli dust: grey-beige and sun-bleached rather than yellow.
+          float cl = dot(col, vec3(0.299, 0.587, 0.114));
+          col = mix(vec3(cl) * vec3(1.04, 0.99, 0.92), col, 0.72);
           // Rain soaks the dust darker.
           col *= 1.0 - 0.33 * uWet;
           diffuseColor.rgb *= col;

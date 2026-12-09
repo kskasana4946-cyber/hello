@@ -35,8 +35,9 @@ interface KindSpec {
   cap: number;
 }
 
-const SHIRTS = [0xf4f4f0, 0x2e86c1, 0x1b2631, 0x922b21, 0x7d6608, 0x5d6d7e, 0xd5d8dc, 0x145a32, 0x6c3483, 0xe67e22, 0x85c1e9];
-const SARIS = [0xc0392b, 0xe91e63, 0xf1c40f, 0x16a085, 0x8e44ad, 0xff7043, 0x2874a6, 0xd35400, 0xf06292];
+// What people on a Bhiwadi road actually wear: lots of white, grey, sky blue and checks, few brights.
+const SHIRTS = [0xe8e6df, 0xdedad0, 0x8fa9c4, 0x4a5d73, 0x2b2f36, 0x7a6f62, 0xb9b2a5, 0x5f6b4e, 0x8a4b3c, 0xc7b08a, 0x6f7f8f, 0xf0eee8];
+const SARIS = [0xa8403a, 0xb0577a, 0xc9a23f, 0x3f8a7a, 0x6e4c7d, 0xc8724a, 0x3f6a8e, 0x9a5a3c, 0xb7787f, 0x7d8a5a];
 
 const KINDS: Record<Kind, KindSpec> = {
   scooter: { hw: 0.4, hl: 0.95, hh: 0.8, speed: 11.5, lane: 0.85, weave: true, paints: [0x1c1c1c, 0xb03a2e, 0x1f618d, 0xf2f3f4, 0x7b7d7d, 0x922b21, 0x2e4053, 0x0e6655], alt1: SHIRTS, alt2: [0x111111, 0x1a1a1a, 0x7b241c, 0x1f3a93, 0xf4f6f6], cap: 160 },
@@ -356,6 +357,22 @@ class KindMesh {
   }
 }
 
+/** A soft dark patch under a vehicle: the ambient occlusion where it meets the road. */
+function contactTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d')!;
+  const grd = g.createRadialGradient(32, 32, 4, 32, 32, 32);
+  grd.addColorStop(0, 'rgba(255,255,255,1)');
+  grd.addColorStop(0.55, 'rgba(255,255,255,0.75)');
+  grd.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.NoColorSpace;
+  return t;
+}
+
 export interface FlowObstacle {
   position: THREE.Vector3;
 }
@@ -371,6 +388,11 @@ export class StreetTraffic {
   hornEvents: THREE.Vector3[] = [];
   private r = rng(4242);
   private meshes = {} as Record<Kind, KindMesh>;
+  private contact: THREE.InstancedMesh;
+  private cm = new THREE.Matrix4();
+  private cq = new THREE.Quaternion();
+  private cs = new THREE.Vector3();
+  private cp = new THREE.Vector3();
   private filled = false;
   private lastFocus = new THREE.Vector3(1e9, 0, 1e9);
   private tmp = new THREE.Vector3();
@@ -382,8 +404,14 @@ export class StreetTraffic {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uNight = uNight;
       shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float aSlot;\nattribute float aGlow;\nattribute float aSurf;\nattribute vec3 iAlt1;\nattribute vec3 iAlt2;\nvarying float vGlow;\nvarying float vSurf;')
+        .replace('#include <common>', '#include <common>\nattribute float aSlot;\nattribute float aGlow;\nattribute float aSurf;\nattribute vec3 iAlt1;\nattribute vec3 iAlt2;\nvarying float vGlow;\nvarying float vSurf;\nvarying vec3 vLocal;\nvarying float vWear;')
         .replace('#include <color_vertex>', `
+          vLocal = position;
+          vWear = 0.5;
+          #ifdef USE_INSTANCING_COLOR
+            // A stable per-vehicle number from its livery: how dusty and faded this one is.
+            vWear = fract(dot(instanceColor.rgb + iAlt1 * 0.37 + iAlt2 * 0.11, vec3(12.9898, 78.233, 37.719)) * 4.3758);
+          #endif
           vColor = vec4(1.0);
           vColor.rgb = color.rgb;
           #ifdef USE_INSTANCING_COLOR
@@ -394,18 +422,65 @@ export class StreetTraffic {
           vGlow = aGlow;
           vSurf = aSurf;`);
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uNight;\nvarying float vGlow;\nvarying float vSurf;')
+        .replace('#include <common>', `#include <common>
+          uniform float uNight;
+          varying float vGlow;
+          varying float vSurf;
+          varying vec3 vLocal;
+          varying float vWear;
+          float vh(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+          float vnoise(vec3 p) {
+            vec3 i = floor(p), f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(mix(vh(i), vh(i + vec3(1, 0, 0)), f.x), mix(vh(i + vec3(0, 1, 0)), vh(i + vec3(1, 1, 0)), f.x), f.y),
+                       mix(mix(vh(i + vec3(0, 0, 1)), vh(i + vec3(1, 0, 1)), f.x), mix(vh(i + vec3(0, 1, 1)), vh(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+          }
+          float fDust = 0.0;`)
+        // Wear: sun-faded paint, grime, and road dust thrown up over the lower body and wheels.
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          if (vGlow < 0.01 && !(vSurf > 0.5 && vSurf < 1.5)) {
+            float n1 = vnoise(vLocal * 5.0 + vWear * 31.0);
+            float n2 = vnoise(vLocal * 19.0 + 7.0);
+            float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+            if (vSurf < 0.5) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(lum) * 1.05 + 0.03, 0.12 + vWear * 0.22);
+            diffuseColor.rgb *= 0.9 + 0.12 * n2;
+            float low = 1.0 - smoothstep(0.12, 0.95 + vWear * 0.5, vLocal.y);
+            fDust = clamp((0.25 + vWear * 0.75) * (low * 0.85 + 0.12) * (0.55 + 0.7 * n1), 0.0, 0.85);
+            if (vSurf > 1.5 && vSurf < 2.5) fDust *= 0.6;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.6, 0.54, 0.45) * (0.85 + 0.25 * n2), fDust * 0.7);
+          }`)
         // Surfaces: paint (glossy), glass, chrome, and matte rubber / cloth / skin.
         .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
-          if (vSurf < 0.5) { roughnessFactor = 0.32; metalnessFactor = 0.3; }
-          else if (vSurf < 1.5) { roughnessFactor = 0.05; metalnessFactor = 0.1; }
-          else if (vSurf < 2.5) { roughnessFactor = 0.16; metalnessFactor = 1.0; }
-          else { roughnessFactor = 0.9; metalnessFactor = 0.0; }`)
+          if (vSurf < 0.5) { roughnessFactor = 0.3 + vWear * 0.25; metalnessFactor = 0.25; }
+          else if (vSurf < 1.5) { roughnessFactor = 0.04 + vWear * 0.08; metalnessFactor = 0.1; }
+          else if (vSurf < 2.5) { roughnessFactor = 0.18; metalnessFactor = 1.0; }
+          else { roughnessFactor = 0.9; metalnessFactor = 0.0; }
+          roughnessFactor = mix(roughnessFactor, 0.95, fDust);
+          metalnessFactor *= 1.0 - fDust;`)
+        // Glass: a Fresnel sheen of the bright, hazy sky, so windows read as glass and not as holes.
+        .replace('#include <opaque_fragment>', `
+          if (vSurf > 0.5 && vSurf < 1.5 && vGlow < 0.01) {
+            vec3 V = normalize(vViewPosition);
+            float fr = pow(1.0 - clamp(abs(dot(normal, V)), 0.0, 1.0), 3.0);
+            vec3 upV = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+            float skyward = clamp(dot(reflect(-V, normal), upV) * 0.5 + 0.6, 0.0, 1.0);
+            outgoingLight += vec3(0.62, 0.66, 0.68) * (1.0 - uNight * 0.9) * (0.05 + 0.5 * fr) * skyward;
+          }
+          #include <opaque_fragment>`)
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vGlow * (0.05 + uNight * 2.2);');
     };
-    mat.customProgramCacheKey = () => 'street-traffic-2';
+    mat.customProgramCacheKey = () => 'street-traffic-3';
     scene.add(this.root);
     for (const k of Object.keys(KINDS) as Kind[]) this.meshes[k] = new KindMesh(this.root, k, mat);
+    const cmat = new THREE.MeshBasicMaterial({
+      color: 0x000000, alphaMap: contactTexture(), transparent: true, opacity: 0.62, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6,
+    });
+    this.contact = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), cmat, 240);
+    this.contact.frustumCulled = false;
+    this.contact.renderOrder = 1;
+    this.contact.count = 0;
+    this.root.add(this.contact);
   }
 
   setStreet(s: StreetLifeHandles) { this.street = s; }
@@ -430,6 +505,12 @@ export class StreetTraffic {
       off += spec.hl + 0.4;
       lod.push(new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), new THREE.Vector3(1, 1, 1)), { paint: pick(spec.paints), alt1: pick(spec.alt1), alt2: pick(spec.alt2) });
       lod.end();
+      const shade = new THREE.Mesh(this.contact.geometry, this.contact.material);
+      shade.position.set(pos.x, pos.y + 0.03, pos.z);
+      shade.rotation.y = yaw;
+      shade.scale.set(spec.hw * 2.5, 1, spec.hl * 2.35);
+      shade.renderOrder = 1;
+      group.add(shade);
     }
     this.root.parent!.add(group);
     return group;
@@ -709,13 +790,22 @@ export class StreetTraffic {
     }
 
     // Draw.
+    let nc = 0;
     for (const f of this.flows) {
       if (f.dist > FAR) continue;
       const two = f.kind === 'scooter' || f.kind === 'pillion';
       const lean = two ? (f.lat - f.latWant) * 0.12 : 0;
       this.meshes[f.kind].push(f, lean);
+      if (f.dist < 160 && nc < this.contact.instanceMatrix.count) {
+        this.cq.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, f.yaw);
+        this.cs.set(f.spec.hw * (two ? 2.6 : 2.5), 1, f.spec.hl * 2.35);
+        this.cp.set(f.pos.x, f.pos.y + 0.03, f.pos.z);
+        this.contact.setMatrixAt(nc++, this.cm.compose(this.cp, this.cq, this.cs));
+      }
     }
     for (const m of Object.values(this.meshes)) m.end();
+    this.contact.count = nc;
+    this.contact.instanceMatrix.needsUpdate = true;
   }
 
   /** Flow vehicles near a point, as obstacles for the AI drivers and the crowd. */

@@ -161,7 +161,8 @@ export class Game implements StoryHost {
     this.settings = loadSettings();
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.settings.graphics.antialias === 'msaa', powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // Khronos PBR Neutral: true-to-life hue and contrast, like a camera, without ACES's neon push.
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     // Count draw calls over the whole frame, not just the last post-processing pass.
