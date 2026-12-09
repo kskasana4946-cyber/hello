@@ -580,13 +580,26 @@ export class Pedestrians {
     const keep = new Set(near.slice(0, budget));
     for (const p of this.peds) if (p.full && !keep.has(p) && p.state !== 'ragdoll' && p.dist > 36) this.release(p);
     let builds = 0;
+    // People still shown in full but no longer among the nearest: farthest first, they give up
+    // their model when someone closer needs one (otherwise a passer-by beside the camera can be
+    // left as a far-LOD mannequin while the models sit on people 30 m away).
+    const spare = this.peds.filter((p) => p.full && !keep.has(p) && p.state !== 'ragdoll').sort((a, b) => b.dist - a.dist);
     for (const p of keep) {
       if (p.full) continue;
       let h = this.poolFor(p.kind).pop();
       if (!h) {
         // New models are built a couple at a time (each drapes its stole as it is made).
         if (builds >= 2) continue;
-        if (this.created >= budget + 6 && !this.evictIdle()) continue;
+        while (this.created >= budget + 6 && !this.evictIdle()) {
+          const q = spare.shift();
+          if (!q) break;
+          this.release(q);
+          h = this.poolFor(p.kind).pop();
+          if (h) break;
+        }
+      }
+      if (!h) {
+        if (this.created >= budget + 6) continue;
         h = new Humanoid({ body: p.kind, skin: p.skin, top: p.top, bottom: p.bottom, hair: 0 });
         builds++;
         this.created++;
