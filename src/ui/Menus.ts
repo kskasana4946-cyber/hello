@@ -174,6 +174,7 @@ export class Menus {
         <label class="setting">Colour grading ${chk('colorGrade', g.colorGrade)}</label>
         <label class="setting">Traffic density ${range('traffic', g.traffic, 0.25, 1.5, 0.05)}</label>
         <label class="setting">Crowd density ${range('crowd', g.crowd, 0.25, 1.5, 0.05)}</label>
+        <label class="setting">Keep 30+ fps (lower detail when needed) ${chk('adaptive', g.adaptive !== false)}</label>
         <label class="setting">FPS limit ${sel('fpsCap', g.fpsCap, [[0, 'Unlimited'], [60, '60'], [30, '30']])}</label>
         <label class="setting">Show FPS ${chk('showFps', g.showFps)}</label>`;
       body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-g]').forEach((inp) =>
@@ -188,7 +189,7 @@ export class Menus {
             const raw = inp instanceof HTMLInputElement && inp.type === 'checkbox' ? inp.checked : inp.value;
             const num = ['resolution', 'drawDistance', 'traffic', 'crowd', 'shadows', 'fpsCap', 'reflections'];
             (g2 as unknown as Record<string, unknown>)[k] = num.includes(k) ? parseFloat(raw as string) : raw;
-            if (k !== 'showFps' && k !== 'fpsCap') g2.preset = 'custom';
+            if (k !== 'showFps' && k !== 'fpsCap' && k !== 'adaptive') g2.preset = 'custom';
           }
           commit({ ...s, graphics: g2 });
           if (k === 'preset' || g2.preset !== before) renderGraphics();

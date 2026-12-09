@@ -31,9 +31,11 @@ export interface GraphicsSettings {
   /** 0 = uncapped. */
   fpsCap: 0 | 30 | 60;
   showFps: boolean;
+  /** Lower detail on the fly whenever the frame rate drops under 30 (and restore it after). */
+  adaptive?: boolean;
 }
 
-export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Omit<GraphicsSettings, 'preset' | 'fpsCap' | 'showFps'>> = {
+export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Omit<GraphicsSettings, 'preset' | 'fpsCap' | 'showFps' | 'adaptive'>> = {
   low: { resolution: 0.6, shadows: 0, drawDistance: 500, antialias: 'off', bloom: false, ambientOcclusion: false, reflections: 0, colorGrade: false, traffic: 0.5, crowd: 0.5 },
   medium: { resolution: 0.8, shadows: 1, drawDistance: 800, antialias: 'fxaa', bloom: false, ambientOcclusion: false, reflections: 1, colorGrade: true, traffic: 0.8, crowd: 0.8 },
   high: { resolution: 1, shadows: 2, drawDistance: 1200, antialias: 'msaa', bloom: true, ambientOcclusion: false, reflections: 2, colorGrade: true, traffic: 1, crowd: 1 },
@@ -44,7 +46,101 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Omit<Gr
 const PIXEL_BUDGET: Record<GraphicsPreset, number> = { low: 1.0, medium: 1.6, high: 2.4, ultra: 3.7, custom: 2.4 };
 
 export function presetSettings(p: Exclude<GraphicsPreset, 'custom'>, keep?: Partial<GraphicsSettings>): GraphicsSettings {
-  return { preset: p, fpsCap: keep?.fpsCap ?? 0, showFps: keep?.showFps ?? false, ...GRAPHICS_PRESETS[p] };
+  return { preset: p, fpsCap: keep?.fpsCap ?? 0, showFps: keep?.showFps ?? false, adaptive: keep?.adaptive ?? true, ...GRAPHICS_PRESETS[p] };
+}
+
+/**
+ * The adaptive-quality ladder: each level gives up a little more, cheapest-to-notice first
+ * (render resolution, AO, MSAA), then shadows, reflections and bloom, then how far and how many
+ * people and cars. Levels are cumulative.
+ */
+const LADDER: ((g: GraphicsSettings) => void)[] = [
+  (g) => { g.ambientOcclusion = false; g.resolution *= 0.9; },
+  (g) => { g.resolution *= 0.88; if (g.antialias === 'msaa' || g.antialias === 'smaa') g.antialias = 'fxaa'; },
+  (g) => { g.shadows = Math.min(g.shadows, 1) as GraphicsSettings['shadows']; g.reflections = Math.min(g.reflections, 1) as GraphicsSettings['reflections']; g.bloom = false; },
+  (g) => { g.resolution *= 0.88; g.drawDistance = Math.min(g.drawDistance, 700); },
+  (g) => { g.reflections = 0; g.crowd *= 0.7; g.traffic *= 0.75; },
+  (g) => { g.resolution *= 0.88; g.drawDistance = Math.min(g.drawDistance, 520); g.colorGrade = false; },
+  (g) => { g.shadows = 0; g.crowd *= 0.7; g.traffic *= 0.7; g.antialias = 'off'; },
+  (g) => { g.resolution *= 0.85; g.drawDistance = Math.min(g.drawDistance, 400); },
+];
+export const MAX_QUALITY_DROP = LADDER.length;
+
+/** The player's settings with the first `level` steps of the ladder applied. */
+export function degraded(base: GraphicsSettings, level: number): GraphicsSettings {
+  const g = { ...base };
+  for (let i = 0; i < Math.min(level, LADDER.length); i++) LADDER[i](g);
+  g.resolution = Math.max(0.35, g.resolution);
+  g.crowd = Math.max(0.2, g.crowd);
+  g.traffic = Math.max(0.2, g.traffic);
+  return g;
+}
+
+/**
+ * Holds the frame rate at 30 or more: measures real frame times in one-second windows, steps
+ * detail down as soon as a window falls under 30 fps (two steps under 20), and steps back up
+ * only after several windows with plenty of headroom. A step up that immediately drops the rate
+ * again blocks further step-ups for a minute, so it doesn't flicker between two levels.
+ */
+export class FrameGovernor {
+  level = 0;
+  private frames = 0;
+  private time = 0;
+  private good = 0;
+  private cooldown = 3;
+  private lastUp = -1e9;
+  private upBlockedUntil = 0;
+  private clock = 0;
+  private prevDt = 0;
+  static readonly TARGET = 30;
+
+  reset() {
+    this.level = 0;
+    this.frames = this.time = this.good = 0;
+    this.cooldown = 3;
+    this.upBlockedUntil = 0;
+  }
+
+  /** Ignore the next few seconds (loading, a teleport, a cutscene cut, a settings change). */
+  settle(seconds = 2.5) {
+    this.frames = this.time = 0;
+    this.cooldown = Math.max(this.cooldown, seconds);
+  }
+
+  /** Feed one frame's real duration (seconds). Returns the new level when it changes. */
+  tick(dt: number, cap: number): number | null {
+    this.clock += dt;
+    if (this.cooldown > 0) { this.cooldown -= dt; return null; }
+    // A lone long frame is a hitch (shader compile, streaming), not the steady rate; a run of
+    // them is a device that really is that slow.
+    const prev = this.prevDt;
+    this.prevDt = dt;
+    if (dt > 0.5 && prev <= 0.5) return null;
+    this.frames++;
+    this.time += dt;
+    if (this.time < 1) return null;
+    const fps = this.frames / this.time;
+    this.frames = this.time = 0;
+    const floor = FrameGovernor.TARGET - 1; // allow measurement jitter around a 30 fps cap
+    if (fps < floor && this.level < LADDER.length) {
+      if (this.clock - this.lastUp < 8) this.upBlockedUntil = this.clock + 60;
+      this.level = Math.min(LADDER.length, this.level + (fps < 20 ? 2 : 1));
+      this.good = 0;
+      this.cooldown = 1.5;
+      return this.level;
+    }
+    // Headroom: well over the target (or pinned at the player's own fps limit).
+    const roomy = fps > (cap && cap <= 45 ? cap - 2 : 46);
+    this.good = roomy ? this.good + 1 : 0;
+    if (this.level > 0 && this.good >= 6 && this.clock > this.upBlockedUntil) {
+      this.level--;
+      this.good = 0;
+      this.lastUp = this.clock;
+      this.cooldown = 2;
+      return this.level;
+    }
+    return null;
+  }
 }
 
 /** A sensible preset for the device: phones and low-memory machines start lower. */

@@ -23,7 +23,7 @@ import { CHAPTER1_SPOTS } from '../story/chapters/chapter01';
 import { CHAPTER2_SPOTS } from '../story/chapters/chapter02';
 import { CHAPTER3_SPOTS } from '../story/chapters/chapter03';
 import { CHEATS, CheatListener, type CheatFlag, type CheatHost } from '../gameplay/Cheats';
-import { Graphics, detectPreset, presetSettings } from '../render/Graphics';
+import { FrameGovernor, Graphics, degraded, detectPreset, presetSettings } from '../render/Graphics';
 import { Particles } from '../render/Particles';
 import { StreetProps, type PropKnock } from '../world/Props';
 import { CAMPAIGN, ENDINGS } from '../story/Campaign';
@@ -123,6 +123,11 @@ export class Game implements StoryHost {
   private fading = false;
   private titleAngle = 0;
   private lastTime = performance.now();
+  /** Keeps the frame rate at 30+ by trading detail (see FrameGovernor). */
+  private governor = new FrameGovernor();
+  private governorToasted = false;
+  /** Test runs (?qa) keep the exact settings they ask for. */
+  private readonly qa = new URLSearchParams(location.search).has('qa') && !new URLSearchParams(location.search).has('adaptive');
   private expectingUnlock = false;
   private headlight: THREE.SpotLight;
   private hornOn = false;
@@ -179,8 +184,7 @@ export class Game implements StoryHost {
     // Tune on first run, and once again after an update that made the game heavier (the saved
     // preset may have been fine before the crowd and cloth got more detailed).
     const saved = SaveSystem.loadSettings<{ graphics?: unknown; tuneRev?: number }>({});
-    const qa = new URLSearchParams(location.search).has('qa'); // test runs keep the preset they ask for
-    if (!qa && (!saved.graphics || (saved.tuneRev ?? 0) < TUNE_REV)) this.autoTune = { samples: [], wait: 5, rejected: new Set(), raised: false };
+    if (!this.qa && (!saved.graphics || (saved.tuneRev ?? 0) < TUNE_REV)) this.autoTune = { samples: [], wait: 5, rejected: new Set(), raised: false };
 
     buildTerrain(this.scene, physics);
     progress('Paving roads and raising towers…', 0.55);
@@ -225,8 +229,7 @@ export class Game implements StoryHost {
     this.wanted = new Wanted(this.events);
 
     this.hud = new HUD(uiRoot);
-    this.graphics.apply(this.settings.graphics);
-    this.env.setReflections(this.settings.graphics.reflections ?? 2);
+    this.applyGraphics();
     this.hud.setFpsVisible(this.settings.graphics.showFps);
     this.dialogue = new Dialogue(uiRoot);
     this.dialogue.onSound = (k) => (k === 'choose' ? this.audio.confirm() : this.audio.ui());
@@ -323,19 +326,43 @@ export class Game implements StoryHost {
     this.settings = { ...s, graphics: { ...s.graphics } };
     // The player's own choice stands: no more automatic changes.
     if (byPlayer) { this.settings.tuneRev = TUNE_REV; this.autoTune = null; }
+    this.governor.reset();
     SaveSystem.writeSettings(this.settings);
     this.audio.setVolume(s.volume);
     this.input.mouseSensitivity = 0.0022 * s.sensitivity;
     this.input.invertY = s.invertY;
-    this.graphics.apply(this.settings.graphics);
-    this.env.setReflections(this.settings.graphics.reflections ?? 2);
+    this.applyGraphics();
     this.hud.setFpsVisible(this.settings.graphics.showFps);
     const preset = this.settings.graphics.preset;
     this.particles.density = preset === 'low' ? 0.45 : preset === 'medium' ? 0.75 : 1;
     this.resize();
   }
 
+  /** The player's graphics settings, minus whatever the frame-rate governor has had to give up. */
+  private applyGraphics() {
+    const base = this.settings.graphics;
+    const eff = base.adaptive !== false && !this.qa ? degraded(base, this.governor.level) : base;
+    this.graphics.apply(eff);
+    this.env.setReflections(eff.reflections ?? 2);
+  }
+
+  /** Called with each frame's real duration while playing. */
+  private govern(raw: number) {
+    if (this.qa || this.settings.graphics.adaptive === false || this.autoTune) return;
+    if (this.state !== 'playing' || document.hidden || this.menus.open || this.phone.open) { this.governor.settle(1); return; }
+    const before = this.governor.level;
+    const level = this.governor.tick(raw, this.settings.graphics.fpsCap);
+    if (level === null) return;
+    this.applyGraphics();
+    this.resize();
+    if (level > before && !this.governorToasted) {
+      this.governorToasted = true;
+      this.toast('Lowering detail to keep 30+ fps (Settings → Graphics to change)', 'info');
+    }
+  }
+
   private beginPlay() {
+    this.governor.settle(4);
     this.audio.init();
     this.audio.setVolume(this.settings.volume);
     this.menus.hide();
@@ -887,7 +914,7 @@ export class Game implements StoryHost {
 
   /** Traffic and crowd targets from settings and cheats. */
   private applyDensity() {
-    const g = this.settings.graphics;
+    const g = this.graphics.settings;
     const k = this.cheatFlags.emptyStreets ? 0 : this.cheatFlags.rushHour ? 2 : 1;
     this.vehicles.trafficTarget = Math.round(9 * g.traffic * k);
     this.flow.target = Math.round(75 * g.traffic * k);
@@ -988,8 +1015,10 @@ export class Game implements StoryHost {
       requestAnimationFrame(loop);
       const now = performance.now();
       if (this.graphics.throttle(now)) return;
-      const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+      const raw = (now - this.lastTime) / 1000;
+      const dt = Math.min(0.05, raw);
       this.lastTime = now;
+      this.govern(raw);
       this.frame(dt);
     };
     requestAnimationFrame(loop);
@@ -1201,6 +1230,8 @@ export class Game implements StoryHost {
 
     // Stats.
     if (this.driving) this.save.stats.distanceKm += this.lastPos.distanceTo(focus) / 1000;
+    // A cut (teleport, respawn, interior door) streams things in: don't judge the frame rate on it.
+    if (this.lastPos.distanceToSquared(focus) > 40 * 40) this.governor.settle();
     this.lastPos.copy(focus);
 
     this.updateCamera(dt);
@@ -1210,7 +1241,7 @@ export class Game implements StoryHost {
     if (this.driving) this.probeHidden.push(this.driving.car.visual.root);
     this.env.probeHidden = this.probeHidden;
     this.renderer.info.reset();
-    cullInstanceCells(this.camera.position, this.settings.graphics.drawDistance);
+    cullInstanceCells(this.camera.position, this.graphics.settings.drawDistance);
     this.env.update(dt, focus, this.camera);
     this.graphics.setNight(this.env.night);
     this.markers.update(dt, this.camera.position);
@@ -1561,6 +1592,7 @@ export class Game implements StoryHost {
       drawCalls: this.frameCalls,
       triangles: this.frameTriangles,
       preset: this.settings.graphics.preset,
+      qualityDrop: this.governor.level,
       player: { x: +p.x.toFixed(1), y: +p.y.toFixed(2), z: +p.z.toFixed(2) },
       driving: this.driving ? { tag: this.driving.car.tag, speed: +this.driving.car.speed.toFixed(2), health: Math.round(this.driving.car.health) } : null,
       onGround: this.player.grounded,
