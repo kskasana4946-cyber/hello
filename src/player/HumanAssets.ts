@@ -85,6 +85,13 @@ export const crowdSettled = () => crowdDone;
 
 export const hasTemplate = (kind: BodyKind) => templates.has(kind);
 
+const templateListeners: ((model: THREE.Object3D) => void)[] = [];
+/** Calls `cb` with every person model loaded so far, and with each one that streams in later. */
+export function eachTemplate(cb: (model: THREE.Object3D) => void) {
+  for (const t of templates.values()) cb(t.scene);
+  templateListeners.push(cb);
+}
+
 export function getTemplate(kind: BodyKind): Template {
   const t = templates.get(kind);
   if (!t) throw new Error(`Human model "${kind}" is not loaded`);
@@ -264,7 +271,10 @@ function normalise(gltf: GLTF, height: number) {
   inner.traverse((o) => {
     const m = o as THREE.SkinnedMesh;
     if (m.isMesh) {
-      m.castShadow = true;
+      // Eyes, brows and lashes (43k skinned triangles on Mara) are far smaller than a shadow-map
+      // texel (~10 cm): their shadow never shows, so they stay out of the shadow pass.
+      const mn = (Array.isArray(m.material) ? m.material[0] : m.material)?.name ?? '';
+      m.castShadow = !/eyebrow|eyelash|high-poly/i.test(`${m.name} ${mn}`);
       m.receiveShadow = false;
       m.frustumCulled = false;
       const mats = Array.isArray(m.material) ? m.material : [m.material];
@@ -352,6 +362,7 @@ async function loadCrowd(loader: GLTFLoader, base: string, source: THREE.Object3
       const clips = {} as Record<ClipName, THREE.AnimationClip>;
       for (const name of ['idle', 'walk', 'run'] as ClipName[]) clips[name] = retarget(source, target, srcClips.get(name)!, name);
       templates.set(c.id, { scene: target, clips, tintable: [] });
+      for (const cb of templateListeners) cb(target);
     } catch (e) {
       console.warn(`Crowd look ${c.id} failed to load`, e);
     }

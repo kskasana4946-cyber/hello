@@ -7,6 +7,7 @@ import type { StreetLifeHandles } from '../world/StreetLife';
 import type { Car } from '../vehicles/Car';
 import { segmentsAt } from './Pedestrians';
 import { vp, scooterDetail, motorcycleDetail, autoDetail, erickDetail, hatchDetail, busDetail, truckDetail, tractorDetail } from './flowModels';
+import { uploadRange } from '../render/instanceUpload';
 
 /**
  * The traffic you actually see on a Bhiwadi road: swarms of scooters and motorcycles (often with
@@ -320,10 +321,8 @@ class Lod {
 
   end() {
     this.mesh.count = this.count;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor!.needsUpdate = true;
-    this.alt1.needsUpdate = true;
-    this.alt2.needsUpdate = true;
+    this.mesh.visible = this.count > 0;
+    uploadRange(0, this.count, this.mesh.instanceMatrix, this.mesh.instanceColor, this.alt1, this.alt2);
     this.count = 0;
   }
 }
@@ -391,6 +390,7 @@ export class StreetTraffic {
   private contact: THREE.InstancedMesh;
   private cm = new THREE.Matrix4();
   private cq = new THREE.Quaternion();
+  private bq = new THREE.Quaternion();
   private cs = new THREE.Vector3();
   private cp = new THREE.Vector3();
   private filled = false;
@@ -783,7 +783,7 @@ export class StreetTraffic {
       else if (f.dist > BODY_RADIUS + 10 && f.body) this.removeBody(f);
       if (f.body) {
         const J = this.physics.J;
-        const q = new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, f.yaw);
+        const q = this.bq.setFromAxisAngle(THREE.Object3D.DEFAULT_UP, f.yaw);
         this.physics.bi.MoveKinematic(f.body.GetID(), this.physics.rvec(f.pos.x, f.pos.y + f.spec.hh + 0.05, f.pos.z), this.physics.quat(q), Math.max(dt, 1 / 60));
         void J;
       }
@@ -805,7 +805,8 @@ export class StreetTraffic {
     }
     for (const m of Object.values(this.meshes)) m.end();
     this.contact.count = nc;
-    this.contact.instanceMatrix.needsUpdate = true;
+    this.contact.visible = nc > 0;
+    uploadRange(0, nc, this.contact.instanceMatrix);
   }
 
   /** Flow vehicles near a point, as obstacles for the AI drivers and the crowd. */

@@ -276,6 +276,9 @@ export class Environment {
   // sky-only environment.
   /** Objects hidden while the probe renders (the player's car, particles...). Set by the game. */
   probeHidden: THREE.Object3D[] = [];
+  /** Called around each reflection face render (eye position, face size in pixels). */
+  beforeProbe: ((eye: THREE.Vector3, faceSize: number, far: number) => void) | null = null;
+  afterProbe: (() => void) | null = null;
   private probe: {
     rt: THREE.WebGLCubeRenderTarget;
     rig: THREE.CubeCamera;
@@ -333,7 +336,9 @@ export class Environment {
     const prevXr = r.xr.enabled;
     r.xr.enabled = false;
     r.setRenderTarget(pr.rt, pr.face);
+    this.beforeProbe?.(rig.position, pr.rt.width, (rig.children[pr.face] as THREE.PerspectiveCamera).far);
     r.render(this.scene, rig.children[pr.face] as THREE.Camera);
+    this.afterProbe?.();
     r.setRenderTarget(prevRT);
     r.xr.enabled = prevXr;
     r.shadowMap.autoUpdate = shadowAuto;

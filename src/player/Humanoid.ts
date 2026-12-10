@@ -256,7 +256,7 @@ export class Humanoid {
     if (info?.stole) {
       this.root.updateMatrixWorld(true);
       const style = stolesOf(info.stole)[0];
-      this.stole = drapeStole(model, this.root, bodyColliders(this.body, model), style);
+      this.stole = drapeStole(model, this.root, bodyColliders(this.body, model), style, 'Spine2', this.body);
       if (this.stole) {
         this.root.add(this.stole.mesh);
         this.stole.mesh.visible = false;

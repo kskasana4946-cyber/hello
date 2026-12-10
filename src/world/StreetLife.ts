@@ -248,28 +248,33 @@ function part(g: THREE.BufferGeometry, color: number, paint = false) {
 }
 
 /** Parked scooter (Activa-style step-through), about 1.8 m long, facing +Z, origin on the ground. */
-function bikeGeometry() {
+/**
+ * `lite`: the same scooter with fewer sides (~320 triangles instead of ~1,700), for when it is
+ * under ~50 pixels on screen and the extra facets can't show.
+ */
+function bikeGeometry(lite = false) {
+  const n = (full: number, low: number) => (lite ? low : full);
   const parts: THREE.BufferGeometry[] = [];
   for (const z of [-0.6, 0.6]) {
-    parts.push(part(new THREE.TorusGeometry(0.22, 0.07, 8, 16).rotateY(Math.PI / 2).translate(0, 0.29, z), 0x141414));
-    parts.push(part(new THREE.CylinderGeometry(0.15, 0.15, 0.08, 12).rotateZ(Math.PI / 2).translate(0, 0.29, z), 0x8a8a8a));
+    parts.push(part(new THREE.TorusGeometry(0.22, 0.07, n(8, 4), n(16, 10)).rotateY(Math.PI / 2).translate(0, 0.29, z), 0x141414));
+    parts.push(part(new THREE.CylinderGeometry(0.15, 0.15, 0.08, n(12, 6)).rotateZ(Math.PI / 2).translate(0, 0.29, z), 0x8a8a8a));
   }
   // Rear body: a rounded shell over the engine, with the seat on top.
-  parts.push(part(new THREE.CapsuleGeometry(0.2, 0.55, 6, 12).rotateX(Math.PI / 2).scale(0.85, 0.95, 1).translate(0, 0.55, -0.35), 0, true));
-  parts.push(part(new THREE.CapsuleGeometry(0.15, 0.5, 4, 10).rotateX(Math.PI / 2).scale(1, 0.45, 1).translate(0, 0.78, -0.32), 0x1b1b1b));
+  parts.push(part(new THREE.CapsuleGeometry(0.2, 0.55, n(6, 2), n(12, 6)).rotateX(Math.PI / 2).scale(0.85, 0.95, 1).translate(0, 0.55, -0.35), 0, true));
+  parts.push(part(new THREE.CapsuleGeometry(0.15, 0.5, n(4, 1), n(10, 6)).rotateX(Math.PI / 2).scale(1, 0.45, 1).translate(0, 0.78, -0.32), 0x1b1b1b));
   // Floorboard and the curved front apron with the leg shield.
   parts.push(part(new THREE.BoxGeometry(0.3, 0.06, 0.55).translate(0, 0.33, 0.12), 0x222222));
-  parts.push(part(new THREE.CylinderGeometry(0.24, 0.2, 0.75, 14, 1, false, -Math.PI / 2, Math.PI).scale(1, 1, 0.45).rotateX(-0.22).translate(0, 0.68, 0.42), 0, true));
+  parts.push(part(new THREE.CylinderGeometry(0.24, 0.2, 0.75, n(14, 6), 1, false, -Math.PI / 2, Math.PI).scale(1, 1, 0.45).rotateX(-0.22).translate(0, 0.68, 0.42), 0, true));
   // Handlebar housing with headlamp, mirrors, and the front fork.
-  parts.push(part(new THREE.CapsuleGeometry(0.07, 0.42, 4, 8).rotateZ(Math.PI / 2).translate(0, 1.05, 0.48), 0, true));
-  parts.push(part(new THREE.SphereGeometry(0.06, 10, 8).scale(1.2, 0.9, 0.6).translate(0, 1.05, 0.55), 0xf4f6f6));
+  parts.push(part(new THREE.CapsuleGeometry(0.07, 0.42, n(4, 1), n(8, 4)).rotateZ(Math.PI / 2).translate(0, 1.05, 0.48), 0, true));
+  parts.push(part(new THREE.SphereGeometry(0.06, n(10, 5), n(8, 3)).scale(1.2, 0.9, 0.6).translate(0, 1.05, 0.55), 0xf4f6f6));
   for (const sx of [-0.2, 0.2]) {
-    parts.push(part(new THREE.CylinderGeometry(0.008, 0.008, 0.22, 4).translate(sx, 1.17, 0.46), 0x222222));
-    parts.push(part(new THREE.SphereGeometry(0.035, 8, 6).scale(1.3, 1, 0.4).translate(sx, 1.29, 0.46), 0x222222));
+    parts.push(part(new THREE.CylinderGeometry(0.008, 0.008, 0.22, n(4, 3)).translate(sx, 1.17, 0.46), 0x222222));
+    parts.push(part(new THREE.SphereGeometry(0.035, n(8, 4), n(6, 2)).scale(1.3, 1, 0.4).translate(sx, 1.29, 0.46), 0x222222));
   }
-  parts.push(part(new THREE.CylinderGeometry(0.03, 0.03, 0.55, 6).rotateX(-0.3).translate(0, 0.55, 0.57), 0x555555));
+  parts.push(part(new THREE.CylinderGeometry(0.03, 0.03, 0.55, n(6, 3)).rotateX(-0.3).translate(0, 0.55, 0.57), 0x555555));
   parts.push(part(new THREE.BoxGeometry(0.2, 0.07, 0.05).translate(0, 0.62, -0.78), 0xc0392b)); // tail lamp
-  parts.push(part(new THREE.CylinderGeometry(0.035, 0.045, 0.4, 8).rotateX(Math.PI / 2).translate(0.15, 0.3, -0.45), 0x999999)); // silencer
+  parts.push(part(new THREE.CylinderGeometry(0.035, 0.045, 0.4, n(8, 4)).rotateX(Math.PI / 2).translate(0.15, 0.3, -0.45), 0x999999)); // silencer
   return mergeGeometries(parts)!;
 }
 
@@ -735,7 +740,9 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
 
   const propMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, metalness: 0.15 });
   const matteMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
-  instanced(scene, bikeGeometry(), propMat, bikes);
+  const bikeMesh = instanced(scene, bikeGeometry(), propMat, bikes);
+  // Far away the cells switch to the lighter scooter (see chunkInstances).
+  if (bikeMesh) bikeMesh.userData.lite = bikeGeometry(true);
   instanced(scene, cartGeometry(), matteMat, carts);
   instanced(scene, cowGeometry(), matteMat, cows);
   instanced(scene, tankGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 }), tanks);

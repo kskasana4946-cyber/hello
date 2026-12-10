@@ -15,7 +15,7 @@ import { Physics } from '../physics/Physics';
 import { Player } from '../player/Player';
 import { Humanoid, type HumanoidLook } from '../player/Humanoid';
 import { randomPersona } from '../player/Persona';
-import { CROWD, crowdReady, crowdSettled, loadHumanAssets, type CrowdId } from '../player/HumanAssets';
+import { CROWD, crowdReady, crowdSettled, eachTemplate, loadHumanAssets, type CrowdId } from '../player/HumanAssets';
 import { stolesOf } from '../player/Cloth';
 import { loadCarModels } from '../vehicles/GltfCar';
 import { loadPBR } from '../world/pbr';
@@ -23,7 +23,7 @@ import { CHAPTER1_SPOTS } from '../story/chapters/chapter01';
 import { CHAPTER2_SPOTS } from '../story/chapters/chapter02';
 import { CHAPTER3_SPOTS } from '../story/chapters/chapter03';
 import { CHEATS, CheatListener, type CheatFlag, type CheatHost } from '../gameplay/Cheats';
-import { FrameGovernor, Graphics, degraded, detectPreset, presetSettings } from '../render/Graphics';
+import { FrameGovernor, Graphics, clutterPixels, degraded, detectPreset, presetSettings } from '../render/Graphics';
 import { Particles } from '../render/Particles';
 import { StreetProps, type PropKnock } from '../world/Props';
 import { CAMPAIGN, ENDINGS } from '../story/Campaign';
@@ -40,7 +40,8 @@ import { Environment } from '../world/Environment';
 import { Markers } from '../world/Markers';
 import { INTERIORS, INTERIOR_FLOOR_Y, Interiors, doorStep, interiorPoint, type InteriorDef, type Interactable } from '../world/Interiors';
 import { buildTerrain } from '../world/Terrain';
-import { cullInstanceCells } from '../world/chunkInstances';
+import { cullInstanceCells, restoreCellVisibility, saveCellVisibility } from '../world/chunkInstances';
+import { freezeSceneRoot, freezeStatic } from '../world/freezeStatic';
 import { EventBus } from './EventBus';
 import { clamp, formatMoney } from './math';
 import { SaveSystem, newSave, type SaveData } from './SaveSystem';
@@ -167,8 +168,51 @@ export class Game implements StoryHost {
     progress('Building the city…', 0.35);
     await new Promise((r) => setTimeout(r, 0));
     const game = new Game(canvas, uiRoot, physics, progress);
+    progress('Preparing shaders…', 0.95);
+    await game.warmUp();
     progress('Ready', 1);
     return game;
+  }
+
+  /**
+   * Compile the shaders the city needs while the loading screen is still up (in parallel, where
+   * the browser can), instead of stalling the first frames that show each material. People
+   * stream in later: each look is compiled against the city's lights as soon as it is ready.
+   */
+  private async warmUp() {
+    const r = this.renderer;
+    // Without the parallel-compile extension, compileAsync is the plain compile plus a log line.
+    const parallel = r.extensions.has('KHR_parallel_shader_compile');
+    // three builds one program for drawing straight to the screen (tone mapped, sRGB) and another
+    // for drawing into a buffer (linear light): the post-processing chain renders the scene into
+    // a buffer, and so does the reflection probe. Compile the kinds these settings will use.
+    const s = this.graphics.settings;
+    const chain = Graphics.needsComposer(s);
+    const targets: (THREE.WebGLRenderTarget | null)[] = [];
+    if (chain || s.reflections > 0) targets.push(new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
+    if (!chain) targets.push(null);
+    const compile = (obj: THREE.Object3D, target?: THREE.Scene): Promise<unknown> => {
+      const prev = r.getRenderTarget();
+      const jobs: Promise<unknown>[] = [];
+      for (const t of targets) {
+        r.setRenderTarget(t);
+        try {
+          if (parallel) jobs.push(r.compileAsync(obj, this.camera, target).catch(() => undefined));
+          else r.compile(obj, this.camera, target);
+        } catch {
+          /* a shader that fails here fails (and is reported) at its first draw anyway */
+        }
+      }
+      r.setRenderTarget(prev);
+      return Promise.all(jobs);
+    };
+    eachTemplate((model) => void compile(model, this.scene));
+    // Let the "Preparing shaders" line paint before a blocking compile starts.
+    await new Promise((res) => {
+      requestAnimationFrame(() => setTimeout(res, 0));
+      setTimeout(res, 100); // a hidden tab gets no animation frames
+    });
+    await Promise.race([compile(this.scene), new Promise((res) => setTimeout(res, 15000))]);
   }
 
   private constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, readonly physics: Physics, progress: (msg: string, f: number) => void) {
@@ -189,7 +233,17 @@ export class Game implements StoryHost {
     buildTerrain(this.scene, physics);
     progress('Paving roads and raising towers…', 0.55);
     this.city = buildCity(this.scene, physics);
+    // Everything in the scene so far is the world that never moves (ground, roads, buildings,
+    // street clutter): bake its transforms once instead of every frame.
+    for (const o of this.scene.children) freezeStatic(o);
     this.env = new Environment(this.scene, this.renderer, this.city);
+    // A reflection face is 64-128 px wide over 90 degrees: clutter that would be under a pixel
+    // there stays out of it (and is put back for the main view straight after).
+    this.env.beforeProbe = (eye, faceSize, far) => {
+      saveCellVisibility();
+      cullInstanceCells(eye, far, faceSize, 1);
+    };
+    this.env.afterProbe = restoreCellVisibility;
     this.graphics = new Graphics(this.renderer, this.scene, this.camera, {
       setShadows: (size) => this.env.setShadowSize(size),
       setDrawDistance: (m) => {
@@ -245,6 +299,8 @@ export class Game implements StoryHost {
     this.headlight = new THREE.SpotLight(0xfff1d0, 0, 70, 0.55, 0.6, 1.2);
     this.headlight.castShadow = false;
     this.scene.add(this.headlight, this.headlight.target);
+
+    freezeSceneRoot(this.scene);
 
     this.wireEvents();
     window.addEventListener('resize', () => this.resize());
@@ -1241,7 +1297,10 @@ export class Game implements StoryHost {
     if (this.driving) this.probeHidden.push(this.driving.car.visual.root);
     this.env.probeHidden = this.probeHidden;
     this.renderer.info.reset();
-    cullInstanceCells(this.camera.position, this.graphics.settings.drawDistance);
+    // City clutter is drawn while it covers more than a pixel or two at the current resolution
+    // (on High; lower presets, and the frame-rate governor, let it go sooner).
+    const pxPerRad = this.renderer.domElement.height / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    cullInstanceCells(this.camera.position, this.graphics.settings.drawDistance, pxPerRad, clutterPixels(this.graphics.settings));
     this.env.update(dt, focus, this.camera);
     this.graphics.setNight(this.env.night);
     this.markers.update(dt, this.camera.position);

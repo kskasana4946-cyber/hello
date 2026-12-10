@@ -9,6 +9,7 @@ import { randomPersona, type Persona } from '../player/Persona';
 import { ROADS, onRoad, roadsNear, terrainHeight, type RoadSegment, type Vec2 } from '../world/CityLayout';
 import type { StreetLifeHandles, StreetSpot } from '../world/StreetLife';
 import type { Car } from '../vehicles/Car';
+import { uploadRange } from '../render/instanceUpload';
 
 /**
  * The crowd. Hundreds of simulated people walk the footpaths (now and then crossing the road,
@@ -154,9 +155,13 @@ function tag(g: THREE.BufferGeometry, part: number, limb: number) {
   return out;
 }
 
-function figureGeometry(body: Body) {
+/**
+ * `lite`: the same figure with fewer sides (~300 triangles instead of ~1,000) for people far
+ * enough away that a limb is a pixel or two wide, where the extra sides can't show.
+ */
+function figureGeometry(body: Body, lite = false) {
   const P: THREE.BufferGeometry[] = [];
-  const cap = (r: number, len: number, seg = 6) => new THREE.CapsuleGeometry(r, len, 2, seg);
+  const cap = (r: number, len: number, seg = 6) => new THREE.CapsuleGeometry(r, len, lite ? 1 : 2, lite ? 4 : seg);
   for (const [sx, limb] of [[-1, 1], [1, 2]] as const) {
     P.push(tag(cap(0.075, 0.72).translate(sx * 0.1, 0.5, 0), 2, limb));
     P.push(tag(new THREE.BoxGeometry(0.11, 0.08, 0.25).translate(sx * 0.1, 0.04, 0.05), 4, limb));
@@ -166,16 +171,16 @@ function figureGeometry(body: Body) {
     P.push(tag(cap(0.13, 0.12, 8).scale(1.3, 1, 0.85).translate(0, 0.94, 0), 2, 0)); // hips
   } else {
     // Kurta / sari falling to below the knee.
-    P.push(tag(new THREE.CylinderGeometry(0.15, 0.25, 0.85, 10).translate(0, 0.86, 0), 1, 0));
+    P.push(tag(new THREE.CylinderGeometry(0.15, 0.25, 0.85, lite ? 6 : 10).translate(0, 0.86, 0), 1, 0));
     P.push(tag(cap(0.14, 0.2, 8).scale(1.15, 1, 0.8).translate(0, 1.3, 0), 1, 0));
   }
   for (const [sx, limb] of [[-1, 3], [1, 4]] as const) {
     P.push(tag(cap(0.055, 0.26).translate(sx * 0.25, 1.28, 0), 1, limb));
     P.push(tag(cap(0.045, 0.26).translate(sx * 0.26, 0.98, 0.02), 0, limb));
   }
-  P.push(tag(new THREE.CylinderGeometry(0.05, 0.055, 0.1, 6).translate(0, 1.5, 0), 0, 0));
-  P.push(tag(new THREE.SphereGeometry(0.105, 10, 8).scale(0.95, 1.12, 1).translate(0, 1.62, 0.01), 0, 0));
-  P.push(tag(new THREE.SphereGeometry(0.112, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, 1.64, -0.01), 3, 0));
+  P.push(tag(new THREE.CylinderGeometry(0.05, 0.055, 0.1, lite ? 4 : 6).translate(0, 1.5, 0), 0, 0));
+  P.push(tag(new THREE.SphereGeometry(0.105, lite ? 6 : 10, lite ? 5 : 8).scale(0.95, 1.12, 1).translate(0, 1.62, 0.01), 0, 0));
+  P.push(tag(new THREE.SphereGeometry(0.112, lite ? 6 : 10, lite ? 3 : 6, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, 1.64, -0.01), 3, 0));
   if (body === 'woman') P.push(tag(cap(0.07, 0.22, 6).scale(1.2, 1, 0.7).translate(0, 1.47, -0.09), 3, 0)); // plait / bun
   return mergeGeometries(P)!;
 }
@@ -193,8 +198,8 @@ class FarCrowd {
   private c = new THREE.Color();
   count = 0;
 
-  constructor(body: Body, readonly capacity: number, uTime: { value: number }) {
-    const geo = figureGeometry(body);
+  constructor(body: Body, readonly capacity: number, uTime: { value: number }, lite = false) {
+    const geo = figureGeometry(body, lite);
     this.top = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
     this.bottom = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
     this.skin = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
@@ -273,8 +278,9 @@ class FarCrowd {
 
   end() {
     this.mesh.count = this.count;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    for (const a of [this.top, this.bottom, this.skin, this.anim, this.head]) a.needsUpdate = true;
+    // Nobody in this band: skip the draw (and its shadow) altogether.
+    this.mesh.visible = this.count > 0;
+    uploadRange(0, this.count, this.mesh.instanceMatrix, this.top, this.bottom, this.skin, this.anim, this.head);
   }
 }
 
@@ -283,6 +289,8 @@ class FarCrowd {
 // ---------------------------------------------------------------------------------------------
 
 const FAR_RADIUS = 210;
+/** Past this a person is ~20 px tall on a 1080p screen: the lighter figure looks the same. */
+const FAR_LITE = 70;
 const SPOT_RADIUS = 150;
 const SPOT_CELL = 50;
 
@@ -296,6 +304,9 @@ export class Pedestrians {
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
   private far: Record<Body, FarCrowd>;
+  /** The same figures, lighter, for people past FAR_LITE. */
+  private farLite: Record<Body, FarCrowd>;
+  private farAll: FarCrowd[];
   private uTime = { value: 0 };
   private pool = new Map<BodyKind, Humanoid[]>();
   private created = 0;
@@ -315,7 +326,9 @@ export class Pedestrians {
 
   constructor(private physics: Physics, scene: THREE.Scene) {
     this.far = { man: new FarCrowd('man', 900, this.uTime), woman: new FarCrowd('woman', 700, this.uTime) };
-    this.root.add(this.far.man.mesh, this.far.woman.mesh);
+    this.farLite = { man: new FarCrowd('man', 900, this.uTime, true), woman: new FarCrowd('woman', 700, this.uTime, true) };
+    this.farAll = [this.far.man, this.far.woman, this.farLite.man, this.farLite.woman];
+    for (const f of this.farAll) this.root.add(f.mesh);
     scene.add(this.root);
   }
 
@@ -704,8 +717,7 @@ export class Pedestrians {
     }
 
     // Draw: full models near, instanced figures far.
-    this.far.man.begin();
-    this.far.woman.begin();
+    for (const f of this.farAll) f.begin();
     for (const p of this.peds) {
       const moving = p.mode === 'walk' && !(p.pause > 0 && p.flee <= 0);
       const run = p.flee > 0 && p.mode === 'walk';
@@ -728,11 +740,10 @@ export class Pedestrians {
         h.update(dt);
         h.lateUpdate(dt);
       } else if (p.state === 'walk' && p.dist < FAR_RADIUS) {
-        this.far[p.body].push(p, run ? 1.5 : moving ? 1 : 0, run ? 1.6 : moving ? p.speed / 1.25 : 0.2);
+        (p.dist < FAR_LITE ? this.far : this.farLite)[p.body].push(p, run ? 1.5 : moving ? 1 : 0, run ? 1.6 : moving ? p.speed / 1.25 : 0.2);
       }
     }
-    this.far.man.end();
-    this.far.woman.end();
+    for (const f of this.farAll) f.end();
 
     // Car hits (only people close enough to have a full model can be reached by a car).
     for (const p of this.peds) {

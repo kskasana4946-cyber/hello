@@ -3,6 +3,7 @@ import { buildDetailCar } from './DetailCar';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildGltfCar } from './GltfCar';
+import { mergeByMaterial } from '../render/meshUtils';
 
 export interface CarVisual {
   root: THREE.Group;
@@ -351,5 +352,9 @@ export function buildCarModel(shape: CarShape, color: number, police = false, li
     const m = o as THREE.Mesh;
     if (m.isMesh) m.castShadow = m.material !== lensMat && m.material !== glassMat && m.material !== glassMat2;
   });
+  // ~65 parts down to one mesh per material: the body is drawn in ~15 calls, each wheel in 5
+  // (tyre, rim and spokes, face, disc, hub) instead of 10. Same triangles, same materials.
+  mergeByMaterial(root);
+  for (const w of wheels) mergeByMaterial(w);
   return { root, wheels, brakeLights, headLights, bodyMat, sirens };
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Physics } from '../physics/Physics';
+import { collapseGroups } from '../render/meshUtils';
 import { Humanoid, type HumanoidLook } from '../player/Humanoid';
 import { LOCATIONS, locPoint, terrainHeight, type Location } from './CityLayout';
 
@@ -477,6 +478,8 @@ const plaster = (color: number) => mat(`p-${color}`, () => new THREE.MeshStandar
 // ---------------------------------------------------------------------------------------------
 
 const BOX = new THREE.BoxGeometry(1, 1, 1);
+/** A box whose top face (+Y) has its own material: edges first, then the top (two draws, not six). */
+const TOPPED_BOX = collapseGroups(BOX, [0, 0, 1, 0, 0, 0]);
 const CYL = new THREE.CylinderGeometry(1, 1, 1, 16);
 
 export class Kit {
@@ -1218,7 +1221,7 @@ export class Interiors {
         const paint = AWNING_PAINT[[...def.id].reduce((a, ch) => a + ch.charCodeAt(0), 0) % AWNING_PAINT.length];
         const tinM = mat(`ext-tin-${paint}`, () => new THREE.MeshStandardMaterial({ map: tinTexture(paint), roughness: 0.55, metalness: 0.35 }));
         const edgeM = solid(0x8a8f94, 0.5, 0.6);
-        const aw = new THREE.Mesh(BOX, [edgeM, edgeM, tinM, edgeM, edgeM, edgeM]);
+        const aw = new THREE.Mesh(TOPPED_BOX.geometry, TOPPED_BOX.materials.map((k) => (k ? tinM : edgeM)));
         aw.scale.set(1.9, 0.04, 0.85);
         aw.position.set(0, 2.5, 0.42);
         aw.rotation.x = 0.22;

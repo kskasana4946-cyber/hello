@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { pbr, pbrUniforms, pbrDecl, PBR_GLSL, chainShader } from './pbr';
 import { chunkInstances } from './chunkInstances';
+import { collapseGroups } from '../render/meshUtils';
 import { buildStreetLife, type StreetLifeHandles } from './StreetLife';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from '../core/math';
@@ -778,7 +779,9 @@ function buildFacadeDetails(scene: THREE.Scene, d: FacadeDetails) {
   })();
   const body = new THREE.MeshStandardMaterial({ color: 0xd4d3cd, roughness: 0.55, metalness: 0.2 });
   const front = new THREE.MeshStandardMaterial({ map: grille, roughness: 0.5, metalness: 0.2 });
-  const ac = new THREE.InstancedMesh(acGeo, [body, body, body, body, front, body], d.ac.length);
+  // Five faces share the body material: two draws per cell (body, grille) rather than six.
+  const acParts = collapseGroups(acGeo, [body, body, body, body, front, body]);
+  const ac = new THREE.InstancedMesh(acParts.geometry, acParts.materials, d.ac.length);
   d.ac.forEach((m, i) => ac.setMatrixAt(i, m));
   ac.castShadow = true;
   ac.receiveShadow = true;

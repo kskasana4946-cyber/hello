@@ -29,6 +29,9 @@ export interface Hit {
 export class Collider implements Hit {
   readonly a = new THREE.Vector3();
   readonly b = new THREE.Vector3();
+  /** Bounding sphere of the capsule (for a cheap early out: most tests are misses). */
+  private mid = new THREE.Vector3();
+  private reach = Infinity;
   constructor(
     private boneA: THREE.Object3D,
     private la: THREE.Vector3,
@@ -41,6 +44,8 @@ export class Collider implements Hit {
     this.a.copy(this.la).applyMatrix4(this.boneA.matrixWorld);
     if (this.boneB && this.lb) this.b.copy(this.lb).applyMatrix4(this.boneB.matrixWorld);
     else this.b.copy(this.a);
+    this.mid.addVectors(this.a, this.b).multiplyScalar(0.5);
+    this.reach = this.a.distanceTo(this.b) * 0.5 + this.r;
   }
 
   private closest(p: THREE.Vector3) {
@@ -51,6 +56,9 @@ export class Collider implements Hit {
   }
 
   push(p: THREE.Vector3, pr: number) {
+    // Outside the bounding sphere means outside the capsule too (exact, not an approximation).
+    const mx = p.x - this.mid.x, my = p.y - this.mid.y, mz = p.z - this.mid.z, R0 = this.reach + pr;
+    if (mx * mx + my * my + mz * mz >= R0 * R0) return false;
     this.closest(p);
     _d.subVectors(p, _c);
     const dist = _d.length(), R = this.r + pr;
@@ -492,6 +500,19 @@ export class ClothStrip {
     }
   }
 
+  /** The settled particle positions (world space at the time of the call). */
+  settledShape() {
+    return this.pos.slice();
+  }
+
+  /** Take a drape settled earlier on an identical body instead of settling again. */
+  restoreSettled(pos: Float32Array) {
+    this.pos.set(pos);
+    this.prev.set(pos);
+    this.storeRest();
+    this.commit();
+  }
+
   /** Let the cloth fall onto the body at rest (no wind), then keep that drape as its rest shape. */
   settle(seconds = 1.2) {
     for (const c of this.colliders) c.update();
@@ -633,12 +654,35 @@ export class ClothStrip {
  * Builds a stole on `model` at its rest pose. Body space is the root's frame (x = their left,
  * y up, z forward). Returns null if the rig lacks the bones it needs.
  */
-export function drapeStole(model: THREE.Object3D, root: THREE.Object3D, cols: Hit[], style: number, anchorName = 'Spine2') {
+const IDENTITY = new THREE.Matrix4();
+interface DrapeLayout {
+  rows: number;
+  cols: number;
+  init: Float32Array;
+  along: Float32Array;
+  opts: ClothOptions;
+  pins: { row: number; left: boolean }[];
+  settled: Float32Array;
+}
+const drapeCache = new Map<string, DrapeLayout>();
+
+export function drapeStole(model: THREE.Object3D, root: THREE.Object3D, cols: Hit[], style: number, anchorName = 'Spine2', cacheKey?: string) {
   const st = STOLES[style];
   const bone = (n: string) => model.getObjectByName(n) ?? null;
   const ls = bone('LeftShoulder'), rs = bone('RightShoulder'), la = bone('LeftArm'), neck = bone('Neck'), anchor = bone(anchorName);
   if (!ls || !rs || !la || !neck || !anchor) return null;
   root.updateMatrixWorld(true);
+  // Same body, same kind of stole, built at the origin in the same pose: the drape comes out the
+  // same every time, so reuse the first one's layout and settled shape (settling is ~100 cloth
+  // steps, the costliest part of putting a new person on the street).
+  const key = cacheKey && root.matrixWorld.equals(IDENTITY) ? `${cacheKey}|${st.kind}|${anchorName}` : null;
+  const hit = key ? drapeCache.get(key) : undefined;
+  if (hit) {
+    const pins = hit.pins.map((q) => ({ row: q.row, bone: q.left ? ls : rs }));
+    const cloth = new ClothStrip(hit.rows, hit.cols, hit.init, pins, cols, hit.along, anchor, stoleMaterial(style), hit.opts);
+    cloth.restoreSettled(hit.settled);
+    return cloth;
+  }
   const R = root.matrixWorld, Ri = R.clone().invert();
   const bodyPos = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3()).applyMatrix4(Ri);
   for (const c of cols) c.update();
@@ -726,5 +770,6 @@ export function drapeStole(model: THREE.Object3D, root: THREE.Object3D, cols: Hi
   const opts: ClothOptions = st.kind === 'shawl' ? { faceDrag: 1.6, wind: 0.5, radius: 0.016 } : st.kind === 'gamchha' ? { faceDrag: 2.2, wind: 0.7, radius: 0.013 } : {};
   const cloth = new ClothStrip(rows, colsN, init, pins, cols, along, anchor, stoleMaterial(style), opts);
   cloth.settle();
+  if (key) drapeCache.set(key, { rows, cols: colsN, init, along, opts, pins: pins.map((q) => ({ row: q.row, left: q.bone === ls })), settled: cloth.settledShape() });
   return cloth;
 }

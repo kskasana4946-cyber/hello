@@ -3,10 +3,9 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { FXAAPass } from 'three/examples/jsm/postprocessing/FXAAPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { FinishPass } from './FinishPass';
 
 export type GraphicsPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 
@@ -33,7 +32,17 @@ export interface GraphicsSettings {
   showFps: boolean;
   /** Lower detail on the fly whenever the frame rate drops under 30 (and restore it after). */
   adaptive?: boolean;
+  /**
+   * Small city clutter (AC units, tanks, bushes, poles...) is drawn while it covers at least this
+   * many pixels. Unset: by preset (High draws it until it is about a pixel and a half).
+   */
+  detailPx?: number;
 }
+
+const DETAIL_PX: Record<GraphicsPreset, number> = { low: 16, medium: 6, high: 1.5, ultra: 1, custom: 3 };
+/** The smallest on-screen size (pixels) city clutter is still drawn at, for these settings. */
+export const clutterPixels = (s: GraphicsSettings) => s.detailPx ?? DETAIL_PX[s.preset] ?? 3;
+const coarser = (g: GraphicsSettings, px: number) => { g.detailPx = Math.max(clutterPixels(g), px); };
 
 export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Omit<GraphicsSettings, 'preset' | 'fpsCap' | 'showFps' | 'adaptive'>> = {
   low: { resolution: 0.6, shadows: 0, drawDistance: 500, antialias: 'off', bloom: false, ambientOcclusion: false, reflections: 0, colorGrade: false, traffic: 0.5, crowd: 0.5 },
@@ -43,7 +52,9 @@ export const GRAPHICS_PRESETS: Record<Exclude<GraphicsPreset, 'custom'>, Omit<Gr
 };
 
 /** Most pixels (in millions) each preset renders per frame, whatever the screen's density. */
-const PIXEL_BUDGET: Record<GraphicsPreset, number> = { low: 1.0, medium: 1.6, high: 2.4, ultra: 3.7, custom: 2.4 };
+// High and Ultra render a 1440p / 4K screen at its own resolution; the adaptive governor (not a
+// fixed cap) is what lowers it on a machine that can't keep 30 fps there.
+const PIXEL_BUDGET: Record<GraphicsPreset, number> = { low: 1.0, medium: 1.6, high: 3.7, ultra: 8.3, custom: 3.7 };
 
 export function presetSettings(p: Exclude<GraphicsPreset, 'custom'>, keep?: Partial<GraphicsSettings>): GraphicsSettings {
   return { preset: p, fpsCap: keep?.fpsCap ?? 0, showFps: keep?.showFps ?? false, adaptive: keep?.adaptive ?? true, ...GRAPHICS_PRESETS[p] };
@@ -55,12 +66,12 @@ export function presetSettings(p: Exclude<GraphicsPreset, 'custom'>, keep?: Part
  * people and cars. Levels are cumulative.
  */
 const LADDER: ((g: GraphicsSettings) => void)[] = [
-  (g) => { g.ambientOcclusion = false; g.resolution *= 0.9; },
-  (g) => { g.resolution *= 0.88; if (g.antialias === 'msaa' || g.antialias === 'smaa') g.antialias = 'fxaa'; },
+  (g) => { g.ambientOcclusion = false; g.resolution *= 0.9; coarser(g, 4); },
+  (g) => { g.resolution *= 0.88; if (g.antialias === 'msaa' || g.antialias === 'smaa') g.antialias = 'fxaa'; coarser(g, 8); },
   (g) => { g.shadows = Math.min(g.shadows, 1) as GraphicsSettings['shadows']; g.reflections = Math.min(g.reflections, 1) as GraphicsSettings['reflections']; g.bloom = false; },
-  (g) => { g.resolution *= 0.88; g.drawDistance = Math.min(g.drawDistance, 700); },
+  (g) => { g.resolution *= 0.88; g.drawDistance = Math.min(g.drawDistance, 700); coarser(g, 14); },
   (g) => { g.reflections = 0; g.crowd *= 0.7; g.traffic *= 0.75; },
-  (g) => { g.resolution *= 0.88; g.drawDistance = Math.min(g.drawDistance, 520); g.colorGrade = false; },
+  (g) => { g.resolution *= 0.88; g.drawDistance = Math.min(g.drawDistance, 520); g.colorGrade = false; coarser(g, 20); },
   (g) => { g.shadows = 0; g.crowd *= 0.7; g.traffic *= 0.7; g.antialias = 'off'; },
   (g) => { g.resolution *= 0.85; g.drawDistance = Math.min(g.drawDistance, 400); },
   // Last resort for very weak devices: a soft picture and quiet streets, but playable.
@@ -153,49 +164,6 @@ export function detectPreset(): Exclude<GraphicsPreset, 'custom'> {
   return mem >= 8 ? 'high' : 'medium';
 }
 
-/**
- * A photographic finish: real street photos of a dusty North Indian town are lower in saturation
- * than a game's raw colours, with a soft filmic curve, slightly lifted blacks, warm highlights,
- * cool shadows, a touch of lens fringing toward the edges and fine sensor grain.
- */
-const GradeShader = {
-  uniforms: {
-    tDiffuse: { value: null }, uTime: { value: 0 },
-    vignette: { value: 0.28 }, saturation: { value: 0.86 }, contrast: { value: 1.08 }, warmth: { value: 0.018 },
-    grain: { value: 0.028 }, fringe: { value: 0.0016 },
-  },
-  vertexShader: /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse; uniform float uTime, vignette, saturation, contrast, warmth, grain, fringe; varying vec2 vUv;
-    float h21(vec2 p) { p = fract(p * vec2(443.897, 441.423)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
-    void main(){
-      vec2 d = vUv - 0.5;
-      float r2 = dot(d, d);
-      // Lateral chromatic aberration, growing toward the corners.
-      vec2 off = d * fringe * r2 * 4.0;
-      vec4 c = texture2D(tDiffuse, vUv);
-      c.r = texture2D(tDiffuse, vUv + off).r;
-      c.b = texture2D(tDiffuse, vUv - off).b;
-      float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-      // Saturated colours lose more than greys (how film and phone cameras render bright paint).
-      float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-      c.rgb = mix(vec3(l), c.rgb, saturation - chroma * 0.18);
-      // Soft S-curve around mid grey, slightly lifted, warm blacks.
-      vec3 x = clamp(c.rgb, 0.0, 1.0);
-      vec3 s = x * x * (3.0 - 2.0 * x);
-      c.rgb = mix(x, s, contrast - 1.0 + 0.25);
-      c.rgb = c.rgb * 0.965 + vec3(0.022, 0.018, 0.012);
-      // Split toning: cool shadows, warm highlights.
-      float lt = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-      c.rgb += mix(vec3(-0.006, 0.0, 0.012), vec3(warmth, warmth * 0.45, -warmth * 0.8), smoothstep(0.2, 0.8, lt));
-      c.rgb *= 1.0 - vignette * smoothstep(0.25, 0.85, r2 * 2.2);
-      // Grain, strongest in the mid-tones.
-      float g = h21(vUv * 1024.0 + fract(uTime * 7.31) * 97.0) - 0.5;
-      c.rgb += g * grain * (1.0 - abs(lt - 0.5) * 1.2);
-      gl_FragColor = vec4(clamp(c.rgb, 0.0, 1.0), c.a);
-    }`,
-};
-
 export interface GraphicsHooks {
   /** Shadow map size, or 0 to disable. */
   setShadows(size: number): void;
@@ -212,7 +180,7 @@ export class Graphics {
   private bloom: UnrealBloomPass | null = null;
   private fxaa: FXAAPass | null = null;
   private gtao: GTAOPass | null = null;
-  private grade: ShaderPass | null = null;
+  private finish: FinishPass | null = null;
   settings: GraphicsSettings;
   private lastFrame = 0;
 
@@ -248,15 +216,22 @@ export class Graphics {
   }
 
   private buildChain() {
+    // The composer frees only its own two buffers: bloom's mip chain, AO's buffers and the
+    // passes' materials have to be let go here, or every rebuild (the frame-rate governor
+    // toggles AO, bloom and anti-aliasing) leaks another set of them.
+    for (const p of this.composer?.passes ?? []) p.dispose();
     this.composer?.dispose();
     this.composer = null;
     this.bloom = this.fxaa = this.gtao = null;
-    this.grade = null;
+    this.finish = null;
     const s = this.settings;
     if (!Graphics.needsComposer(s)) return;
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: s.antialias === 'msaa' ? 4 : 0 });
     const c = new EffectComposer(this.renderer, rt);
+    // Only the scene itself needs MSAA. The scene renders into the composer's second buffer; the
+    // first only ever receives full-screen passes (AO), where 4 samples per pixel are pure cost.
+    c.renderTarget1.samples = 0;
     c.addPass(new RenderPass(this.scene, this.camera));
     if (s.ambientOcclusion) {
       this.gtao = new GTAOPass(this.scene, this.camera, size.x, size.y);
@@ -268,8 +243,8 @@ export class Graphics {
       this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.32, 0.45, 0.9);
       c.addPass(this.bloom);
     }
-    c.addPass(new OutputPass());
-    if (s.colorGrade) c.addPass((this.grade = new ShaderPass(GradeShader)));
+    // Tone mapping, sRGB output and the colour grade in a single pass (see FinishPass).
+    c.addPass((this.finish = new FinishPass(s.colorGrade)));
     if (s.antialias === 'fxaa') {
       this.fxaa = new FXAAPass();
       c.addPass(this.fxaa);
@@ -321,8 +296,14 @@ export class Graphics {
   }
 
   render() {
-    if (this.grade) this.grade.uniforms.uTime.value = performance.now() / 1000;
-    if (this.composer) this.composer.render();
-    else this.renderer.render(this.scene, this.camera);
+    if (this.finish) this.finish.uniforms.uTime.value = performance.now() / 1000;
+    if (this.composer) {
+      // The composer swaps its two buffers after every pass that writes a new image, and the swap
+      // carries over into the next frame. Start each frame from the same pair so the scene always
+      // lands in the multisampled buffer (only that one has MSAA, see buildChain).
+      this.composer.writeBuffer = this.composer.renderTarget1;
+      this.composer.readBuffer = this.composer.renderTarget2;
+      this.composer.render();
+    } else this.renderer.render(this.scene, this.camera);
   }
 }

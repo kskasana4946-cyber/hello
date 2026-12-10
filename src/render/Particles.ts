@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { uploadRange } from './instanceUpload';
 
 /**
  * Object-pooled GPU particles. Two pools share one shader: an additive pool for sparks and a
@@ -114,10 +115,15 @@ class Pool {
   }
 
   update(dt: number) {
+    // Nothing alive: nothing to draw, nothing to upload.
+    this.points.visible = this.alive > 0;
     if (this.alive === 0) return;
+    let lo = this.capacity, hi = -1;
     for (let i = 0; i < this.capacity; i++) {
       const k = this.kind[i];
       if (!k) continue;
+      if (i < lo) lo = i;
+      hi = i;
       const s = SPECS[k];
       const a = (this.age[i] += dt);
       const t = a / this.life[i];
@@ -142,11 +148,10 @@ class Pool {
       // Fade in briefly, then out.
       this.alpha[i] = s.alpha * Math.min(1, t * 8) * (1 - t) * (1 - t * 0.3);
     }
+    // Only the slots that changed (live particles, and the ones that just ended) go to the GPU.
     const g = this.points.geometry;
-    g.attributes.position.needsUpdate = true;
-    g.attributes.aColor.needsUpdate = true;
-    g.attributes.aSize.needsUpdate = true;
-    g.attributes.aAlpha.needsUpdate = true;
+    const a = g.attributes as Record<string, THREE.BufferAttribute>;
+    uploadRange(lo, hi - lo + 1, a.position, a.aColor, a.aSize, a.aAlpha);
   }
 }
 
