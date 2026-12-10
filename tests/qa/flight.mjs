@@ -66,6 +66,7 @@ try {
   // Jetpack, on foot: jump, press jump again in mid-air and hold it to fly up; fuel burns while it fires.
   await page.evaluate(() => window.__harborVale.debugTeleport(-600, 1790, 0));
   await wait(1500);
+  await clearDialogue();
   const y0 = await page.evaluate(() => window.__harborVale.player.position.y);
   // A held ordinary jump must not fire it.
   await page.keyboard.down('Space');
@@ -74,6 +75,7 @@ try {
   check('holding an ordinary jump does not fire the jetpack', !heldOnly);
   await page.keyboard.up('Space');
   await page.waitForFunction(() => window.__harborVale.player.grounded, null, { timeout: 120000, polling: 100 });
+  await clearDialogue(); // a story conversation that starts here would lock the controls
   // Jump, then a second press while airborne.
   await page.keyboard.down('Space');
   await page.waitForFunction((y0) => window.__harborVale.player.position.y > y0 + 0.4, y0, { timeout: 120000, polling: 100 });
