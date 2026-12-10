@@ -281,6 +281,7 @@ export class Car implements Vehicle {
     this.prevPosition.copy(this.position);
     this.prevQuaternion.copy(this.quaternion);
     this.syncFromPhysics();
+    this.sanitizeVelocity();
     // Impact detection: an unexpected change in velocity beyond what gravity explains.
     const dv = this.velocity.clone().sub(this.prevVelocity);
     dv.y += 9.81 * dt;
@@ -318,6 +319,29 @@ export class Car implements Vehicle {
       this.visual.sirens[0].emissiveIntensity = on && a ? 6 : 0;
       this.visual.sirens[1].emissiveIntensity = on && !a ? 6 : 0;
     }
+  }
+
+  /**
+   * Safety net against being launched: a solver push-out (a car spawned or a kinematic scooter
+   * pressed into this one, a wedge against a kerb or wall corner) can hand a car a burst of upward
+   * speed or spin it would never get from driving. Nothing in a flat city legitimately throws a
+   * car up faster than a hard bump, so cap the upward speed and the tumbling rate.
+   */
+  private sanitizeVelocity() {
+    const MAX_UP = 6, MAX_TUMBLE = 3.5;
+    const lv = this.body.GetLinearVelocity();
+    const av = this.body.GetAngularVelocity();
+    const vy = lv.GetY();
+    const ax = av.GetX(), ay = av.GetY(), az = av.GetZ();
+    // Roll/pitch part of the spin (yaw, a spin about the world up axis, is fine).
+    const tumble = Math.hypot(ax, az);
+    if (vy <= MAX_UP && tumble <= MAX_TUMBLE) return;
+    const k = tumble > MAX_TUMBLE ? MAX_TUMBLE / tumble : 1;
+    const bi = this.physics.bi;
+    // (physics.vec reuses one scratch vector, so set the two separately.)
+    bi.SetLinearVelocity(this.bodyId, this.physics.vec(lv.GetX(), Math.min(vy, MAX_UP), lv.GetZ()));
+    bi.SetAngularVelocity(this.bodyId, this.physics.vec(ax * k, ay, az * k));
+    this.velocity.y = Math.min(vy, MAX_UP);
   }
 
   private syncFromPhysics() {

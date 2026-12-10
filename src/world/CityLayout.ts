@@ -266,6 +266,42 @@ export function onRoad(x: number, z: number, margin = 0) {
   return false;
 }
 
+/**
+ * True if (x, z) is on (or within `margin` of) a road other than polyline `way` that crosses or
+ * meets it. Roads running alongside in the same direction (the other half of a dual carriageway,
+ * or the next piece of the same street) don't count when a direction (ux, uz) is given.
+ */
+export function onOtherRoad(x: number, z: number, way: number, margin = 0, ux = 0, uz = 0) {
+  for (const r of roadsNear(x, z, 30)) {
+    if (r.way === way || segDist(x, z, r).d >= r.width / 2 + margin) continue;
+    if (ux || uz) {
+      const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z, l = Math.hypot(dx, dz) || 1;
+      if (Math.abs((dx * ux + dz * uz) / l) > 0.9) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * The centreline of the nearest other road running alongside (x, z) in direction (ux, uz) within
+ * `maxDist` (the twin carriageway of a divided road), as a signed offset along the normal (-uz, ux).
+ */
+export function parallelTwin(x: number, z: number, way: number, ux: number, uz: number, maxDist: number): number | null {
+  let best: number | null = null;
+  for (const r of roadsNear(x, z, maxDist + 10)) {
+    if (r.way === way) continue;
+    const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z, l = Math.hypot(dx, dz) || 1;
+    if (Math.abs((dx * ux + dz * uz) / l) < 0.95) continue;
+    const { d, t } = segDist(x, z, r);
+    if (d > maxDist || t <= 0 || t >= 1) continue;
+    const px = r.a.x + dx * t, pz = r.a.z + dz * t;
+    const off = (px - x) * -uz + (pz - z) * ux;
+    if (best === null || Math.abs(off) < Math.abs(best)) best = off;
+  }
+  return best;
+}
+
 /** True if (x, z) is inside a building footprint (with an optional margin via the OBB). */
 export function insideBuilding(x: number, z: number, margin = 0) {
   for (const b of buildingsNear(x, z, 2)) {

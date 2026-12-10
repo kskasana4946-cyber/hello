@@ -52,9 +52,13 @@ export class CheatListener {
   constructor(private host: CheatHost, parent: HTMLElement) {
     this.box = document.createElement('div');
     this.box.className = 'cheat-box hidden';
-    this.box.innerHTML = '<label>Enter code <input type="text" autocomplete="off" spellcheck="false" maxlength="20"></label><span class="cheat-hint">Enter to apply · Esc to close</span>';
+    this.box.innerHTML = '<label>Enter code <input type="text" autocomplete="off" spellcheck="false" maxlength="20"></label><div class="cheat-pick"></div><span class="cheat-hint">Type a code, or pick one (↑↓ + Enter, or click) · Esc to close</span>';
     parent.appendChild(this.box);
     this.input = this.box.querySelector('input')!;
+    this.pick = this.box.querySelector('.cheat-pick')!;
+    this.input.addEventListener('input', () => { this.sel = 0; this.renderPick(); });
+    // Keep focus in the box while a list entry is clicked.
+    this.pick.addEventListener('mousedown', (e) => e.preventDefault());
     window.addEventListener('keydown', (e) => {
       if (e.code === 'Backquote' && this.enabled() && document.activeElement !== this.input) {
         e.preventDefault();
@@ -63,9 +67,17 @@ export class CheatListener {
     });
     this.input.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.key === 'Enter') {
-        this.host.toast(`Code: ${this.run(this.input.value)}`);
-        this.hide();
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const n = this.matches().length;
+        if (n) this.sel = (this.sel + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+        this.renderPick();
+      } else if (e.key === 'Enter') {
+        // An exact code wins; otherwise the highlighted entry of the list.
+        const typed = this.input.value.trim();
+        const exact = CHEATS.some((c) => c.code === typed.toUpperCase().replace(/[^A-Z]/g, ''));
+        const pickd = this.matches()[this.sel];
+        this.apply(exact || !pickd ? typed : pickd.code);
       } else if (e.key === 'Escape' || e.code === 'Backquote') {
         e.preventDefault();
         this.hide();
@@ -78,10 +90,41 @@ export class CheatListener {
     return !this.box.classList.contains('hidden');
   }
 
+  private pick: HTMLDivElement;
+  private sel = 0;
+
+  /** Cheats whose code or effect matches what has been typed so far. */
+  private matches() {
+    const q = this.input.value.trim().toUpperCase();
+    if (!q) return CHEATS;
+    return CHEATS.filter((c) => c.code.includes(q.replace(/[^A-Z]/g, '')) || c.effect.toUpperCase().includes(q));
+  }
+
+  private renderPick() {
+    const list = this.matches();
+    this.pick.innerHTML = '';
+    list.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = i === this.sel ? 'sel' : '';
+      b.innerHTML = `<b>${c.code}</b>${c.effect}`;
+      b.addEventListener('click', () => this.apply(c.code));
+      this.pick.appendChild(b);
+    });
+    (this.pick.children[this.sel] as HTMLElement | undefined)?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private apply(code: string) {
+    this.host.toast(`Code: ${this.run(code)}`);
+    this.hide();
+  }
+
   show() {
     if (document.pointerLockElement) document.exitPointerLock();
     this.box.classList.remove('hidden');
     this.input.value = '';
+    this.sel = 0;
+    this.renderPick();
     setTimeout(() => this.input.focus(), 0);
   }
 

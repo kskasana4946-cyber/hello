@@ -63,9 +63,23 @@ try {
   await wait(2500);
   await shot('flight-apron');
 
-  // Jetpack, on foot: jump, then keep holding jump to fly up; fuel burns while it fires.
+  // Jetpack, on foot: jump, press jump again in mid-air and hold it to fly up; fuel burns while it fires.
   await page.evaluate(() => window.__harborVale.debugTeleport(-600, 1790, 0));
   await wait(1500);
+  const y0 = await page.evaluate(() => window.__harborVale.player.position.y);
+  // A held ordinary jump must not fire it.
+  await page.keyboard.down('Space');
+  await page.waitForFunction((y0) => window.__harborVale.player.position.y > y0 + 0.4, y0, { timeout: 120000, polling: 100 });
+  const heldOnly = await page.waitForFunction(() => window.__harborVale.player.jetting, null, { timeout: 8000, polling: 100 }).then(() => true, () => false);
+  check('holding an ordinary jump does not fire the jetpack', !heldOnly);
+  await page.keyboard.up('Space');
+  await page.waitForFunction(() => window.__harborVale.player.grounded, null, { timeout: 120000, polling: 100 });
+  // Jump, then a second press while airborne.
+  await page.keyboard.down('Space');
+  await page.waitForFunction((y0) => window.__harborVale.player.position.y > y0 + 0.4, y0, { timeout: 120000, polling: 100 });
+  await page.keyboard.up('Space');
+  // Let a frame see the release, so the next press is a fresh one.
+  await page.waitForFunction(() => !window.__harborVale.input.isDown('jump'), null, { timeout: 60000, polling: 50 });
   await page.keyboard.down('Space');
   const jetUp = await page.waitForFunction(() => window.__harborVale.player.position.y > 3 && window.__harborVale.player.jetting, null, { timeout: 240000, polling: 300 }).then(() => true, () => false);
   const jet = await page.evaluate(() => ({ y: window.__harborVale.player.position.y, fuel: window.__harborVale.player.jetFuel, jetting: window.__harborVale.player.jetting }));

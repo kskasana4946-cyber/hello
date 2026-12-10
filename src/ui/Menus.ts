@@ -11,6 +11,8 @@ export interface Settings {
   quality?: 'high' | 'low';
   /** Which revision of the game last settled the graphics (by the player or by auto-tuning). */
   tuneRev?: number;
+  /** The player picked these graphics themselves (never overridden by an update). */
+  graphicsByPlayer?: boolean;
 }
 
 const CONTROLS_HTML = `
@@ -21,9 +23,11 @@ const CONTROLS_HTML = `
 <tr><td>Accelerate / brake</td><td>W / S</td><td>RT / LT</td><td>GAS / BRAKE</td></tr>
 <tr><td>Sprint</td><td>Shift</td><td>B or L3</td><td>RUN</td></tr>
 <tr><td>Jump / handbrake</td><td>Space</td><td>A</td><td>JUMP / DRIFT</td></tr>
+<tr><td>Jetpack (on foot)</td><td>Space again in mid-air, hold</td><td>A again, hold</td><td>JUMP twice, hold</td></tr>
 <tr><td>Enter / exit, interact</td><td>E or F</td><td>Y</td><td>ACT / EXIT</td></tr>
 <tr><td>Horn</td><td>H</td><td>LB</td><td></td></tr>
 <tr><td>Look behind</td><td>Q</td><td>RB</td><td></td></tr>
+<tr><td>First-person view (look with the mouse)</td><td>V</td><td>R3</td><td></td></tr>
 <tr><td>Flip car</td><td>R</td><td>X</td><td></td></tr>
 <tr><td>Aircraft: throttle</td><td>W / S (hold S at idle on the ground to brake)</td><td>RT / LT</td><td>GAS / BRAKE</td></tr>
 <tr><td>Aircraft: bank, pitch, rudder</td><td>A D roll, Arrows pitch (↓ nose up), ← → rudder</td><td>Left stick (rudder: none yet)</td><td>Joystick</td></tr>
@@ -41,7 +45,7 @@ export class Menus {
   readonly root: HTMLDivElement;
   private panel: HTMLDivElement;
   private focus = 0;
-  current: 'title' | 'pause' | 'settings' | 'controls' | 'complete' | null = null;
+  current: 'title' | 'pause' | 'settings' | 'controls' | 'complete' | 'cheats' | null = null;
   private backTo: (() => void) | null = null;
   onSound: (() => void) | null = null;
 
@@ -112,16 +116,32 @@ export class Menus {
     this.panel.appendChild(credit);
   }
 
-  showPause(opts: { onResume: () => void; onSave: () => void; onQuit: () => void; settings: Settings; onSettings: (s: Settings) => void }) {
+  showPause(opts: { onResume: () => void; onSave: () => void; onQuit: () => void; settings: Settings; onSettings: (s: Settings) => void; cheats?: { list: { code: string; effect: string }[]; run: (code: string) => string } }) {
     const items: MenuItem[] = [
       { label: 'Resume', action: opts.onResume },
       { label: 'Save game', action: opts.onSave },
+      ...(opts.cheats ? [{ label: 'Cheats', action: () => this.showCheats(opts.cheats!, () => this.showPause(opts)) }] : []),
       { label: 'Controls', action: () => this.showControls(() => this.showPause(opts)) },
       { label: 'Settings', action: () => this.showSettings(opts.settings, opts.onSettings, () => this.showPause(opts)) },
       { label: 'Quit to title', action: opts.onQuit },
     ];
     this.show('pause', '<h2>Paused</h2>', items);
     this.backTo = opts.onResume;
+  }
+
+  /** Every cheat as a button: pick one to switch it on (no typing needed). */
+  showCheats(cheats: { list: { code: string; effect: string }[]; run: (code: string) => string }, back: () => void) {
+    const items: MenuItem[] = cheats.list.map((c) => ({
+      label: `${c.effect}  ·  ${c.code}`,
+      action: () => {
+        const msg = cheats.run(c.code);
+        const st = this.panel.querySelector('.cheat-status');
+        if (st) st.textContent = `✔ ${msg}`;
+      },
+    }));
+    items.push({ label: 'Back', action: back });
+    this.show('cheats', '<h2>Cheats</h2><p class="cheat-status">Pick a cheat to use it. (Or press ` in play and type the code.)</p>', items);
+    this.backTo = back;
   }
 
   showControls(back: () => void) {

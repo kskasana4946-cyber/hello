@@ -7,7 +7,7 @@ import { clamp } from '../core/math';
 export type Action =
   | 'jump' | 'sprint' | 'interact' | 'handbrake' | 'horn' | 'phone' | 'pause'
   | 'cameraReset' | 'flip' | 'confirm' | 'back' | 'up' | 'down' | 'left' | 'right'
-  | 'choice1' | 'choice2' | 'choice3' | 'mute' | 'lookBehind';
+  | 'choice1' | 'choice2' | 'choice3' | 'mute' | 'lookBehind' | 'pov';
 
 export type Device = 'keyboard' | 'gamepad' | 'touch';
 
@@ -26,6 +26,7 @@ const KEY_BINDINGS: Record<string, Action[]> = {
   Digit1: ['choice1'], Digit2: ['choice2'], Digit3: ['choice3'],
   KeyM: ['mute'],
   KeyQ: ['lookBehind'],
+  KeyV: ['pov'],
 };
 
 // Standard gamepad mapping indices.
@@ -40,7 +41,7 @@ const PAD_BINDINGS: [number, Action[]][] = [
   [PAD.BACK, ['phone']],
   [PAD.START, ['pause']],
   [PAD.L3, ['sprint']],
-  [PAD.R3, ['cameraReset']],
+  [PAD.R3, ['cameraReset', 'pov']],
   [PAD.UP, ['up']],
   [PAD.DOWN, ['down']],
   [PAD.LEFT, ['left']],

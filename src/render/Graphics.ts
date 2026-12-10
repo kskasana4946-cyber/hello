@@ -34,12 +34,12 @@ export interface GraphicsSettings {
   adaptive?: boolean;
   /**
    * Small city clutter (AC units, tanks, bushes, poles...) is drawn while it covers at least this
-   * many pixels. Unset: by preset (High draws it until it is about a pixel and a half).
+   * many pixels. Unset: by preset (High draws it down to about three pixels).
    */
   detailPx?: number;
 }
 
-const DETAIL_PX: Record<GraphicsPreset, number> = { low: 16, medium: 6, high: 1.5, ultra: 1, custom: 3 };
+const DETAIL_PX: Record<GraphicsPreset, number> = { low: 18, medium: 7, high: 3, ultra: 2, custom: 4 };
 /** The smallest on-screen size (pixels) city clutter is still drawn at, for these settings. */
 export const clutterPixels = (s: GraphicsSettings) => s.detailPx ?? DETAIL_PX[s.preset] ?? 3;
 const coarser = (g: GraphicsSettings, px: number) => { g.detailPx = Math.max(clutterPixels(g), px); };
@@ -61,21 +61,26 @@ export function presetSettings(p: Exclude<GraphicsPreset, 'custom'>, keep?: Part
 }
 
 /**
- * The adaptive-quality ladder: each level gives up a little more, cheapest-to-notice first
- * (render resolution, AO, MSAA), then shadows, reflections and bloom, then how far and how many
- * people and cars. Levels are cumulative.
+ * The adaptive-quality ladder: each level gives up a little more, cheapest-to-notice first.
+ * Levels are cumulative.
+ *
+ * Every step only changes things that need no shader recompile: render resolution, shadow-map
+ * size, how far small clutter and the city are drawn, and how many people and cars there are.
+ * Switching shadows, reflections, bloom, the grade or anti-aliasing on or off forces every
+ * material in the city to recompile, which freezes the game for a second or more mid-play. The
+ * old ladder did exactly that whenever the frame rate dipped, which is what showed up as random
+ * lag spikes, and it left the picture flat and grainy. Those stay as the player set them.
  */
 const LADDER: ((g: GraphicsSettings) => void)[] = [
-  (g) => { g.ambientOcclusion = false; g.resolution *= 0.9; coarser(g, 4); },
-  (g) => { g.resolution *= 0.88; if (g.antialias === 'msaa' || g.antialias === 'smaa') g.antialias = 'fxaa'; coarser(g, 8); },
-  (g) => { g.shadows = Math.min(g.shadows, 1) as GraphicsSettings['shadows']; g.reflections = Math.min(g.reflections, 1) as GraphicsSettings['reflections']; g.bloom = false; },
-  (g) => { g.resolution *= 0.88; g.drawDistance = Math.min(g.drawDistance, 700); coarser(g, 14); },
-  (g) => { g.reflections = 0; g.crowd *= 0.7; g.traffic *= 0.75; },
-  (g) => { g.resolution *= 0.88; g.drawDistance = Math.min(g.drawDistance, 520); g.colorGrade = false; coarser(g, 20); },
-  (g) => { g.shadows = 0; g.crowd *= 0.7; g.traffic *= 0.7; g.antialias = 'off'; },
-  (g) => { g.resolution *= 0.85; g.drawDistance = Math.min(g.drawDistance, 400); },
-  // Last resort for very weak devices: a soft picture and quiet streets, but playable.
-  (g) => { g.resolution *= 0.8; g.crowd *= 0.6; g.traffic *= 0.6; g.drawDistance = Math.min(g.drawDistance, 320); },
+  (g) => { g.resolution *= 0.9; coarser(g, 4); },
+  (g) => { g.resolution *= 0.9; coarser(g, 8); g.shadows = Math.min(g.shadows, 2) as GraphicsSettings['shadows']; },
+  (g) => { g.resolution *= 0.9; g.drawDistance = Math.min(g.drawDistance, 900); coarser(g, 12); },
+  (g) => { g.resolution *= 0.9; g.crowd *= 0.8; g.traffic *= 0.8; g.shadows = Math.min(g.shadows, 1) as GraphicsSettings['shadows']; },
+  (g) => { g.resolution *= 0.9; g.drawDistance = Math.min(g.drawDistance, 700); coarser(g, 18); },
+  (g) => { g.resolution *= 0.9; g.crowd *= 0.75; g.traffic *= 0.75; },
+  (g) => { g.resolution *= 0.9; g.drawDistance = Math.min(g.drawDistance, 550); coarser(g, 24); },
+  // Last resort for very weak devices: a softer picture and quieter streets, but playable.
+  (g) => { g.resolution *= 0.88; g.crowd *= 0.7; g.traffic *= 0.7; g.drawDistance = Math.min(g.drawDistance, 420); },
 ];
 export const MAX_QUALITY_DROP = LADDER.length;
 
@@ -83,7 +88,7 @@ export const MAX_QUALITY_DROP = LADDER.length;
 export function degraded(base: GraphicsSettings, level: number): GraphicsSettings {
   const g = { ...base };
   for (let i = 0; i < Math.min(level, LADDER.length); i++) LADDER[i](g);
-  g.resolution = Math.max(0.35, g.resolution);
+  g.resolution = Math.max(0.5, g.resolution);
   g.crowd = Math.max(0.2, g.crowd);
   g.traffic = Math.max(0.2, g.traffic);
   return g;

@@ -13,7 +13,7 @@ const COLORS = [0xecf0f1, 0xecf0f1, 0xc0c4c8, 0x7f8c8d, 0xc0392b, 0x2c3e50, 0x29
 
 /** Ambient traffic mix for Bhiwadi's roads (weights). */
 const TRAFFIC_MIX: [CarKind, number][] = [
-  ['hatch', 30], ['sedan', 14], ['auto', 16], ['erick', 6], ['van', 6], ['truck', 9], ['bus', 5], ['tractor', 5], ['coupe', 3], ['courier', 3],
+  ['hatch', 30], ['sedan', 14], ['auto', 16], ['erick', 6], ['van', 6], ['truck', 9], ['bus', 5], ['tractor', 5], ['coupe', 6], ['courier', 3],
 ];
 /** Everything the spawner can make (cheats, random spawns). */
 export const ALL_KINDS: CarKind[] = ['hatch', 'sedan', 'auto', 'erick', 'van', 'truck', 'bus', 'tractor', 'coupe', 'courier'];
@@ -62,6 +62,11 @@ export class VehicleManager {
       spec.color = color ?? paint;
       spec.alt = [a1, a2];
     }
+    // Start at (or just above) ride height: a lorry or bus dropped in at a car's height starts
+    // half sunk into the road and pops out of it.
+    const sh = spec.shape;
+    const ride = terrainHeight(pos.x, pos.z) + sh.halfHeight * 0.55 + 0.26 + sh.wheelRadius + 0.05;
+    if (pos.y < ride && pos.y > ride - 2) pos = pos.clone().setY(ride);
     const car = new Car(this.physics, this.scene, spec, pos, heading);
     const m: ManagedRoadCar = { car, driver: null, role, despawnTimer: 0 };
     this.cars.push(m);

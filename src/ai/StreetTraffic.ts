@@ -663,6 +663,18 @@ export class StreetTraffic {
     J.destroy(bcs);
   }
 
+  /** Nothing solid (a road vehicle or the player) overlaps where this flow's box would go. */
+  private clearOf(f: Flow, cars: Vehicle[], player: { position: THREE.Vector3 } | null) {
+    const r = f.spec.hl + 1.5;
+    if (player && Math.hypot(player.position.x - f.pos.x, player.position.z - f.pos.z) < r + 1) return false;
+    for (const c of cars) {
+      const reach = r + c.spec.shape.halfLength + 0.5;
+      const dx = c.position.x - f.pos.x, dz = c.position.z - f.pos.z;
+      if (dx * dx + dz * dz < reach * reach) return false;
+    }
+    return true;
+  }
+
   private removeBody(f: Flow) {
     if (!f.body) return;
     this.physics.bi.RemoveBody(f.body.GetID());
@@ -765,7 +777,9 @@ export class StreetTraffic {
         this.hornEvents.push(f.pos);
       }
       // Stuck behind something that never moves (a parked car, a wreck): give up and turn back.
-      if (f.blocked > 25) { f.fwd = !f.fwd; f.s = segLen(f.seg) - f.s; f.blocked = 0; }
+      // (Its collision box goes for now: a kinematic box swinging round 180 degrees in one step
+      // would bat anything beside it into the air. It comes back once clear, below.)
+      if (f.blocked > 25) { f.fwd = !f.fwd; f.s = segLen(f.seg) - f.s; f.blocked = 0; this.removeBody(f); }
 
       f.s += f.speed * dt;
       if (f.s >= segLen(f.seg)) { f.s -= segLen(f.seg); this.advance(f); }
@@ -779,7 +793,9 @@ export class StreetTraffic {
       f.yaw += wrapAngle(wantYaw - f.yaw) * Math.min(1, dt * 5);
 
       // Physics presence near the player.
-      if (f.dist < BODY_RADIUS && !f.body) this.addBody(f);
+      // A kinematic body can't be pushed: one created inside a car or the player would shove them
+      // out with unlimited force (the "thrown into the air" bug), so only add it where it's clear.
+      if (f.dist < BODY_RADIUS && !f.body && this.clearOf(f, cars, player)) this.addBody(f);
       else if (f.dist > BODY_RADIUS + 10 && f.body) this.removeBody(f);
       if (f.body) {
         const J = this.physics.J;

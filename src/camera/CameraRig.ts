@@ -19,6 +19,8 @@ export class CameraRig {
   private dir = new THREE.Vector3();
   private initialised = false;
   mode: 'foot' | 'vehicle' | 'cinematic' = 'foot';
+  /** First-person view (POV): the camera sits at the eyes and the mouse turns the head. */
+  firstPerson = false;
   /** Inside a building: a closer, lower camera that stays inside the room. */
   indoor = false;
   /** For cinematic mode (title screen / cutscenes). */
@@ -42,9 +44,14 @@ export class CameraRig {
     target: THREE.Vector3,
     lookX: number,
     lookY: number,
-    opts: { heading?: number; speed?: number; lookBehind?: boolean; reset?: boolean } = {},
+    opts: {
+      heading?: number; speed?: number; lookBehind?: boolean; reset?: boolean;
+      /** First person: eye position, and the vehicle's orientation (the view tilts with it). */
+      eye?: THREE.Vector3; frame?: THREE.Quaternion;
+    } = {},
   ) {
     const cam = this.camera;
+    cam.up.set(0, 1, 0);
     if (this.mode === 'cinematic') {
       this.currentPos.lerp(this.cinematicPos, damp(1.5, dt));
       cam.position.copy(this.currentPos);
@@ -58,7 +65,9 @@ export class CameraRig {
     if (Math.abs(lookX) + Math.abs(lookY) > 0.0001) this.idle = 0;
     else this.idle += dt;
     this.yaw -= lookX;
-    this.pitch = clamp(this.pitch + lookY, -0.35, this.indoor ? 0.75 : 1.2);
+    const fp = this.firstPerson && !!opts.eye;
+    // First person looks freely up and down; the orbit camera stays above the ground.
+    this.pitch = fp ? clamp(this.pitch + lookY, -1.35, 1.35) : clamp(this.pitch + lookY, -0.35, this.indoor ? 0.75 : 1.2);
 
     // Auto-follow: drift behind the vehicle once the player stops steering the camera.
     if (opts.reset) this.idle = 99;
@@ -66,10 +75,16 @@ export class CameraRig {
       const behind = opts.heading + Math.PI;
       const rate = opts.reset ? 20 : clamp(speed / 6, 0.4, 3.5);
       this.yaw = dampAngle(this.yaw, behind, rate, dt);
-      this.pitch = lerp(this.pitch, 0.22, damp(1.5, dt));
+      this.pitch = lerp(this.pitch, fp ? 0.04 : 0.22, damp(1.5, dt));
     }
     let yaw = this.yaw;
     if (opts.lookBehind && opts.heading !== undefined) yaw = opts.heading;
+
+    if (fp) {
+      this.firstPersonView(dt, yaw, opts.eye!, opts.frame, opts.heading, vehicle, speed);
+      return;
+    }
+    if (cam.near !== 0.1) { cam.near = 0.1; cam.updateProjectionMatrix(); }
 
     const wantDist = vehicle ? 7.2 + clamp(speed / 40, 0, 1) * 2.5 : this.indoor ? 2.9 : 4.2;
     this.distance = lerp(this.distance, wantDist, damp(3, dt));
@@ -123,6 +138,37 @@ export class CameraRig {
     cam.fov = lerp(cam.fov, fov, damp(4, dt));
     cam.updateProjectionMatrix();
     this.currentPos.copy(cam.position);
+  }
+
+  private fpLook = new THREE.Vector3();
+  private fpQ = new THREE.Quaternion();
+  private firstPersonView(dt: number, yaw: number, eye: THREE.Vector3, frame: THREE.Quaternion | undefined, heading: number | undefined, vehicle: boolean, speed: number) {
+    const cam = this.camera;
+    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
+    cam.position.copy(eye);
+    if (frame && heading !== undefined) {
+      // In a vehicle the head turns relative to the seat, and the view rolls and pitches with it.
+      const rel = yaw + Math.PI - heading;
+      this.fpLook.set(Math.sin(rel) * cp, -sp, Math.cos(rel) * cp).applyQuaternion(frame);
+      cam.up.set(0, 1, 0).applyQuaternion(this.fpQ.copy(frame));
+    } else {
+      // On foot: the look direction is the reverse of the orbit camera's offset.
+      this.fpLook.set(-Math.sin(yaw) * cp, -sp, -Math.cos(yaw) * cp);
+    }
+    cam.lookAt(this.fpLook.add(eye));
+    // A little head shake from impacts, without moving the eye through walls.
+    this.trauma = Math.max(0, this.trauma - dt * 1.4);
+    if (this.trauma > 0) {
+      this.shakeT += dt * 30;
+      const s = this.trauma * this.trauma;
+      cam.rotation.z += Math.sin(this.shakeT * 1.3) * 0.02 * s;
+    }
+    const fov = vehicle ? 70 + clamp(speed / 45, 0, 1) * 10 : 72;
+    cam.fov = lerp(cam.fov, fov, damp(4, dt));
+    if (cam.near !== 0.04) cam.near = 0.04;
+    cam.updateProjectionMatrix();
+    this.currentPos.copy(cam.position);
+    this.pivot.copy(eye);
   }
 
   /** Yaw expressed as the direction the camera is looking (for camera-relative movement). */

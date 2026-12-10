@@ -116,10 +116,8 @@ export class Phone {
           this.note(h.runCode(inp.value));
           inp.value = '';
         });
-        const table = document.createElement('table');
-        table.className = 'codes-list';
-        table.innerHTML = h.codes().map((c) => `<tr><td>${c.code}</td><td>${c.effect}</td></tr>`).join('');
-        this.body.appendChild(table);
+        // Or just pick one from the list.
+        for (const c of h.codes()) this.button(c.effect, c.code, () => this.note(h.runCode(c.code)));
         this.button('← Back', '', () => this.go('home'));
         break;
       }

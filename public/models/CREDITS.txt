@@ -52,3 +52,7 @@ people/*.glb  (the street crowd)
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+covered_car/  ("Covered Car", Poly Haven)
+  CC0 (public domain). https://polyhaven.com/a/covered_car
+  Parked under dust sheets along residential lanes.

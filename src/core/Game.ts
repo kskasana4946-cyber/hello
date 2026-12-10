@@ -34,6 +34,8 @@ import { HUD } from '../ui/HUD';
 import { Menus, type Settings } from '../ui/Menus';
 import { Phone, type PhoneHost } from '../ui/Phone';
 import { CAR_SPECS, type CarKind } from '../vehicles/Car';
+import type { Vehicle } from '../vehicles/Vehicle';
+import { addCoveredCars } from '../world/CoveredCars';
 import { Plane } from '../vehicles/Plane';
 import { PLANE_LIVERIES } from '../vehicles/PlaneModel';
 import { PLANE_STANDS, STAND_HEADING, stripPoint } from '../world/AirstripLayout';
@@ -51,8 +53,11 @@ import { SaveSystem, newSave, type SaveData } from './SaveSystem';
 
 type GameState = 'title' | 'playing' | 'paused' | 'complete';
 
-/** Bump when an update makes frames notably heavier, so saved graphics get re-tuned once. */
-const TUNE_REV = 1;
+/**
+ * Bump to reset graphics the game chose by itself (not the player) back to the device default.
+ * Rev 2: older builds permanently lowered the preset after a few slow seconds; that is undone.
+ */
+const TUNE_REV = 2;
 
 function loadSettings(): Settings {
   const defaults: Settings = { volume: 0.8, invertY: false, sensitivity: 1, graphics: presetSettings(detectPreset()) };
@@ -65,7 +70,12 @@ function loadSettings(): Settings {
   } else {
     const named = g.preset && g.preset !== 'custom' ? g.preset : detectPreset();
     s.graphics = { ...presetSettings(named), ...g };
+    if (!raw.graphicsByPlayer && (raw.tuneRev ?? 0) < TUNE_REV) {
+      // Chosen by an older build's auto-tuning, not by the player: back to the full preset.
+      s.graphics = presetSettings(detectPreset(), g);
+    }
   }
+  s.tuneRev = TUNE_REV;
   delete s.quality;
   return s;
 }
@@ -150,7 +160,6 @@ export class Game implements StoryHost {
    * First-run graphics tuning: when the player has never chosen graphics settings, measure the
    * real frame rate once play starts and step the preset down (or once up) to hold ~45+ fps.
    */
-  private autoTune: { samples: number[]; wait: number; rejected: Set<string>; raised: boolean } | null = null;
 
   // StoryHost data.
   get flags() {
@@ -171,6 +180,7 @@ export class Game implements StoryHost {
     progress('Building the city…', 0.35);
     await new Promise((r) => setTimeout(r, 0));
     const game = new Game(canvas, uiRoot, physics, progress);
+    await game.extraModels; // so their shaders compile with the rest, below
     progress('Preparing shaders…', 0.95);
     await game.warmUp();
     progress('Ready', 1);
@@ -230,8 +240,6 @@ export class Game implements StoryHost {
     this.renderer.info.autoReset = false;
     // Tune on first run, and once again after an update that made the game heavier (the saved
     // preset may have been fine before the crowd and cloth got more detailed).
-    const saved = SaveSystem.loadSettings<{ graphics?: unknown; tuneRev?: number }>({});
-    if (!this.qa && (!saved.graphics || (saved.tuneRev ?? 0) < TUNE_REV)) this.autoTune = { samples: [], wait: 5, rejected: new Set(), raised: false };
 
     buildTerrain(this.scene, physics);
     progress('Paving roads and raising towers…', 0.55);
@@ -270,6 +278,7 @@ export class Game implements StoryHost {
     this.audio.attach(this.camera, this.scene);
     this.particles = new Particles(this.scene);
     this.props = new StreetProps(this.scene, physics);
+    this.extraModels = addCoveredCars(this.scene, physics);
     this.particles.resize(window.innerHeight * Math.min(window.devicePixelRatio || 1, 2), this.camera.fov);
     this.markers = new Markers(this.scene);
     this.interiors = new Interiors(this.scene, physics);
@@ -384,7 +393,7 @@ export class Game implements StoryHost {
   private applySettings(s: Settings, byPlayer = false) {
     this.settings = { ...s, graphics: { ...s.graphics } };
     // The player's own choice stands: no more automatic changes.
-    if (byPlayer) { this.settings.tuneRev = TUNE_REV; this.autoTune = null; }
+    if (byPlayer) { this.settings.tuneRev = TUNE_REV; this.settings.graphicsByPlayer = true; }
     this.governor.reset();
     SaveSystem.writeSettings(this.settings);
     this.audio.setVolume(s.volume);
@@ -407,7 +416,7 @@ export class Game implements StoryHost {
 
   /** Called with each frame's real duration while playing. */
   private govern(raw: number) {
-    if (this.qa || this.settings.graphics.adaptive === false || this.autoTune) return;
+    if (this.qa || this.settings.graphics.adaptive === false) return;
     if (this.state !== 'playing' || document.hidden || this.menus.open || this.phone.open) { this.governor.settle(1); return; }
     const before = this.governor.level;
     const level = this.governor.tick(raw, this.settings.graphics.fpsCap);
@@ -539,6 +548,7 @@ export class Game implements StoryHost {
       onQuit: () => { this.audio.suspend(false); this.resetWorld(); this.showTitle(); },
       settings: this.settings,
       onSettings: (s) => this.applySettings(s, true),
+      cheats: { list: CHEATS, run: (code) => this.cheats.run(code) },
     });
   }
 
@@ -1132,7 +1142,6 @@ export class Game implements StoryHost {
     if (now - this.fpsAccum > 1000) {
       this.fps = (this.frameCount * 1000) / (now - this.fpsAccum);
       this.hud.setFps(this.fps);
-      this.tuneGraphics();
       this.frameCount = 0;
       this.fpsAccum = now;
     }
@@ -1349,7 +1358,7 @@ export class Game implements StoryHost {
     this.env.probeHidden = this.probeHidden;
     this.renderer.info.reset();
     // City clutter is drawn while it covers more than a pixel or two at the current resolution
-    // (on High; lower presets, and the frame-rate governor, let it go sooner).
+    // (three pixels on High; lower presets, and the frame-rate governor, let it go sooner).
     const pxPerRad = this.renderer.domElement.height / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
     cullInstanceCells(this.camera.position, this.graphics.settings.drawDistance, pxPerRad, clutterPixels(this.graphics.settings));
     this.env.update(dt, focus, this.camera);
@@ -1367,53 +1376,56 @@ export class Game implements StoryHost {
     this.frameTriangles = this.renderer.info.render.triangles;
   }
 
-  /** Called once a second with the measured frame rate (see autoTune). */
-  private tuneGraphics() {
-    const a = this.autoTune;
-    if (!a) return;
-    if (this.state !== 'playing' || document.hidden || this.menus.open || this.phone.open) return;
-    if (a.wait > 0) {
-      a.wait--; // let shaders compile and the city stream in first
-      return;
-    }
-    a.samples.push(this.fps);
-    if (a.samples.length < 5) return;
-    const fps = a.samples.slice().sort((x, y) => x - y)[2];
-    a.samples.length = 0;
-    a.wait = 3;
-    const order = ['low', 'medium', 'high', 'ultra'] as const;
-    const cur = this.settings.graphics.preset as (typeof order)[number];
-    const i = order.indexOf(cur);
-    let next: (typeof order)[number] | null = null;
-    if (fps < 42 && i > 0) {
-      a.rejected.add(cur);
-      next = order[i - 1];
-    } else if (fps > 58 && !a.raised && i >= 0 && i < 2 && !a.rejected.has(order[i + 1])) {
-      a.raised = true;
-      next = order[i + 1];
-    }
-    if (!next) {
-      // Settled: remember the choice so this only runs again after a heavier update.
-      this.settings.tuneRev = TUNE_REV;
-      SaveSystem.writeSettings(this.settings);
-      this.autoTune = null;
-      return;
-    }
-    this.applySettings({ ...this.settings, graphics: presetSettings(next, this.settings.graphics) });
-    this.toast(`Graphics set to ${next[0].toUpperCase() + next.slice(1)} for a smooth frame rate (Settings to change)`, 'info');
-  }
-
   private updateCamera(dt: number) {
     const input = this.input;
     const lookX = this.phone.open || this.menus.open ? 0 : input.lookX;
     const lookY = this.phone.open || this.menus.open ? 0 : input.lookY;
+    if (input.pressed('pov') && !this.phone.open && !this.menus.open) {
+      this.rig.firstPerson = !this.rig.firstPerson;
+      this.toast(this.rig.firstPerson ? 'First-person view (V to switch back)' : 'Third-person view', 'info');
+    }
+    const fp = this.rig.firstPerson && !this.interiors.current;
     if (this.driving) {
       const car = this.driving.car;
-      this.rig.update(dt, car.renderPosition, lookX, lookY, { heading: car.heading, speed: car.speed, lookBehind: input.isDown('lookBehind'), reset: input.pressed('cameraReset') });
+      const eye = fp ? this.seatEye(car) : undefined;
+      this.rig.update(dt, car.renderPosition, lookX, lookY, { heading: car.heading, speed: car.speed, lookBehind: input.isDown('lookBehind'), reset: input.pressed('cameraReset'), eye, frame: fp ? car.visual.root.quaternion : undefined });
     } else {
       if (input.pressed('cameraReset')) this.rig.snapBehind(this.player.facing);
-      this.rig.update(dt, this.player.position, lookX, lookY);
+      let eye: THREE.Vector3 | undefined;
+      if (fp) {
+        // Eyes just in front of the face; Mara's own model is hidden so it can't block the view.
+        const yaw = this.rig.lookYaw;
+        eye = this.fpEye.set(this.player.position.x - Math.sin(yaw) * 0.14, this.player.position.y + 1.56 - this.player.model.down * 1.1, this.player.position.z - Math.cos(yaw) * 0.14);
+      }
+      this.rig.update(dt, this.player.position, lookX, lookY, { eye });
     }
+    // Mara is hidden only while seen from her own eyes on foot.
+    const hide = fp && !this.driving;
+    if (hide !== this.fpHidden) {
+      this.fpHidden = hide;
+      if (!this.driving) this.player.model.root.visible = !hide;
+    }
+  }
+
+  private extraModels: Promise<void> = Promise.resolve();
+  private fpEye = new THREE.Vector3();
+  private fpHidden = false;
+
+  /** Where the driver's (or pilot's) eyes are, in the world. */
+  private seatEye(car: Vehicle) {
+    const s = car.spec.shape;
+    const local = new THREE.Vector3();
+    if (car instanceof Plane) local.set(0.27, 0.6, 0.1); // left seat
+    else {
+      // India drives on the left: the driver sits on the right (local -X when facing +Z).
+      const d = s.detail;
+      if (d === 'bus' || d === 'truck') local.set(-s.halfWidth * 0.55, s.halfHeight * 1.05, s.halfLength * 0.78);
+      else if (d === 'auto' || d === 'erick') local.set(0, s.halfHeight * 0.95, s.halfLength * 0.22);
+      else if (d === 'tractor') local.set(0, s.halfHeight * 1.4, -s.halfLength * 0.05);
+      else local.set(-s.halfWidth * 0.4, s.halfHeight * 0.75, -s.halfLength * 0.1);
+    }
+    const root = car.visual.root;
+    return local.applyQuaternion(root.quaternion).add(root.position);
   }
 
   private updateHeadlight() {
@@ -1577,7 +1589,10 @@ export class Game implements StoryHost {
       const fx = rel.dot(right);
       const s = car.spec.shape;
       if (Math.abs(fz) < s.halfLength + 0.4 && Math.abs(fx) < s.halfWidth + 0.4 && this.player.knockdown <= 0) {
-        const push = car.velocity.clone().multiplyScalar(0.7).add(new THREE.Vector3(0, 4 + v * 0.15, 0));
+        // A shove and a stumble: horizontal push capped, small hop (was up to ~15 m/s sideways + 8 up).
+        const push = car.velocity.clone().setY(0).multiplyScalar(0.45);
+        if (push.length() > 7) push.setLength(7);
+        push.y = 2 + Math.min(v, 20) * 0.06;
         this.player.knockBack(push, 1.8);
         this.player.damage(8 + v * 2.2);
         this.rig.addTrauma(0.6);

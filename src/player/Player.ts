@@ -24,6 +24,8 @@ export class Player {
   grounded = true;
   /** Seconds remaining of a knock-down (no control). */
   knockdown = 0;
+  /** Jump was pressed again in mid-air: the jetpack may fire while it stays held. */
+  private jetArmed = false;
   sprinting = false;
   inWater = false;
   /** Inside a building (its room sits underground: not water, not a safe respawn spot). */
@@ -145,8 +147,12 @@ export class Player {
     // Camera looks along -Z rotated by yaw; "forward" on the stick moves away from the camera.
     const fx = -sin, fz = -cos, rx = cos, rz = -sin;
     // Jetpack: after a quarter-second in the air, holding jump fires it (climb and hover), sprint boosts.
-    const airtime = this.coyote < -0.25 && !this.grounded && !inWater && !this.indoor;
-    this.jetting = this.hasJetpack && wantJet && airtime && this.jetFuel > 0 && this.knockdown <= 0 && this.position.y < 300;
+    // It needs a fresh press of jump while already airborne (a "double jump"): holding jump
+    // through an ordinary jump, or a long fall, used to fire it by surprise and throw Mara skyward.
+    const airtime = this.coyote < -0.1 && !this.grounded && !inWater && !this.indoor;
+    if (!wantJet || this.grounded || inWater) this.jetArmed = false;
+    else if (wantJump && airtime) this.jetArmed = true;
+    this.jetting = this.hasJetpack && wantJet && this.jetArmed && airtime && this.jetFuel > 0 && this.knockdown <= 0 && this.position.y < 300;
     let speed = inWater ? 2.2 : this.sprinting ? 8.2 : 5.0;
     if (this.jetting && wantSprint && moving) speed = 13;
     // Analog sticks walk slowly at small deflection; keys give full speed.
@@ -164,7 +170,9 @@ export class Player {
       // Follow moving platforms and clear accumulated fall speed.
       this.character.UpdateGroundVelocity();
       const gv = this.character.GetGroundVelocity();
-      if (this.velocity.y < gv.GetY()) this.velocity.y = gv.GetY();
+      // Capped: the edge of a bouncing car's bonnet must not fling her upward.
+      const gy = Math.min(gv.GetY(), 2);
+      if (this.velocity.y < gy) this.velocity.y = gy;
     }
     if (this.jetting) {
       // Climb towards 8.5 m/s against gravity, and burn fuel (faster when boosting).

@@ -4,7 +4,7 @@ import * as THREE from 'three';
  * A cell, the world radius of the biggest thing in it (how far away it can still be seen), and
  * optionally a lighter version of the same instances for when they are small on screen.
  */
-interface Cell { mesh: THREE.InstancedMesh; lite: THREE.InstancedMesh | null; centre: THREE.Vector3; radius: number; size: number }
+interface Cell { mesh: THREE.InstancedMesh; lite: THREE.InstancedMesh | null; centre: THREE.Vector3; radius: number; size: number; casts: boolean }
 const allCells: Cell[] = [];
 const allMeshes: THREE.InstancedMesh[] = [];
 let saved: Uint8Array | null = null;
@@ -26,12 +26,17 @@ export function cullInstanceCells(eye: THREE.Vector3, maxDistance: number, pixel
   for (const c of allCells) {
     const d = c.centre.distanceTo(eye) - c.radius;
     const shown = d < maxDistance && d < c.size * k;
+    // Small props stop casting into the shadow map past ~70 m: their shadows there are a texel or
+    // two, but every cell inside the sun's shadow box was being drawn a second time for them.
+    const cast = c.casts && (c.size > 1.5 || d < 70);
     if (c.lite) {
       // Every instance in the cell is at least d away: past the switch, all of them are small.
       const lite = d > c.size * kLite;
       c.mesh.visible = shown && !lite;
       c.lite.visible = shown && lite;
+      c.lite.castShadow = cast;
     } else c.mesh.visible = shown;
+    c.mesh.castShadow = cast;
   }
 }
 
@@ -47,9 +52,9 @@ export function restoreCellVisibility() {
 }
 
 /** Triangles a cell should carry, on average, to be worth a draw call of its own. */
-const CELL_TRIANGLES = 4000;
+const CELL_TRIANGLES = 2500;
 /** Cells never grow past this: bigger ones cull too coarsely (above all for the shadow map). */
-const MAX_CELL = 640;
+const MAX_CELL = 384;
 
 /**
  * Splits heavy static InstancedMeshes (trees, water tanks, balconies, poles...) into grid cells.
@@ -61,9 +66,11 @@ const MAX_CELL = 640;
  * cells, each cell is culled on its own against the camera frustum (whose far plane follows the
  * draw distance setting) and the shadow camera.
  *
- * Cells start at 160 m and grow (up to 640 m) until each carries ~4,000 triangles on average:
+ * Cells start at 96 m and grow (up to 384 m) until each carries ~2,500 triangles on average:
  * every draw call costs the CPU about the same whatever it draws, so a cell holding a dozen
- * 12-triangle boxes costs more to submit than it saves the GPU by being culled.
+ * 12-triangle boxes costs more to submit than it saves the GPU by being culled. Small cells are
+ * what make the distance cut work: a cell is kept or dropped as a whole, so a 640 m cell that
+ * starts beside the camera drew props 600 m away (the old setting, and most of the frame).
  *
  * Each cell becomes a child of the original mesh, and the original stops drawing itself
  * (`layers.disableAll()` hides an object but still renders its children). So code that holds the
@@ -90,7 +97,7 @@ export function chunkInstances(root: THREE.Object3D, minTriangles = 60000) {
       src.getMatrixAt(i, mat);
       positions.push(new THREE.Vector3().setFromMatrixPosition(mat));
     }
-    let cellSize = 160;
+    let cellSize = 96;
     let cells = group(positions, cellSize);
     while (cellSize < MAX_CELL && cells.size > 1 && (tris * src.count) / cells.size < CELL_TRIANGLES) {
       cellSize *= 2;
@@ -139,7 +146,7 @@ export function chunkInstances(root: THREE.Object3D, minTriangles = 60000) {
         allMeshes.push(lite);
       }
       pos.copy(m.boundingSphere!.center);
-      allCells.push({ mesh: m, lite, centre: pos.clone(), radius: m.boundingSphere!.radius, size: src.geometry.boundingSphere!.radius * scale });
+      allCells.push({ mesh: m, lite, centre: pos.clone(), radius: m.boundingSphere!.radius, size: src.geometry.boundingSphere!.radius * scale, casts: src.castShadow });
     }
     src.layers.disableAll();
     src.userData.chunked = true;

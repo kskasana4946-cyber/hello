@@ -7,7 +7,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { rng } from '../core/math';
 import type { Physics } from '../physics/Physics';
 import {
-  AREAS, BUILDINGS, LOCATIONS, PLAY_HALF, ROAD_WAYS, WORLD_LIMIT, insideBuilding, locPoint, onRoad, terrainHeight,
+  AREAS, BUILDINGS, LOCATIONS, PLAY_HALF, ROAD_WAYS, WORLD_LIMIT, insideBuilding, locPoint, onOtherRoad, onRoad, parallelTwin, terrainHeight,
   type Building, type Location, type RoadWay, type Vec2,
 } from './CityLayout';
 import { makeGrassTexture, makeKerbTexture, makeRoadTexture, makeSignTexture, type RoadTextureKind } from './textures';
@@ -401,8 +401,15 @@ function makeFacadeMaterial() {
             float bay = floor(f.x / bayW);
             float fx = fract(f.x / bayW);
             float hBay = fh(vec3(bay, lv, seed));
-            float top = height - f.y;
+            // Roof parapet above the roof line: plain wall, no windows, with a coping on top.
+            float paraH = kind > 1.5 && kind < 2.5 ? 1.1 : 0.95;
+            float onPara = step(height + 0.02, f.y);
+            float top = height + paraH - f.y;
             vec3 col = diffuseColor.rgb;
+            // Two-tone paint, as on most Indian houses: an accent colour on the floor bands, the
+            // parapet and the plinth (terracotta, maroon, cement grey or a deeper wall tint).
+            float ak = fract(seed * 3.71);
+            vec3 accent = ak < 0.25 ? vec3(0.42, 0.16, 0.1) : ak < 0.45 ? vec3(0.3, 0.09, 0.08) : ak < 0.7 ? vec3(0.36, 0.35, 0.33) : col * 0.62;
             // Weathering: darker streaks near the ground and under ledges.
             col *= 0.86 + 0.14 * smoothstep(0.0, 2.2, f.y);
             col *= 0.95 + 0.05 * fh(vec3(floor(f.x * 0.5), floor(f.y * 0.25), seed));
@@ -463,13 +470,26 @@ function makeFacadeMaterial() {
                 fGlow += front * vec3(1.0, 0.82, 0.55) * (0.25 + uNight * 0.9);
                 fGlow += sign * signCol * uNight * 0.35;
               }
-              // Parapet cap.
-              col = mix(col, col * 1.12 + 0.04, box1(-0.1, 0.25, top, aa));
-              col *= 1.0 - ledge * 0.45 - slab * -0.15;
-              win *= 1.0 - far;
+              // Floor bands (the slab edge shows as a projecting band) and the parapet coping in the
+              // accent colour; a cement plinth along the base.
+              float band = (kind < 1.5 || kind > 3.5) ? box1(-0.02, 0.06, fy, aa / floorH) * step(0.5, lv) : 0.0;
+              float coping = box1(-0.1, 0.12, top, aa) + onPara * box1(0.12, 0.3, top, aa) * 0.6;
+              float accentK = (kind < 1.5 || kind > 3.5) ? 1.0 : 0.35;
+              col = mix(col, accent, clamp(band * 0.85 + coping * 0.7, 0.0, 1.0) * accentK);
+              col = mix(col, col * 1.12 + 0.04, box1(-0.1, 0.06, top, aa));
+              col = mix(col, vec3(0.42, 0.41, 0.39), box1(-1.0, 0.45, f.y, aa) * (1.0 - shopFloor));
+              col *= 1.0 - ledge * 0.25 - slab * -0.15;
+              // Rain streaks: dirt washed down from each sill and sunshade, fading below.
+              float sx = box1(0.22, 0.78, fx, aa / bayW) * present;
+              float drip = (1.0 - smoothstep(0.0, 0.32, fy)) * sx;
+              float streakN = fh(vec3(floor(f.x * 4.0), lv, seed));
+              col *= 1.0 - drip * (0.08 + 0.12 * streakN) * (1.0 - win) * (1.0 - far) * (1.0 - onPara);
+              win *= (1.0 - far) * (1.0 - onPara);
+              ledge *= 1.0 - onPara;
               fGlass = win;
               // Window: light frame, recessed glass with a shadowed top/side lip, some curtains.
               float frame = wx * wy * present * (1.0 - shopFloor * isGround) * (1.0 - far) - win * box1(0.27, 0.73, fx, aa / bayW) * box1(0.33, 0.73, fy, aa / floorH);
+              frame *= 1.0 - onPara;
               float wfx = (fx - 0.24) / 0.52, wfy = (fy - 0.30) / 0.46;
               float recess = smoothstep(0.82, 1.0, wfy) + smoothstep(0.1, 0.0, wfx) * 0.6;
               float curtainK = fh(vec3(bay, lv, seed + 7.7));
@@ -479,10 +499,18 @@ function makeFacadeMaterial() {
               col = mix(col, glassCol, win * 0.92);
               col = mix(col, vec3(0.82, 0.8, 0.76), clamp(frame, 0.0, 1.0) * 0.85);
               // Sill below each window.
-              col = mix(col, col * 1.18 + 0.05, box1(0.255, 0.30, fy, aa / floorH) * box1(0.2, 0.8, fx, aa / bayW) * present * (1.0 - far));
+              col = mix(col, col * 1.18 + 0.05, box1(0.255, 0.30, fy, aa / floorH) * box1(0.2, 0.8, fx, aa / bayW) * present * (1.0 - far) * (1.0 - onPara));
               fBump = 1.0 - win;
-              // Window grilles on houses.
-              if (kind < 1.5) col = mix(col, vec3(0.25, 0.24, 0.22), win * box1(0.47, 0.53, fract(fx * 3.0), 0.05) * 0.6);
+              // Painted steel window grilles (houses, blocks, shop rows): vertical bars with a
+              // couple of rails, in the green, blue, brown or black of a local fabricator.
+              if (kind < 1.5 || kind > 3.5) {
+                float gk = fh(vec3(seed, 2.0, 9.0));
+                vec3 grilleCol = gk < 0.3 ? vec3(0.08, 0.2, 0.12) : gk < 0.55 ? vec3(0.08, 0.13, 0.25) : gk < 0.8 ? vec3(0.22, 0.12, 0.07) : vec3(0.06, 0.06, 0.06);
+                float bars = box1(0.42, 0.58, fract(wfx * 7.0), 0.06) + box1(0.45, 0.55, fract(wfy * 3.0), 0.08);
+                col = mix(col, grilleCol, win * clamp(bars, 0.0, 1.0) * 0.85 * (1.0 - far));
+                // The window frame takes the same paint.
+                col = mix(col, grilleCol * 1.4 + 0.05, clamp(frame, 0.0, 1.0) * 0.7);
+              }
               fLit = win * step(0.55, fh(vec3(bay, lv, seed + 3.1))) * (0.4 + 0.6 * fh(vec3(bay, lv, seed + 5.7))); // some rooms dim, some bright
               // Far away the facade averages out instead of shimmering.
               col = mix(col, col * 0.78, far * 0.5);
@@ -595,13 +623,24 @@ function fhJs(x: number, y: number, z: number) {
 }
 
 /** Facade props collected while building walls: AC units under windows, tower balconies. */
-interface FacadeDetails { ac: THREE.Matrix4[]; balcony: THREE.Matrix4[] }
+interface FacadeDetails {
+  ac: THREE.Matrix4[];
+  balcony: THREE.Matrix4[];
+  /** Balcony colours (the building's paint). */
+  balcCol: THREE.Color[];
+  /** Projecting concrete sunshades (chajjas) over windows, and their colours. */
+  chajja: THREE.Matrix4[];
+  chajjaCol: THREE.Color[];
+}
 const BAY_W = [3.3, 3.0, 2.7, 6.0, 3.6];
 
 function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: number, details?: FacadeDetails) {
   const base = Math.min(...b.pts.map((p) => terrainHeight(p.x, p.z))) - 0.3;
   const top = base + 0.3 + b.height;
   const kind = KIND_ID[b.kind];
+  // Flat roofs have a parapet wall round the edge (sheds have pitched sheet roofs, no parapet).
+  const para = kind === 3 ? 0 : kind === 2 ? 1.1 : 0.95;
+  const wallTop = top + para;
   const info = [kind, seed, b.height + 0.3, 0];
   const n = b.pts.length;
   let u = 0;
@@ -624,7 +663,7 @@ function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: nu
     const u0 = u, u1 = u + len;
     u = u1;
     // Two triangles; winding chosen so the face points along (nx, nz).
-    const A = [p0.x, base, p0.z, u0, 0], B = [p1.x, base, p1.z, u1, 0], C = [p1.x, top, p1.z, u1, b.height + 0.3], D = [p0.x, top, p0.z, u0, b.height + 0.3];
+    const A = [p0.x, base, p0.z, u0, 0], B = [p1.x, base, p1.z, u1, 0], C = [p1.x, wallTop, p1.z, u1, b.height + 0.3 + para], D = [p0.x, wallTop, p0.z, u0, b.height + 0.3 + para];
     // Face normal of (A,B,C) = (B-A) x (C-A), with A/B/C stored as [x, y, z]. The visible
     // (counter-clockwise) side must face out along (nx, nz).
     const ex = [B[0] - A[0], B[1] - A[1], B[2] - A[2]], ey = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
@@ -633,7 +672,13 @@ function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: nu
     const ok = cx * nx + cz * nz > 0;
     const tri = ok ? [A, B, C, A, C, D] : [A, C, B, A, D, C];
     for (const v of tri) push(v[0], v[1], v[2], nx, nz, v[3], v[4] + (v[1] === base ? 0 : 0), 0);
-    if (details && len > 3 && kind !== 3) addFacadeDetails(details, kind, seed, base, b.height, p0, dx / len, dz / len, nx, nz, u0, u1);
+    if (para > 0) {
+      // Inner face of the parapet (seen from the roof and from above), facing inward.
+      const E = [p0.x, top, p0.z, u0, b.height + 0.3], F = [p1.x, top, p1.z, u1, b.height + 0.3];
+      const inner = ok ? [E, C, F, E, D, C] : [E, F, C, E, C, D];
+      for (const v of inner) push(v[0], v[1], v[2], -nx, -nz, v[3], v[4], 0);
+    }
+    if (details && len > 3 && kind !== 3) addFacadeDetails(details, kind, seed, base, b.height, p0, dx / len, dz / len, nx, nz, u0, u1, color);
   }
   // Roof.
   const contour = b.pts.map((p) => new THREE.Vector2(p.x, p.z));
@@ -649,8 +694,13 @@ function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: nu
 
 const _q = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
-function addFacadeDetails(d: FacadeDetails, kind: number, seed: number, base: number, height: number, p0: Vec2, ux: number, uz: number, nx: number, nz: number, u0: number, u1: number) {
+const _paint = new THREE.Color();
+function addFacadeDetails(d: FacadeDetails, kind: number, seed: number, base: number, height: number, p0: Vec2, ux: number, uz: number, nx: number, nz: number, u0: number, u1: number, paint: THREE.Color) {
   const bayW = BAY_W[kind];
+  // Sunshades are cast with the slab: the wall colour, a touch lighter and greyer.
+  const shade = _paint.copy(paint).lerp(new THREE.Color(0.62, 0.6, 0.56), 0.25).clone();
+  // A street-facing house wall often has balconies on the upper floors (one in a few bays).
+  const balconyWall = (kind === 0 || kind === 1 || kind === 4) && fhJs(Math.floor(u0), 11, seed) < 0.45;
   const floors = Math.floor((height - 0.3) / 3.1);
   _q.setFromAxisAngle(_up, Math.atan2(nx, nz));
   for (let bay = Math.ceil(u0 / bayW); (bay + 1) * bayW <= u1; bay++) {
@@ -668,13 +718,27 @@ function addFacadeDetails(d: FacadeDetails, kind: number, seed: number, base: nu
         if (bay % 2 === 0 && lv > 0 && d.balcony.length < 14000) {
           const x = p0.x + ux * along + nx * 0.62, z = p0.z + uz * along + nz * 0.62;
           d.balcony.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin, z), _q, new THREE.Vector3(bayW * 0.92, 1, 1)));
+          d.balcCol.push(shade);
         }
         if (pick < 0.12 && d.ac.length < 16000) {
           const off = (pick < 0.06 ? 0.32 : -0.32) * bayW;
           const x = p0.x + ux * (along + off) + nx * 0.18, z = p0.z + uz * (along + off) + nz * 0.18;
           d.ac.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + 0.25, z), _q, new THREE.Vector3(1, 1, 1)));
         }
-      } else if (pick < 0.16 && d.ac.length < 16000) {
+      } else {
+        const balc = balconyWall && lv > 0 && fhJs(bay, lv + 40, seed) < 0.35 && d.balcony.length < 24000;
+        if (balc) {
+          const x = p0.x + ux * along + nx * 0.62, z = p0.z + uz * along + nz * 0.62;
+          d.balcony.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin, z), _q, new THREE.Vector3(bayW * 0.92, 1, 1)));
+          d.balcCol.push(shade);
+        } else if (d.chajja.length < 70000) {
+          // Chajja: a thin slab over the window, sticking out ~45 cm.
+          const x = p0.x + ux * along + nx * 0.22, z = p0.z + uz * along + nz * 0.22;
+          d.chajja.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + 0.84 * 3.1 - 0.02, z), _q, new THREE.Vector3(bayW * 0.62, 1, 1)));
+          d.chajjaCol.push(shade);
+        }
+      }
+      if (kind !== 2 && pick < 0.16 && d.ac.length < 16000) {
         // Split-AC outdoor unit under the window, or a window unit set into its lower half.
         const x = p0.x + ux * along + nx * 0.18, z = p0.z + uz * along + nz * 0.18;
         d.ac.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + (pick < 0.09 ? 0.2 : 1.0), z), _q, new THREE.Vector3(1, 1, 1)));
@@ -702,7 +766,7 @@ function buildBuildings(scene: THREE.Scene, physics: Physics) {
   const color = new THREE.Color();
   const tanks: THREE.Matrix4[] = [];
   const stairs: THREE.Matrix4[] = [];
-  const details: FacadeDetails = { ac: [], balcony: [] };
+  const details: FacadeDetails = { ac: [], balcony: [], balcCol: [], chajja: [], chajjaCol: [] };
   const m4 = new THREE.Matrix4();
   for (const b of BUILDINGS) {
     if (b.cleared || b.generated) continue;
@@ -794,8 +858,15 @@ function buildFacadeDetails(scene: THREE.Scene, d: FacadeDetails) {
   const wall = new THREE.BoxGeometry(1, 0.85, 0.1).translate(0, 0.58, 0.56);
   const rail = new THREE.BoxGeometry(1, 0.05, 0.06).translate(0, 1.08, 0.56);
   const balGeo = mergeGeometries([slab, wall, rail])!;
-  const bal = new THREE.InstancedMesh(balGeo, new THREE.MeshStandardMaterial({ color: 0xe4ddd0, roughness: 0.9 }), d.balcony.length);
-  d.balcony.forEach((m, i) => bal.setMatrixAt(i, m));
+  const bal = new THREE.InstancedMesh(balGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), d.balcony.length);
+  d.balcony.forEach((m, i) => { bal.setMatrixAt(i, m); bal.setColorAt(i, d.balcCol[i]); });
+  // Chajjas: 8 cm slab, 45 cm deep, with a drip edge (a lighter band) at the front.
+  const chGeo = new THREE.BoxGeometry(1, 0.08, 0.45).translate(0, 0, 0.225);
+  const ch = new THREE.InstancedMesh(chGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 }), d.chajja.length);
+  d.chajja.forEach((m, i) => { ch.setMatrixAt(i, m); ch.setColorAt(i, d.chajjaCol[i]); });
+  ch.castShadow = true;
+  ch.receiveShadow = true;
+  scene.add(ch);
   bal.castShadow = true;
   bal.receiveShadow = true;
   scene.add(ac, bal);
@@ -1001,64 +1072,137 @@ function buildLandmarks(scene: THREE.Scene, physics: Physics) {
 // Street lights, trees, power poles, bounds
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Street lights laid out the way Indian municipal lighting actually is:
+ * - Divided arterials (trunk/primary, with a painted central divider): tall double-arm masts on
+ *   the median, one luminaire reaching over each carriageway, every ~35 m.
+ * - Other main roads: single-arm poles at the kerb on the footpath, staggered side to side every
+ *   ~32 m, the arm reaching out over the road (never back over the shops).
+ * - Residential lanes: shorter poles with a short bracket, on one side only, every ~40 m.
+ * Poles keep out of junctions and other roads' carriageways, away from buildings, and never
+ * stand closer than 14 m to another pole. The arm rises slightly and ends in a flat LED head.
+ */
 function buildStreetLights(scene: THREE.Scene, physics: Physics) {
-  const spots: { x: number; z: number; h: number; rot: number }[] = [];
-  for (const w of ROAD_WAYS) {
-    if (w.cls > 5) continue;
-    // Main roads: tall lamps every 34 m; residential lanes: shorter lamps every 46 m.
+  /** One luminaire per arm; a median mast has two arms (rot and rot + PI). */
+  interface Spot { x: number; z: number; h: number; reach: number; arms: number[] }
+  const spots: Spot[] = [];
+  const grid = new Map<number, Spot[]>();
+  const key = (x: number, z: number) => Math.floor(x / 14) * 100003 + Math.floor(z / 14);
+  const tooClose = (x: number, z: number) => {
+    for (let gx = -1; gx <= 1; gx++) for (let gz = -1; gz <= 1; gz++) {
+      for (const o of grid.get(key(x + gx * 14, z + gz * 14)) ?? []) if (Math.hypot(o.x - x, o.z - z) < 14) return true;
+    }
+    return false;
+  };
+  ROAD_WAYS.forEach((w, wi) => {
+    if (w.cls > 5) return;
+    const median = w.cls <= 1;
     const minor = w.cls >= 4;
-    const step = minor ? 46 : 34;
-    const h = minor ? 6 : 8;
-    let carry = 0;
+    const step = median ? 35 : minor ? 40 : 32;
+    const h = median ? 10 : minor ? 6.5 : 8.5;
+    // Lamps sit just behind the kerb (lanes have no footpath: right at the edge).
+    const off = median ? 0 : w.width / 2 + (minor ? 0.45 : 0.9);
+    // Reach over the road: a quarter of a carriageway on the median, ~1.5-2.5 m from the kerb.
+    const reach = median ? Math.min(3.2, Math.max(1.6, w.width / 4 - 0.4)) : minor ? 1.2 : Math.min(2.6, 1.2 + w.width * 0.1);
+    let carry = step * 0.5;
+    let n = 0;
     for (let i = 0; i < w.pts.length - 1; i++) {
       const a = w.pts[i], b = w.pts[i + 1];
       const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz);
       if (len < 1) continue;
       const ux = dx / len, uz = dz / len;
       let d = carry;
-      for (; d < len; d += step) {
-        const side = Math.floor(d / step + i) % 2 ? 1 : -1;
-        const off = w.cls <= 1 ? 0 : w.width / 2 + (minor ? 0.8 : 1.3); // trunk roads: lamps on the median
-        const x = a.x + ux * d - uz * off * side, z = a.z + uz * d + ux * off * side;
-        if (insideBuilding(x, z, 0.5)) continue;
-        spots.push({ x, z, h, rot: Math.atan2(-uz * side, ux * side) + (off === 0 ? Math.PI / 2 : 0) });
+      for (; d < len; d += step, n++) {
+        // Main roads stagger; lanes keep to the left-hand side (the side traffic drives on).
+        let side = median ? 0 : minor ? 1 : n % 2 ? 1 : -1;
+        let lampOff = off;
+        if (median) {
+          // Mapped as two carriageways side by side (traffic uses both, right up to the middle):
+          // no mast in the middle, a kerbside pole on this carriageway's outer edge instead.
+          const twin = parallelTwin(a.x + ux * d, a.z + uz * d, wi, ux, uz, w.width + 14);
+          if (twin !== null) { side = twin > 0 ? -1 : 1; lampOff = w.width / 2 + 0.9; }
+        }
+        const nx = -uz * side, nz = ux * side; // outward from the centreline toward this lamp
+        const x = a.x + ux * d + nx * lampOff, z = a.z + uz * d + nz * lampOff;
+        if (!median && parallelTwin(x, z, wi, ux, uz, 4) !== null) continue; // overlaps a parallel road
+        // Junction and crossing clearance, buildings, other poles.
+        if (onOtherRoad(x, z, wi, side === 0 ? 6 : 3, ux, uz)) continue;
+        if (insideBuilding(x, z, 0.6) || inAirfield(x, z, 4)) continue;
+        if (tooClose(x, z)) continue;
+        // Arms point back over the road: from the lamp toward the centreline (or both ways on a median).
+        const arms = side === 0 ? [Math.atan2(-uz, ux), Math.atan2(uz, -ux)] : [Math.atan2(-nx, -nz)];
+        const sp: Spot = { x, z, h, reach: side === 0 ? reach : Math.min(reach, 2.6), arms };
+        spots.push(sp);
+        const k = key(x, z);
+        let l = grid.get(k);
+        if (!l) grid.set(k, (l = []));
+        l.push(sp);
       }
       carry = d - len;
     }
-  }
-  const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.08, 0.12, 8, 6).translate(0, 4, 0), solid(0x8a8f94, 0.5, 0.6), spots.length);
-  const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff4d6, emissive: 0xffc46b, emissiveIntensity: 0 });
-  const arm = new THREE.InstancedMesh(new THREE.BoxGeometry(0.08, 0.08, 1.6).translate(0, 0, 0.8), solid(0x8a8f94, 0.5, 0.6), spots.length);
-  const head = new THREE.InstancedMesh(new THREE.BoxGeometry(0.4, 0.14, 0.9).translate(0, 0, 1.5), lampMat, spots.length);
+  });
+
+  const metal = solid(0x8d9297, 0.45, 0.7);
+  // Tapered octagonal pole on a concrete plinth (unit height, scaled per lamp).
+  const poleGeo = mergeGeometries([
+    new THREE.CylinderGeometry(0.065, 0.12, 1, 8).translate(0, 0.5, 0),
+    new THREE.CylinderGeometry(0.16, 0.18, 0.06, 8).translate(0, 0.03, 0).scale(1, 1, 1),
+  ])!;
+  const plinthGeo = new THREE.BoxGeometry(0.5, 0.5, 0.5).translate(0, 0.2, 0);
+  // Arm: rises from the pole top in a gentle curve, then runs level to the luminaire (unit reach).
+  const curve = new THREE.CubicBezierCurve3(new THREE.Vector3(0, -0.35, 0), new THREE.Vector3(0, 0.05, 0.12), new THREE.Vector3(0, 0.16, 0.45), new THREE.Vector3(0, 0.18, 1));
+  const armGeo = new THREE.TubeGeometry(curve, 8, 0.04, 5, false);
+  // Flat LED luminaire, tilted 5 degrees up: a housing with a glowing lens underneath.
+  const housingGeo = new THREE.BoxGeometry(0.32, 0.09, 0.72).translate(0, 0.02, 0.3);
+  const lensGeo = new THREE.PlaneGeometry(0.26, 0.6).rotateX(Math.PI / 2).translate(0, -0.026, 0.32);
+  const nArms = spots.reduce((s, p) => s + p.arms.length, 0);
+  const pole = new THREE.InstancedMesh(poleGeo, metal, spots.length);
+  const plinth = new THREE.InstancedMesh(plinthGeo, solid(0xa9a59b, 0.9), spots.length);
+  const arm = new THREE.InstancedMesh(armGeo, metal, nArms);
+  const head = new THREE.InstancedMesh(housingGeo, solid(0x5d6166, 0.5, 0.5), nArms);
+  const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff6e2, emissive: 0xffd9a0, emissiveIntensity: 0, side: THREE.DoubleSide });
+  const lens = new THREE.InstancedMesh(lensGeo, lampMat, nArms);
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
+  const tilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -0.09);
   const up = new THREE.Vector3(0, 1, 0);
   const one = new THREE.Vector3(1, 1, 1);
   // Warm light pools on the ground under each lamp (additive, faded in at night).
   const poolMat = new THREE.MeshBasicMaterial({
-    map: makePoolTexture(), color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
+    map: makePoolTexture(), color: 0xffd7a0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
     depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, fog: false,
   });
-  const pool = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), poolMat, spots.length);
+  const pool = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), poolMat, nArms);
   pool.renderOrder = 2;
+  let ai = 0;
   spots.forEach((s, i) => {
     const gy = terrainHeight(s.x, s.z);
-    m4.compose(new THREE.Vector3(s.x, gy, s.z), q.identity(), new THREE.Vector3(1, s.h / 8, 1));
+    m4.compose(new THREE.Vector3(s.x, gy, s.z), q.identity(), new THREE.Vector3(1, s.h, 1));
     pole.setMatrixAt(i, m4);
-    q.setFromAxisAngle(up, s.rot);
-    m4.compose(new THREE.Vector3(s.x, gy + s.h - 0.1, s.z), q, one);
-    arm.setMatrixAt(i, m4);
-    head.setMatrixAt(i, m4);
-    const r = s.h * 1.9;
-    const hx = s.x + Math.sin(s.rot) * 1.5, hz = s.z + Math.cos(s.rot) * 1.5;
-    m4.compose(new THREE.Vector3(hx, terrainHeight(hx, hz) + 0.04, hz), q.identity(), new THREE.Vector3(r * 2, 1, r * 2));
-    pool.setMatrixAt(i, m4);
+    m4.compose(new THREE.Vector3(s.x, gy - 0.05, s.z), q.identity(), one);
+    plinth.setMatrixAt(i, m4);
+    for (const rot of s.arms) {
+      q.setFromAxisAngle(up, rot);
+      m4.compose(new THREE.Vector3(s.x, gy + s.h, s.z), q, new THREE.Vector3(1, 1, s.reach));
+      arm.setMatrixAt(ai, m4);
+      // Luminaire at the arm's end.
+      const ex = s.x + Math.sin(rot) * s.reach, ez = s.z + Math.cos(rot) * s.reach;
+      m4.compose(new THREE.Vector3(ex, gy + s.h + 0.18, ez), q.clone().multiply(tilt), one);
+      head.setMatrixAt(ai, m4);
+      lens.setMatrixAt(ai, m4);
+      const r = s.h * 1.8;
+      const px = ex + Math.sin(rot) * 0.3, pz = ez + Math.cos(rot) * 0.3;
+      m4.compose(new THREE.Vector3(px, terrainHeight(px, pz) + 0.04, pz), q.identity(), new THREE.Vector3(r * 2, 1, r * 2));
+      pool.setMatrixAt(ai, m4);
+      ai++;
+    }
   });
-  pole.castShadow = true;
+  pole.castShadow = arm.castShadow = head.castShadow = true;
+  plinth.receiveShadow = true;
   pool.visible = false;
   // Solid poles: thin static colliders so cars and people can't pass through them.
   for (const sp of spots) physics.addStaticBox(sp.x, terrainHeight(sp.x, sp.z) + sp.h / 2, sp.z, 0.14, sp.h / 2, 0.14);
-  scene.add(pole, arm, head, pool);
+  scene.add(pole, plinth, arm, head, lens, pool);
   return { lampMat, poolMat, pool };
 }
 

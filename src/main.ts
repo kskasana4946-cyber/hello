@@ -1,4 +1,5 @@
 import './style.css';
+import * as THREE from 'three';
 import { Game } from './core/Game';
 
 const statusEl = document.getElementById('boot-status')!;
@@ -19,7 +20,8 @@ async function boot() {
     setTimeout(() => bootEl.remove(), 600);
     game.start();
     if (new URLSearchParams(location.search).has('qa') || import.meta.env.DEV) {
-      (window as unknown as { __harborVale: Game }).__harborVale = game;
+      (window as unknown as { __harborVale: Game; __THREE: typeof THREE }).__harborVale = game;
+      (window as unknown as { __THREE: typeof THREE }).__THREE = THREE; // for QA profiling scripts
     }
   } catch (err) {
     console.error(err);

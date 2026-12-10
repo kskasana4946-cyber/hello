@@ -200,3 +200,12 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border-radius: 
 .codes-list { width: 100%; border-collapse: collapse; font-size: 13px; }
 .codes-list td { padding: 4px 6px; border-bottom: 1px solid rgba(255,255,255,.08); }
 .codes-list td:first-child { font-family: ui-monospace, monospace; color: #f2b544; font-weight: 700; }
+
+/* Cheats menu: a scrolling list of every cheat. */
+.menu-cheats .menu-list { max-height: 62vh; overflow-y: auto; max-width: 520px; padding-right: 6px; }
+.menu-cheats .menu-item { font-size: 16px; padding: 9px 14px; }
+.cheat-status { color: #f2b544; min-height: 1.4em; }
+.cheat-pick { display: flex; flex-direction: column; gap: 3px; max-height: 300px; overflow-y: auto; }
+.cheat-pick button { text-align: left; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); color: #f4efe3; border-radius: 6px; padding: 5px 9px; font: 13px system-ui, sans-serif; cursor: pointer; }
+.cheat-pick button b { font-family: ui-monospace, monospace; color: #f2b544; margin-right: 8px; }
+.cheat-pick button.sel, .cheat-pick button:hover { background: rgba(242,181,68,.22); border-color: rgba(242,181,68,.6); }
