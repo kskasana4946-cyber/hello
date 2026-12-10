@@ -3,6 +3,7 @@ import { clamp, lerp } from '../core/math';
 import { LAYER_MOVING, type JoltModule, type Physics } from '../physics/Physics';
 import { buildCarModel, type CarShape, type CarVisual } from './CarModel';
 import { detailShape } from './DetailCar';
+import type { Vehicle } from './Vehicle';
 
 export type CarKind = 'courier' | 'sedan' | 'police' | 'van' | 'coupe' | 'hatch' | 'auto' | 'erick' | 'truck' | 'bus' | 'tractor';
 
@@ -38,6 +39,10 @@ export const CAR_SPECS: Record<CarKind, Omit<CarSpec, 'color'>> = {
 type J = JoltModule;
 
 const CONTACT_GEO = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+/** A soft contact-shadow pad (1 x 1 m; scale it to the vehicle). */
+export function makeContactPad() {
+  return new THREE.Mesh(CONTACT_GEO, contactMaterial());
+}
 let contactMat: THREE.MeshBasicMaterial | null = null;
 /** Shared soft rounded-rectangle shadow texture for car contact shadows. */
 function contactMaterial() {
@@ -70,7 +75,8 @@ function contactMaterial() {
  * speed-sensitive steering, a soft speed limiter, aero drag, downforce and an auto brake when
  * the driver asks to reverse while still rolling forward.
  */
-export class Car {
+export class Car implements Vehicle {
+  readonly kind = 'car' as const;
   readonly spec: CarSpec;
   readonly visual: CarVisual;
   readonly body: InstanceType<J['Body']>;

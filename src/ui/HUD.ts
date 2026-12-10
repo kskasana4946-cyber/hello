@@ -15,6 +15,8 @@ export interface HudState {
   searching: boolean;
   health: number;
   stamina: number;
+  /** Jetpack fuel 0..100, or null when Mara has no jetpack on foot. */
+  jet: number | null;
   vehicle: { speedKmh: number; gear: number; health: number; name: string } | null;
   clock: string;
   weather: string;
@@ -41,6 +43,8 @@ export class HUD {
   private clockEl: HTMLDivElement;
   private healthFill: HTMLDivElement;
   private staminaFill: HTMLDivElement;
+  private jetWrap: HTMLDivElement;
+  private jetFill: HTMLDivElement;
   private vehHealthWrap: HTMLDivElement;
   private vehHealthFill: HTMLDivElement;
   private speedo: HTMLDivElement;
@@ -90,6 +94,9 @@ export class HUD {
     this.healthFill = el('div', 'bar-fill', hb);
     const sb = el('div', 'bar bar-stamina', bars, '<span class="bar-label">ST</span>');
     this.staminaFill = el('div', 'bar-fill', sb);
+    this.jetWrap = el('div', 'bar bar-jet hidden', bars, '<span class="bar-label">JET</span>');
+    this.jetFill = el('div', 'bar-fill', this.jetWrap);
+    this.jetFill.style.background = 'linear-gradient(90deg,#ff9a3c,#ffd27a)';
     this.vehHealthWrap = el('div', 'bar bar-vehicle hidden', bars, '<span class="bar-label">CAR</span>');
     this.vehHealthFill = el('div', 'bar-fill', this.vehHealthWrap);
 
@@ -188,6 +195,8 @@ export class HUD {
     this.healthFill.style.width = `${s.health}%`;
     this.healthFill.classList.toggle('low', s.health < 30);
     this.staminaFill.style.width = `${s.stamina}%`;
+    this.jetWrap.classList.toggle('hidden', s.jet === null);
+    if (s.jet !== null) this.jetFill.style.width = `${s.jet}%`;
     this.vehHealthWrap.classList.toggle('hidden', !s.vehicle);
     this.speedo.classList.toggle('hidden', !s.vehicle);
     if (s.vehicle) {

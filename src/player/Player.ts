@@ -30,6 +30,12 @@ export class Player {
   indoor = false;
   waterTime = 0;
   carrying = false;
+  /** Jetpack: fitted, fuel (0..100) and the flame level for the model and effects. */
+  hasJetpack = true;
+  jetFuel = 100;
+  jetFlame = 0;
+  /** True while the jetpack is firing this frame. */
+  jetting = false;
   /** Last position that was safe ground (not water), for respawning after a swim. */
   readonly lastSafe = new THREE.Vector3();
   private safeTimer = 0;
@@ -109,7 +115,7 @@ export class Player {
    * @param moveX,moveY  stick input, camera relative
    * @param camYaw       camera yaw (radians)
    */
-  update(dt: number, moveX: number, moveY: number, camYaw: number, wantSprint: boolean, wantJump: boolean) {
+  update(dt: number, moveX: number, moveY: number, camYaw: number, wantSprint: boolean, wantJump: boolean, wantJet = false) {
     const inWater = (this.inWater = !this.indoor && this.position.y < SEA_LEVEL - 0.9);
     this.waterTime = inWater ? this.waterTime + dt : 0;
     const P = this.P;
@@ -138,7 +144,11 @@ export class Player {
     const sin = Math.sin(camYaw), cos = Math.cos(camYaw);
     // Camera looks along -Z rotated by yaw; "forward" on the stick moves away from the camera.
     const fx = -sin, fz = -cos, rx = cos, rz = -sin;
-    const speed = inWater ? 2.2 : this.sprinting ? 8.2 : 5.0;
+    // Jetpack: after a quarter-second in the air, holding jump fires it (climb and hover), sprint boosts.
+    const airtime = this.coyote < -0.25 && !this.grounded && !inWater && !this.indoor;
+    this.jetting = this.hasJetpack && wantJet && airtime && this.jetFuel > 0 && this.knockdown <= 0 && this.position.y < 300;
+    let speed = inWater ? 2.2 : this.sprinting ? 8.2 : 5.0;
+    if (this.jetting && wantSprint && moving) speed = 13;
     // Analog sticks walk slowly at small deflection; keys give full speed.
     this.desired.set(fx * moveY + rx * moveX, 0, fz * moveY + rz * moveX);
     if (this.desired.lengthSq() > 1) this.desired.normalize();
@@ -155,6 +165,15 @@ export class Player {
       this.character.UpdateGroundVelocity();
       const gv = this.character.GetGroundVelocity();
       if (this.velocity.y < gv.GetY()) this.velocity.y = gv.GetY();
+    }
+    if (this.jetting) {
+      // Climb towards 8.5 m/s against gravity, and burn fuel (faster when boosting).
+      this.velocity.y += (8.5 - this.velocity.y) * Math.min(1, dt * 4);
+      this.jetFuel = Math.max(0, this.jetFuel - (speed > 9 ? 20 : 12) * dt);
+      this.jetFlame += (1 - this.jetFlame) * Math.min(1, dt * 10);
+    } else {
+      this.jetFlame += (0 - this.jetFlame) * Math.min(1, dt * 8);
+      if (this.grounded) this.jetFuel = Math.min(100, this.jetFuel + 30 * dt);
     }
     if (inWater) {
       // Float with the head above the surface.
@@ -206,6 +225,7 @@ export class Player {
     this.model.grounded = nowGrounded || inWater;
     this.model.down += ((this.knockdown > 0 ? 1 : 0) - this.model.down) * damp(10, dt);
     this.model.setCarrying(this.carrying);
+    this.model.setJetpack(this.hasJetpack, this.jetFlame);
     this.model.update(dt);
     this.syncModel();
     this.model.lateUpdate(dt);

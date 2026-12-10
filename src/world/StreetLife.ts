@@ -1,3 +1,4 @@
+import { inAirfield } from './AirstripLayout';
 import * as THREE from 'three';
 import { pbr, pbrUniforms, pbrDecl, PBR_GLSL } from './pbr';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -422,7 +423,7 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
   let shopCount = 0;
 
   const free = (x: number, z: number, roadMargin: number) =>
-    !insideBuilding(x, z, 0.35) && !onRoad(x, z, roadMargin) && Math.abs(terrainHeight(x, z)) < 0.3 && Math.max(Math.abs(x), Math.abs(z)) < PLAY_HALF - 60;
+    !insideBuilding(x, z, 0.35) && !onRoad(x, z, roadMargin) && Math.abs(terrainHeight(x, z)) < 0.3 && Math.max(Math.abs(x), Math.abs(z)) < PLAY_HALF - 60 && !inAirfield(x, z, 6);
   const nearLocation = (x: number, z: number) => locs.some((l) => Math.hypot(l.x - x, l.z - z) < (l.clear ?? 0) + 12);
 
   for (const w of ROAD_WAYS) {

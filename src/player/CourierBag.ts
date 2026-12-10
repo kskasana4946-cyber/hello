@@ -156,6 +156,10 @@ export class CourierBag {
   readonly mount = new THREE.Group();
   /** The swinging box (child of the pivot), for colliders. */
   readonly box = new THREE.Group();
+  /** A jetpack that takes the bag's place on the same straps (hidden until fitted). */
+  readonly jet = new THREE.Group();
+  private jetFlames: THREE.Mesh[] = [];
+  private jetFlameMat = new THREE.MeshBasicMaterial({ color: 0xffa640, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
   readonly half = new THREE.Vector3(W / 2, H / 2 + 0.01, D / 2);
   private pivot = new THREE.Group();
   /** Swings about the strap line at the top of the bag. */
@@ -222,6 +226,7 @@ export class CourierBag {
     this.hang = -(0.42 * H + 0.02);
     this.box.position.set(0, this.hang, -D / 2);
     this.swing.add(this.box);
+    this.buildJet();
 
     const mesh = (g: THREE.BufferGeometry, m: THREE.Material, cast = true) => {
       const o = new THREE.Mesh(g, m);
@@ -296,6 +301,51 @@ export class CourierBag {
   /** The box as a collider for hair and cloth. */
   get collider() {
     return { obj: this.box, centre: new THREE.Vector3(0, 0, 0), half: this.half };
+  }
+
+  /** Fit the jetpack in place of the bag, or take it off again. */
+  setJetpack(on: boolean) {
+    this.box.visible = !on;
+    this.jet.visible = on;
+  }
+
+  /** Thruster flame, 0 (off) to 1 (full boost). */
+  setFlame(level: number) {
+    this.jetFlameMat.opacity = Math.min(1, level) * 0.9;
+    const s = 0.55 + 0.6 * level + Math.random() * 0.12 * level;
+    for (const f of this.jetFlames) f.scale.set(1 + 0.25 * level, s, 1 + 0.25 * level);
+    this.jetFlameMat.visible = level > 0.01;
+  }
+
+  private buildJet() {
+    // Two steel tanks on a black frame, with a nozzle and a flame cone under each.
+    const tank = new THREE.MeshStandardMaterial({ color: 0xc9ced3, roughness: 0.35, metalness: 0.7 });
+    const frame = new THREE.MeshStandardMaterial({ color: 0x1d2024, roughness: 0.6, metalness: 0.3 });
+    const body = new THREE.Group();
+    for (const x of [-0.085, 0.085]) {
+      const t = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.34, 14), tank);
+      t.position.set(x, 0, 0.02);
+      t.castShadow = true;
+      body.add(t);
+      const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.07, 10), frame);
+      nozzle.position.set(x, -0.205, 0.02);
+      body.add(nozzle);
+      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.3, 12, 1, true).translate(0, -0.15, 0), this.jetFlameMat);
+      flame.position.set(x, -0.24, 0.02);
+      this.jetFlames.push(flame);
+      body.add(flame);
+    }
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.4, 0.05), frame);
+    plate.position.set(0, 0, -0.01);
+    plate.castShadow = true;
+    body.add(plate);
+    const valve = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.06), frame);
+    valve.position.set(0, 0.2, 0.03);
+    body.add(valve);
+    this.jet.add(body);
+    this.jet.position.copy(this.box.position);
+    this.jet.visible = false;
+    this.swing.add(this.jet);
   }
 
   /** Sway on the straps, from the acceleration of the bag's mount. Call after the body is posed. */

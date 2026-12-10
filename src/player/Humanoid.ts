@@ -278,6 +278,13 @@ export class Humanoid {
     this.actions.idle.setEffectiveWeight(1);
   }
 
+  /** Jetpack on her back (in place of the courier bag) and its flame, 0..1. */
+  setJetpack(on: boolean, flame: number) {
+    if (!this.courier) return;
+    if (this.courier.jet.visible !== on) this.courier.setJetpack(on);
+    if (on) this.courier.setFlame(flame);
+  }
+
   setCarrying(on: boolean) {
     if (on && !this.carry) {
       this.carry = new THREE.Mesh(CARRY_GEO, CARRY_MAT);

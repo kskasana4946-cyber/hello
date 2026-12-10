@@ -3,7 +3,7 @@ import { PoliceForce } from '../ai/Police';
 import { Pedestrians } from '../ai/Pedestrians';
 import { StreetTraffic } from '../ai/StreetTraffic';
 import { RoadGraph } from '../ai/RoadGraph';
-import { ALL_KINDS, KindPicker, VehicleManager, type ManagedCar } from '../ai/Traffic';
+import { ALL_KINDS, KindPicker, VehicleManager, type ManagedCar, type ManagedRoadCar } from '../ai/Traffic';
 import { Driver } from '../ai/Driver';
 import { AudioEngine } from '../audio/AudioEngine';
 import { CameraRig } from '../camera/CameraRig';
@@ -34,6 +34,9 @@ import { HUD } from '../ui/HUD';
 import { Menus, type Settings } from '../ui/Menus';
 import { Phone, type PhoneHost } from '../ui/Phone';
 import { CAR_SPECS, type CarKind } from '../vehicles/Car';
+import { Plane } from '../vehicles/Plane';
+import { PLANE_LIVERIES } from '../vehicles/PlaneModel';
+import { PLANE_STANDS, STAND_HEADING, stripPoint } from '../world/AirstripLayout';
 import { buildCity, worldUniforms, type CityHandles } from '../world/CityBuilder';
 import { LOCATIONS, PLAYER_START, SEA_LEVEL, insideBuilding, isWater, onRoad, terrainHeight } from '../world/CityLayout';
 import { Environment } from '../world/Environment';
@@ -116,7 +119,7 @@ export class Game implements StoryHost {
   readonly cheatFlags: Record<CheatFlag, boolean> = { moonJump: false, emptyStreets: false, rushHour: false, turbo: false };
   /** Car the player is driving, if any. */
   driving: ManagedCar | null = null;
-  private storyCars = new Map<string, ManagedCar>();
+  private storyCars = new Map<string, ManagedRoadCar>();
   private carMarkerTag: string | null = null;
   private objectivePos: { x: number; z: number } | null = null;
   /** The story's marker as given (it may be inside a building). */
@@ -430,6 +433,37 @@ export class Game implements StoryHost {
     if (this.input.lastDevice !== 'touch') this.hud.toast('Click the game view to control the camera with the mouse', 'info');
   }
 
+  /** The club's planes, parked on their stands (spawned once per world). */
+  private ensurePlanes() {
+    if (this.vehicles.planes().length) return;
+    PLANE_STANDS.forEach((st, i) => {
+      const p = stripPoint(st.along, st.across);
+      const pos = new THREE.Vector3(p.x, this.groundY(p.x, p.z) + 1.27, p.z);
+      this.vehicles.spawnPlane(PLANE_LIVERIES[i % PLANE_LIVERIES.length], pos, STAND_HEADING);
+    });
+  }
+
+  /** Flight controls: the throttle lever moves with W and S, the stick and rudder fly the aircraft. */
+  private flyPlane(pl: Plane, input: Input, dt: number, locked: boolean) {
+    if (locked || pl.dead) {
+      pl.pitchIn = pl.rollIn = pl.yawIn = 0;
+      pl.brake = 1;
+      pl.handbrake = 1;
+      pl.steer = 0;
+      if (pl.dead && this.driving) this.exitVehicle(true);
+      return;
+    }
+    pl.throttle = clamp(pl.throttle + ((input.throttle ? 1 : 0) - (input.brake ? 1 : 0)) * 0.55 * dt, 0, 1);
+    pl.pitchIn = input.flightPitch;
+    pl.rollIn = input.flightRoll;
+    pl.yawIn = input.flightYaw;
+    pl.steer = 0;
+    // On the ground, S with the lever at idle brakes the wheels.
+    pl.brake = pl.onGround && input.brake && pl.throttle <= 0.001 ? 1 : 0;
+    pl.handbrake = input.isDown('handbrake') ? 1 : 0;
+    if (input.pressed('interact')) this.exitVehicle();
+  }
+
   private resetWorld() {
     if (this.driving) this.exitVehicle(true);
     this.police.despawnAll();
@@ -443,6 +477,7 @@ export class Game implements StoryHost {
     this.player.health = 100;
     this.player.stamina = 100;
     this.player.carrying = false;
+    this.ensurePlanes();
   }
 
   newGame() {
@@ -559,12 +594,14 @@ export class Game implements StoryHost {
     else if (m.role === 'traffic') this.hud.toast('Nobody saw that.', 'info');
     if (m.driver) m.driver = null;
     // The previous non-story car the player left behind may now be cleaned up.
-    for (const other of this.vehicles.cars) if (other.role === 'player' && other !== m && !this.isStoryCar(other)) other.role = 'traffic';
+    for (const other of this.vehicles.cars) if (other.role === 'player' && other !== m && !this.isStoryCar(other) && !(other.car instanceof Plane)) other.role = 'traffic';
     // A stolen cruiser stops being a police unit (otherwise it would chase / arrest its own driver).
-    m.role = this.isStoryCar(m) ? 'parked' : 'player';
+    const plane = car instanceof Plane;
+    m.role = plane || this.isStoryCar(m) ? 'parked' : 'player';
     car.sirenOn = false;
     car.occupied = true;
     car.isPlayerCar = true;
+    if (car instanceof Plane) car.setEngine(true);
     this.driving = m;
     this.player.visible = false;
     this.player.park();
@@ -583,7 +620,15 @@ export class Game implements StoryHost {
     const m = this.driving;
     if (!m) return;
     const car = m.car;
-    if (!force && Math.abs(car.speed) > 9) {
+    if (car instanceof Plane) {
+      // Out of the cockpit only once it is down and stopped.
+      if (!force && !(car.onGround && Math.abs(car.speed) < 3)) {
+        this.hud.toast('Land and stop first', 'info');
+        return;
+      }
+      car.setEngine(false);
+      car.pitchIn = car.rollIn = car.yawIn = 0;
+    } else if (!force && Math.abs(car.speed) > 9) {
       this.hud.toast('Slow down to get out', 'info');
       return;
     }
@@ -1129,7 +1174,12 @@ export class Game implements StoryHost {
 
     // Player control.
     let prompt: string | null = null;
-    if (this.driving) {
+    if (this.driving && this.driving.car instanceof Plane) {
+      const pl = this.driving.car;
+      this.flyPlane(pl, input, dt, locked);
+      this.hornOn = false;
+      if (!locked) prompt = pl.stalled ? 'STALL: ease the stick forward' : pl.pullUp ? 'PULL UP' : pl.boundary ? 'Edge of the map: turning back' : null;
+    } else if (this.driving) {
       const car = this.driving.car;
       if (locked) {
         car.throttle = 0; car.brake = 1; car.steer = 0; car.handbrake = 1;
@@ -1155,7 +1205,7 @@ export class Game implements StoryHost {
       const wasGrounded = this.player.grounded;
       const fallSpeed = -this.player.velocity.y;
       const jumpPressed = !locked && input.pressed('jump');
-      this.player.update(dt, mx, my, this.rig.lookYaw, !locked && input.isDown('sprint'), jumpPressed);
+      this.player.update(dt, mx, my, this.rig.lookYaw, !locked && input.isDown('sprint'), jumpPressed, !locked && input.isDown('jump'));
       this.footstepSounds(dt, wasGrounded, fallSpeed, jumpPressed);
       if (!locked) {
         if (this.runner.interactPrompt) {
@@ -1200,7 +1250,8 @@ export class Game implements StoryHost {
     camFwd.normalize();
     this.vehicles.updateTraffic(dt, focus, camFwd);
     // Street traffic (scooters, autos, buses, trucks) moves first; the physics cars then treat it as obstacles.
-    const cars = this.vehicles.cars.map((m) => m.car);
+    // Aircraft in the air are not road traffic: they are not run down or steered round.
+    const cars = this.vehicles.cars.filter((m) => !(m.car instanceof Plane) || m.car.onGround).map((m) => m.car);
     this.flow.hour = this.env.hour;
     this.flow.update(dt, focus, camFwd, cars, this.peds.crossing, this.driving ? null : this.player);
     this.audio.hornsAt(this.flow.hornEvents);
@@ -1302,6 +1353,7 @@ export class Game implements StoryHost {
     const pxPerRad = this.renderer.domElement.height / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
     cullInstanceCells(this.camera.position, this.graphics.settings.drawDistance, pxPerRad, clutterPixels(this.graphics.settings));
     this.env.update(dt, focus, this.camera);
+    this.city.airfield.update(dt, this.env.night, this.env.rain, this.camera.position, performance.now() / 1000);
     this.graphics.setNight(this.env.night);
     this.markers.update(dt, this.camera.position);
     this.updateHeadlight();
@@ -1383,7 +1435,8 @@ export class Game implements StoryHost {
       searching: this.wanted.searching,
       health: this.player.health,
       stamina: this.player.stamina,
-      vehicle: car ? { speedKmh: Math.abs(car.speed) * 3.6, gear: car.speed < -0.5 ? -1 : car.gear, health: car.health, name: car.spec.name } : null,
+      jet: this.driving || !this.player.hasJetpack ? null : this.player.jetFuel,
+      vehicle: car ? { speedKmh: Math.abs(car.speed) * 3.6, gear: car.speed < -0.5 ? -1 : car.gear, health: car.health, name: car instanceof Plane ? `${car.spec.name} · ${Math.max(0, Math.round(car.altitude))} m` : car.spec.name } : null,
       clock: this.env.clockText,
       weather: this.env.weather,
       bust: this.police.bustProgress,
@@ -1741,6 +1794,15 @@ export class Game implements StoryHost {
     return this.cheatHost().spawnCar(kind as 'random');
   }
   /** QA: put Mara behind the wheel of the nearest parked vehicle. */
+  /** QA: put the player into the nearest aircraft, engine running. */
+  debugFlyNearestPlane() {
+    this.ensurePlanes();
+    const p = this.playerPos();
+    const m = this.vehicles.planes().sort((a, b) => a.car.position.distanceTo(p) - b.car.position.distanceTo(p))[0];
+    if (m) this.enterVehicle(m);
+    return m?.car.spec.name;
+  }
+
   debugDriveNearest() {
     const p = this.playerPos();
     const m = this.vehicles.cars.filter((c) => c.role === 'parked').sort((a, b) => a.car.position.distanceTo(p) - b.car.position.distanceTo(p))[0];

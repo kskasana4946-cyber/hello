@@ -11,6 +11,8 @@ import {
   type Building, type Location, type RoadWay, type Vec2,
 } from './CityLayout';
 import { makeGrassTexture, makeKerbTexture, makeRoadTexture, makeSignTexture, type RoadTextureKind } from './textures';
+import { buildAirstrip } from './Airstrip';
+import { inAirfield } from './AirstripLayout';
 
 /** Uniforms shared by materials that react to time of day / weather. */
 export const worldUniforms = {
@@ -27,6 +29,8 @@ export interface CityHandles {
   lighthouseBeam: THREE.Object3D;
   /** Roadside shop rows, carts and the spots where people stand around them. */
   street: StreetLifeHandles;
+  /** The airstrip's own per-frame lights (night, PAPI, windsock). */
+  airfield: { update(dt: number, night: number, rain: number, viewer: THREE.Vector3, time: number): void };
 }
 
 const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
@@ -1135,6 +1139,10 @@ function buildTrees(scene: THREE.Scene, physics: Physics) {
     if (onRoad(x, z, 3) || insideBuilding(x, z, 2.5)) continue;
     spots.push({ x, z, s: 0.7 + r() * 0.8, kind: r() < 0.55 ? 0 : r() < 0.8 ? 1 : 2 });
   }
+  // Nothing grows on the airfield.
+  const clearSpots = spots.filter((t) => !inAirfield(t.x, t.z, 4));
+  spots.length = 0;
+  spots.push(...clearSpots);
   // Solid trunks: cars stop against them (one static compound per 200 m cell).
   physics.addStaticCylinders(spots.map((t) => ({ x: t.x, y: terrainHeight(t.x, t.z) - 0.1 + 1.7 * t.s, z: t.z, halfHeight: 1.7 * t.s, radius: 0.26 * t.s })));
   const trunkGeo = new THREE.CylinderGeometry(0.18, 0.32, 3.4, 5).translate(0, 1.7, 0);
@@ -1276,6 +1284,9 @@ function buildScrub(scene: THREE.Scene) {
     if (onRoad(x, z, 1.5) || insideBuilding(x, z, 1.2)) continue;
     spots.push({ x, z, s: 0.45 + r() * 0.85 });
   }
+  const scrubSpots = spots.filter((t) => !inAirfield(t.x, t.z, 4));
+  spots.length = 0;
+  spots.push(...scrubSpots);
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, map: makeLeafTexture(), alphaTest: 0.45, side: THREE.DoubleSide });
   const geos = [0, 1].map((k) => leafCrown(new THREE.Vector3(1.05 + k * 0.25, 0.55 + k * 0.1, 0.95), 0.42, 6 + k, 0.55, 600 + k, 0));
   const m4 = new THREE.Matrix4();
@@ -1357,7 +1368,19 @@ function buildBounds(physics: Physics) {
   physics.addStaticBox(L + 5, 60, 0, 5, 120, L + 10);
 }
 
-export function buildCity(scene: THREE.Scene, physics: Physics): CityHandles {
+/** The flying club: asphalt and concrete on the same PBR scans as the roads, then the airstrip itself. */
+function buildAirfield(scene: THREE.Scene, physics: Physics) {
+  const asphalt = roadMaterial('junction', -4);
+  asphalt.map!.wrapS = asphalt.map!.wrapT = THREE.RepeatWrapping;
+  surfacePBR(asphalt, 'road');
+  const concrete = roadMaterial('lane', -4);
+  concrete.map!.wrapS = concrete.map!.wrapT = THREE.RepeatWrapping;
+  surfacePBR(concrete, 'road');
+  const grass = new THREE.MeshStandardMaterial({ map: makeGrassTexture(), roughness: 1, polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -0.5 });
+  return buildAirstrip(scene, physics, { asphalt, concrete, grass });
+}
+
+export function buildCity(scene: THREE.Scene, physics: Physics) {
   const roadMaterials = buildRoads(scene);
   buildAreas(scene);
   buildBuildings(scene, physics);
@@ -1368,7 +1391,8 @@ export function buildCity(scene: THREE.Scene, physics: Physics): CityHandles {
   buildScrub(scene);
   buildPowerLines(scene, physics);
   buildBounds(physics);
+  const airfield = buildAirfield(scene, physics);
   // Per-cell frustum culling for the city-wide instanced meshes (see chunkInstances).
   chunkInstances(scene);
-  return { roadMaterials, lampMaterial: lights.lampMat, lampPools: lights.pool, lighthouseBeam: new THREE.Object3D(), street };
+  return { roadMaterials, lampMaterial: lights.lampMat, lampPools: lights.pool, lighthouseBeam: new THREE.Object3D(), street, airfield };
 }

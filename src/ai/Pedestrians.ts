@@ -8,7 +8,7 @@ import { stolesOf } from '../player/Cloth';
 import { randomPersona, type Persona } from '../player/Persona';
 import { ROADS, onRoad, roadsNear, terrainHeight, type RoadSegment, type Vec2 } from '../world/CityLayout';
 import type { StreetLifeHandles, StreetSpot } from '../world/StreetLife';
-import type { Car } from '../vehicles/Car';
+import type { Vehicle } from '../vehicles/Vehicle';
 import { uploadRange } from '../render/instanceUpload';
 
 /**
@@ -639,7 +639,7 @@ export class Pedestrians {
     }
   }
 
-  update(dt: number, focus: THREE.Vector3, cars: Car[], onHit: (car: Car, speed: number) => void, camFwd: THREE.Vector3 | null = null) {
+  update(dt: number, focus: THREE.Vector3, cars: Vehicle[], onHit: (car: Vehicle, speed: number) => void, camFwd: THREE.Vector3 | null = null) {
     this.uTime.value += dt;
     // Once every crowd look has streamed in, re-dress everyone not shown up close.
     if (!this.crowdOn && crowdSettled() && crowdReady().length) {

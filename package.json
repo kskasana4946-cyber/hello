@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "qa": "node tests/qa/smoke.mjs",
+    "qa:flight": "node tests/qa/flight.mjs",
     "qa:ch2": "node tests/qa/chapter2.mjs",
     "qa:ch3": "node tests/qa/chapter3.mjs"
   },

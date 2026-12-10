@@ -4,7 +4,7 @@ import { rng, wrapAngle } from '../core/math';
 import { LAYER_MOVING, type Physics } from '../physics/Physics';
 import { DRIVE_SIDE, roadsNear, terrainHeight, type RoadSegment } from '../world/CityLayout';
 import type { StreetLifeHandles } from '../world/StreetLife';
-import type { Car } from '../vehicles/Car';
+import type { Vehicle } from '../vehicles/Vehicle';
 import { segmentsAt } from './Pedestrians';
 import { vp, scooterDetail, motorcycleDetail, autoDetail, erickDetail, hatchDetail, busDetail, truckDetail, tractorDetail } from './flowModels';
 import { uploadRange } from '../render/instanceUpload';
@@ -677,7 +677,7 @@ export class StreetTraffic {
   }
 
   /** Everything the flow vehicles should not drive into. */
-  update(dt: number, focus: THREE.Vector3, camFwd: THREE.Vector3 | null, cars: Car[], others: FlowObstacle[], player: { position: THREE.Vector3 } | null) {
+  update(dt: number, focus: THREE.Vector3, camFwd: THREE.Vector3 | null, cars: Vehicle[], others: FlowObstacle[], player: { position: THREE.Vector3 } | null) {
     dt = Math.min(dt, 0.1);
     this.hornEvents.length = 0;
     const want = Math.round(this.target * this.dayFactor());

@@ -25,6 +25,8 @@ const CONTROLS_HTML = `
 <tr><td>Horn</td><td>H</td><td>LB</td><td></td></tr>
 <tr><td>Look behind</td><td>Q</td><td>RB</td><td></td></tr>
 <tr><td>Flip car</td><td>R</td><td>X</td><td></td></tr>
+<tr><td>Aircraft: throttle</td><td>W / S (hold S at idle on the ground to brake)</td><td>RT / LT</td><td>GAS / BRAKE</td></tr>
+<tr><td>Aircraft: bank, pitch, rudder</td><td>A D roll, Arrows pitch (↓ nose up), ← → rudder</td><td>Left stick (rudder: none yet)</td><td>Joystick</td></tr>
 <tr><td>Phone</td><td>Tab or P</td><td>Back / View</td><td>📱</td></tr>
 <tr><td>Pause</td><td>Esc</td><td>Start</td><td>❚❚</td></tr>
 <tr><td>Dialogue choice</td><td>1 2 3 or arrows + Enter</td><td>D-pad + A</td><td>Tap</td></tr>

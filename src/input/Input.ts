@@ -51,6 +51,10 @@ export class Input {
   /** Movement / steering, -1..1. moveY > 0 means forward. */
   moveX = 0;
   moveY = 0;
+  /** Flight controls, -1..1: pitch + is nose up, roll + is right wing down, yaw + is nose right. */
+  flightPitch = 0;
+  flightRoll = 0;
+  flightYaw = 0;
   /** Camera look deltas this frame (radians-ish units). */
   lookX = 0;
   lookY = 0;
@@ -165,6 +169,10 @@ export class Input {
       mx = k('ArrowRight') - k('ArrowLeft');
       my = k('ArrowUp') - k('ArrowDown');
     }
+    // Flight: arrows fly (down pulls the nose up), A/D roll, Comma and Period (or the arrows' left/right) yaw.
+    let fPitch = k('ArrowDown') - k('ArrowUp');
+    let fRoll = k('KeyD') - k('KeyA');
+    let fYaw = k('ArrowRight') - k('ArrowLeft') || k('Period') - k('Comma');
     let throttle = k('KeyW') || k('ArrowUp') ? 1 : 0;
     let brake = k('KeyS') || k('ArrowDown') ? 1 : 0;
 
@@ -184,6 +192,8 @@ export class Input {
       const anyInput = ax || ay || rx || ry || rt > 0.1 || lt > 0.1 || pad.buttons.some((b) => b.pressed);
       if (anyInput) this.lastDevice = 'gamepad';
       if (ax || ay) { mx = ax; my = -ay; }
+      if (Math.abs(ax) > Math.abs(fRoll)) fRoll = ax;
+      if (Math.abs(ay) > Math.abs(fPitch)) fPitch = ay;
       lx += rx * 0.05;
       ly += ry * 0.04;
       if (rt > 0.05) throttle = Math.max(throttle, rt);
@@ -197,6 +207,8 @@ export class Input {
     if (this.touchMove.x || this.touchMove.y) {
       mx = this.touchMove.x;
       my = this.touchMove.y;
+      fRoll = this.touchMove.x;
+      fPitch = -this.touchMove.y;
     }
     if (this.touchPedals.throttle || this.touchPedals.brake) {
       throttle = Math.max(throttle, this.touchPedals.throttle);
@@ -214,6 +226,9 @@ export class Input {
     if (len > 1) { mx /= len; my /= len; }
     this.moveX = mx;
     this.moveY = my;
+    this.flightPitch = clamp(fPitch, -1, 1);
+    this.flightRoll = clamp(fRoll, -1, 1);
+    this.flightYaw = clamp(fYaw, -1, 1);
     this.lookX = lx;
     this.lookY = this.invertY ? -ly : ly;
     this.throttle = throttle;

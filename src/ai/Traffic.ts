@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import type { Physics } from '../physics/Physics';
-import { Car, CAR_SPECS, type CarKind } from '../vehicles/Car';
+import { Car, CAR_SPECS, makeContactPad, type CarKind } from '../vehicles/Car';
+import { Plane, planeSpec } from '../vehicles/Plane';
+import type { PlaneLivery } from '../vehicles/PlaneModel';
+import type { Vehicle } from '../vehicles/Vehicle';
 import { detailColors, isDetailKind } from '../vehicles/DetailCar';
 import { DRIVE_SIDE, roadsNear, terrainHeight } from '../world/CityLayout';
 import { Driver } from './Driver';
@@ -31,12 +34,14 @@ export class KindPicker {
   }
 }
 
-export interface ManagedCar {
-  car: Car;
+export interface ManagedCar<V extends Vehicle = Vehicle> {
+  car: V;
   driver: Driver | null;
   role: 'traffic' | 'police' | 'parked' | 'player';
   despawnTimer: number;
 }
+/** A managed road vehicle (everything but the aircraft). */
+export type ManagedRoadCar = ManagedCar<Car>;
 
 /**
  * Owns every vehicle in the world and keeps a ring of ambient traffic around the player.
@@ -50,7 +55,7 @@ export class VehicleManager {
 
   private picker = new KindPicker(TRAFFIC_MIX);
 
-  spawn(kind: CarKind, pos: THREE.Vector3, heading: number, role: ManagedCar['role'], color?: number): ManagedCar {
+  spawn(kind: CarKind, pos: THREE.Vector3, heading: number, role: ManagedCar['role'], color?: number): ManagedRoadCar {
     const spec = { ...CAR_SPECS[kind], color: color ?? (kind === 'police' ? 0x1b2a4a : kind === 'courier' ? 0x1f7a7a : COLORS[Math.floor(Math.random() * COLORS.length)]) };
     if (isDetailKind(kind)) {
       const [paint, a1, a2] = detailColors(kind);
@@ -58,9 +63,22 @@ export class VehicleManager {
       spec.alt = [a1, a2];
     }
     const car = new Car(this.physics, this.scene, spec, pos, heading);
-    const m: ManagedCar = { car, driver: null, role, despawnTimer: 0 };
+    const m: ManagedRoadCar = { car, driver: null, role, despawnTimer: 0 };
     this.cars.push(m);
     return m;
+  }
+
+  /** A light aircraft, parked (it never joins traffic). */
+  spawnPlane(livery: PlaneLivery, pos: THREE.Vector3, heading: number): ManagedCar<Plane> {
+    const plane = new Plane(this.physics, this.scene, planeSpec(livery), pos, heading, makeContactPad());
+    const m: ManagedCar<Plane> = { car: plane, driver: null, role: 'parked', despawnTimer: 0 };
+    this.cars.push(m);
+    return m;
+  }
+
+  /** The aircraft among the managed vehicles. */
+  planes(): ManagedCar<Plane>[] {
+    return this.cars.filter((m): m is ManagedCar<Plane> => m.car instanceof Plane);
   }
 
   remove(m: ManagedCar) {
