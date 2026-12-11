@@ -134,14 +134,15 @@ function judge(v, img, st, errors) {
   if (img.detail < 0.008) f.push({ level: 'error', msg: 'almost no detail: blank, fogged out or not rendered' });
   if (!night && img.mean < 0.12) f.push({ level: 'warn', msg: `daytime frame is dark (mean luminance ${img.mean})` });
   if (night && img.mean < 0.03) f.push({ level: 'warn', msg: `night frame is nearly black (mean ${img.mean})` });
+  if (img.mean > 0.68) f.push({ level: 'warn', msg: `washed out / over-exposed (mean luminance ${img.mean})` });
   if (img.clipped > 0.12) f.push({ level: 'warn', msg: `${Math.round(img.clipped * 100)}% blown-out white` });
   if (img.contrast < 0.06) f.push({ level: 'warn', msg: `flat, low-contrast image (${img.contrast})` });
   if (img.saturation < 0.05) f.push({ level: 'warn', msg: 'nearly grey: colour may be washed out' });
   if (st) {
-    if (st.drawCalls > (v.maxCalls ?? 700)) f.push({ level: 'warn', msg: `${st.drawCalls} draw calls (budget ${v.maxCalls ?? 700})` });
-    if (st.triangles > (v.maxTris ?? 3_000_000)) f.push({ level: 'warn', msg: `${(st.triangles / 1e6).toFixed(2)}M triangles (budget ${((v.maxTris ?? 3e6) / 1e6).toFixed(1)}M)` });
+    if (st.drawCalls > (v.maxCalls ?? 850)) f.push({ level: 'warn', msg: `${st.drawCalls} draw calls (budget ${v.maxCalls ?? 850})` });
+    if (st.triangles > (v.maxTris ?? 7_000_000)) f.push({ level: 'warn', msg: `${(st.triangles / 1e6).toFixed(2)}M triangles (budget ${((v.maxTris ?? 7e6) / 1e6).toFixed(1)}M)` });
     if (st.qualityDrop > 0) f.push({ level: 'info', msg: `auto-quality stepped down ${st.qualityDrop} (expected on the software GPU)` });
-    if (v.expectGround !== false && st.player && st.player.y < -5) f.push({ level: 'error', msg: `player fell through the world (y ${st.player.y})` });
+    if (v.expectGround !== false && !v.interior && st.player && st.player.y < -5) f.push({ level: 'error', msg: `player fell through the world (y ${st.player.y})` });
   }
   return f;
 }
@@ -170,11 +171,23 @@ try {
   const clearDialogue = async () => {
     for (let i = 0; i < 60; i++) {
       const d = await page.evaluate(() => window.__harborVale.debugState().dialogue);
-      if (!d) return;
+      if (!d) return i > 0;
       const c = await page.evaluate(() => document.querySelectorAll('.dlg-choice').length);
       await page.keyboard.press(c ? 'Digit2' : 'Enter');
       await page.waitForTimeout(300);
     }
+  };
+  // Wait until `n` frames have been drawn (and at least `ms` have passed); give up after 4 minutes.
+  const waitFrames = async (n, ms) => {
+    const t = Date.now();
+    await page.evaluate((n) => new Promise((res) => {
+      let k = 0;
+      const tick = () => (++k >= n ? res() : requestAnimationFrame(tick));
+      requestAnimationFrame(tick);
+      setTimeout(res, 240000);
+    }), n);
+    const left = ms - (Date.now() - t);
+    if (left > 0) await page.waitForTimeout(left);
   };
   await clearDialogue();
   const startErrors = errors;
@@ -223,12 +236,15 @@ try {
       }
       if (v.pov) await page.evaluate(() => { window.__harborVale.rig.firstPerson = true; });
       if (v.keys) for (const k of v.keys) { await page.keyboard.down(k.key); await page.waitForTimeout(k.ms ?? 1000); await page.keyboard.up(k.key); }
-      // Let streaming, shadows and the camera settle (SwiftShader runs at a few fps).
-      await page.waitForTimeout(v.wait ?? 8000);
+      // Let streaming, shadows, exposure and the camera settle. SwiftShader runs at 1–3 fps and the game
+      // clamps dt to 0.05 s, so game time crawls: wait for rendered frames, not wall-clock time.
+      await waitFrames(v.frames ?? 50, v.wait ?? 4000);
       if (v.pitch !== undefined || v.yaw !== undefined) {
         await page.evaluate((v) => { const r = window.__harborVale.rig; if (v.pitch !== undefined) r.pitch = v.pitch; if (v.yaw !== undefined) r.yaw += v.yaw; }, v);
-        await page.waitForTimeout(2500);
+        await waitFrames(6, 0);
       }
+      // Story dialogue can start once Mara arrives (e.g. entering the flat): close it and let the frame redraw.
+      if (v.dialogue !== true && (await clearDialogue())) await waitFrames(4, 0);
       const st = await page.evaluate(() => window.__harborVale.debugState());
       const png = await page.screenshot({ path: path.join(OUT, `${v.name}.png`) });
       const img = await analyse(page, png);

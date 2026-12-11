@@ -1,7 +1,7 @@
 [
   { "name": "market-day", "at": "market", "hour": 10, "look": "Shop fronts, signage, crowd density and variety, parked bikes, street lights stand at the kerb with arms over the road" },
   { "name": "bypass-day", "at": "tower", "hour": 11.5, "look": "Wide road: lane markings, traffic, kerbside lamps, building facades (balconies, sunshades, grilles, parapets), skyline depth" },
-  { "name": "residential", "at": "apartment", "dx": 25, "hour": 8.5, "look": "Housing blocks, trees, parked and covered cars, lanes without floating or buried props" },
+  { "name": "residential", "at": "apartment", "hour": 8.5, "look": "Housing blocks, trees, parked and covered cars, lanes without floating or buried props" },
   { "name": "golden-hour", "at": "depot", "hour": 17.6, "look": "Warm low sun, long shadows, sky gradient, no blown-out sky" },
   { "name": "night-street", "at": "market", "hour": 22, "look": "Lamp light pools on the road, lit windows, headlights, the scene readable but dark" },
   { "name": "monsoon", "at": "bistro", "hour": 13, "weather": "rain", "look": "Rain streaks, wet road reflections, grey sky, still readable" },

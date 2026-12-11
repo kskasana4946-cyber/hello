@@ -1363,7 +1363,7 @@ export class Game implements StoryHost {
     cullInstanceCells(this.camera.position, this.graphics.settings.drawDistance, pxPerRad, clutterPixels(this.graphics.settings));
     this.env.update(dt, focus, this.camera);
     this.city.airfield.update(dt, this.env.night, this.env.rain, this.camera.position, performance.now() / 1000);
-    this.graphics.setNight(this.env.night);
+    this.graphics.setNight(this.env.night, !!this.interiors.current);
     this.markers.update(dt, this.camera.position);
     this.updateHeadlight();
     this.updateHud(dt, target);

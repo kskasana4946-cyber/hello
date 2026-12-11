@@ -11,6 +11,9 @@ import type { StreetLifeHandles, StreetSpot } from '../world/StreetLife';
 import type { Vehicle } from '../vehicles/Vehicle';
 import { uploadRange } from '../render/instanceUpload';
 
+/** How close a walker comes to the player before stepping around them (m). */
+const PERSONAL_SPACE = 0.95;
+
 /**
  * The crowd. Hundreds of simulated people walk the footpaths (now and then crossing the road,
  * stopping at shop fronts), mind shops and handcarts, and stand at counters. Busy market streets
@@ -699,6 +702,13 @@ export class Pedestrians {
           } else if (moving) yaw = Math.atan2(this.tmp2.x - this.tmp.x, this.tmp2.z - this.tmp.z);
           else yaw = Math.atan2(this.tmp2.x - this.tmp.x, this.tmp2.z - this.tmp.z) - p.side * Math.PI / 2;
           p.yaw += wrapAngle(yaw - p.yaw) * Math.min(1, dt * 6);
+          // Step around the player instead of walking through them (keep about a metre away).
+          const ax = this.tmp.x - focus.x, az = this.tmp.z - focus.z, ad = Math.hypot(ax, az);
+          if (ad < PERSONAL_SPACE && Math.abs(this.tmp.y - focus.y) < 1.5) {
+            const nx = ad > 1e-3 ? ax / ad : Math.cos(p.yaw), nz = ad > 1e-3 ? az / ad : -Math.sin(p.yaw);
+            this.tmp.x = focus.x + nx * PERSONAL_SPACE;
+            this.tmp.z = focus.z + nz * PERSONAL_SPACE;
+          }
           p.position.lerp(this.tmp, p.full ? Math.min(1, dt * 6) : 1);
           p.position.y = this.tmp.y;
         }

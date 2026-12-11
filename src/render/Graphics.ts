@@ -259,12 +259,20 @@ export class Graphics {
     this.composer = c;
   }
 
-  /** Night makes lights bloom more. */
-  setNight(night: number) {
-    if (this.bloom) {
-      this.bloom.strength = 0.25 + night * 0.45;
-      this.bloom.threshold = 0.92 - night * 0.22;
+  /**
+   * Night makes lights bloom more. Indoors the walls are lit brighter than the bloom threshold,
+   * so a lamp-only threshold keeps the whole room from glowing like a fogged lens.
+   */
+  setNight(night: number, indoor = false) {
+    if (!this.bloom) return;
+    if (indoor) {
+      this.bloom.strength = 0.12;
+      this.bloom.threshold = 1.6;
+      return;
     }
+    // Lamps and lit signs should glow, not flare into white blobs.
+    this.bloom.strength = 0.25 + night * 0.25;
+    this.bloom.threshold = 0.92 - night * 0.12;
   }
 
   /**

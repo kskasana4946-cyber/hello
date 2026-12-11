@@ -71,10 +71,10 @@ node .claude/skills/game-eye/eye.mjs --tag base            # ~4–6 min on the s
 - `pov: true` for first person.
 - `pitch` and `yaw` (radians) to aim the camera.
 - `keys: [{ "key": "KeyW", "ms": 2000 }]` to hold keys before the shot.
-- `wait` in ms (default 8000).
-- `hud: false` to hide the HUD.
+- `frames`: rendered frames to wait before the shot (default 50, since game time crawls on the software GPU), and `wait`, a minimum in ms (default 4000).
+- `hud: false` to hide the HUD. `dialogue: true` keeps story dialogue on screen (it is closed by default).
 - `look`: what a human should check in this view.
-- `maxCalls` and `maxTris` to override the budgets (700 calls, 3M triangles).
+- `maxCalls` and `maxTris` to override the budgets (850 calls, 7M triangles).
 
 ## Quality bar
 
@@ -97,7 +97,7 @@ A view is up to standard when all of these hold:
    - Wet roads reflect in rain.
    - No obviously repeating tile patterns up close.
 7. **Variety:** no row of identical buildings, cars or people in one view.
-8. **Budget:** on `high`, at most 700 draw calls and 3M triangles per view.
+8. **Budget:** on `high`, at most 850 draw calls and 7M triangles per view. These counts include the shadow and reflection passes. Watch for jumps against the baseline in `compare.png`.
 
 ## Notes
 

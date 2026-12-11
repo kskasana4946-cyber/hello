@@ -527,8 +527,14 @@ function makeFacadeMaterial() {
           // Plaster relief: derivative bump from the grime texture's B channel (three's perturbNormalArb).
           vec3 dpdx = dFdx(-vViewPosition), dpdy = dFdy(-vViewPosition);
           vec2 buv = fGrimeUv * 1.5;
-          float hgt = texture2D(uGrime, buv).b;
-          float hx = dFdx(hgt), hy = dFdy(hgt);
+          // Slope from neighbouring texels (central differences), carried to screen space by the
+          // UV derivatives. Differentiating the sampled height itself (dFdx(texture)) is constant
+          // across each magnified texel, which up close shades the wall into blocky steps.
+          const float BE = 1.0 / 256.0;
+          vec2 hg = vec2(
+            texture2D(uGrime, buv + vec2(BE, 0.0)).b - texture2D(uGrime, buv - vec2(BE, 0.0)).b,
+            texture2D(uGrime, buv + vec2(0.0, BE)).b - texture2D(uGrime, buv - vec2(0.0, BE)).b) / (2.0 * BE);
+          float hx = dot(hg, dFdx(buv)), hy = dot(hg, dFdy(buv));
           // Fade out once a texel shrinks below ~2 pixels, before it can shimmer.
           float bfade = 1.0 - smoothstep(0.0025, 0.007, length(fwidth(buv)));
           vec3 r1 = cross(dpdy, normal), r2 = cross(normal, dpdx);
@@ -1082,9 +1088,12 @@ function buildLandmarks(scene: THREE.Scene, physics: Physics) {
  * Poles keep out of junctions and other roads' carriageways, away from buildings, and never
  * stand closer than 14 m to another pole. The arm rises slightly and ends in a flat LED head.
  */
-function buildStreetLights(scene: THREE.Scene, physics: Physics) {
-  /** One luminaire per arm; a median mast has two arms (rot and rot + PI). */
-  interface Spot { x: number; z: number; h: number; reach: number; arms: number[] }
+function buildStreetLights(scene: THREE.Scene, physics: Physics, poleLamps: { x: number; z: number; rot: number; cls: number; way: number }[]) {
+  /**
+   * One luminaire per arm; a median mast has two arms (rot and rot + PI). `bare` lamps hang off an
+   * electricity pole (as on most Indian residential streets), so they get no pole of their own.
+   */
+  interface Spot { x: number; z: number; h: number; reach: number; arms: number[]; bare?: boolean }
   const spots: Spot[] = [];
   const grid = new Map<number, Spot[]>();
   const key = (x: number, z: number) => Math.floor(x / 14) * 100003 + Math.floor(z / 14);
@@ -1095,7 +1104,8 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics) {
     return false;
   };
   ROAD_WAYS.forEach((w, wi) => {
-    if (w.cls > 5) return;
+    // Smaller roads are lit from lamps on their electricity poles (added below).
+    if (w.cls > 2) return;
     const median = w.cls <= 1;
     const minor = w.cls >= 4;
     const step = median ? 35 : minor ? 40 : 32;
@@ -1142,6 +1152,19 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics) {
     }
   });
 
+  // Lamps on the electricity poles: a short bracket under the wires, most poles but not all.
+  poleLamps.forEach((p, i) => {
+    if (i % 5 === 4) return;
+    if (onOtherRoad(p.x, p.z, p.way, 2.5, Math.cos(p.rot), -Math.sin(p.rot)) || inAirfield(p.x, p.z, 4) || tooClose(p.x, p.z)) return;
+    const sp: Spot = { x: p.x, z: p.z, h: p.cls >= 4 ? 6.4 : 7, reach: 1.1, arms: [p.rot], bare: true };
+    spots.push(sp);
+    const k = key(p.x, p.z);
+    let l = grid.get(k);
+    if (!l) grid.set(k, (l = []));
+    l.push(sp);
+  });
+  const posts = spots.filter((s) => !s.bare);
+
   const metal = solid(0x8d9297, 0.45, 0.7);
   // Tapered octagonal pole on a concrete plinth (unit height, scaled per lamp).
   const poleGeo = mergeGeometries([
@@ -1156,8 +1179,8 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics) {
   const housingGeo = new THREE.BoxGeometry(0.32, 0.09, 0.72).translate(0, 0.02, 0.3);
   const lensGeo = new THREE.PlaneGeometry(0.26, 0.6).rotateX(Math.PI / 2).translate(0, -0.026, 0.32);
   const nArms = spots.reduce((s, p) => s + p.arms.length, 0);
-  const pole = new THREE.InstancedMesh(poleGeo, metal, spots.length);
-  const plinth = new THREE.InstancedMesh(plinthGeo, solid(0xa9a59b, 0.9), spots.length);
+  const pole = new THREE.InstancedMesh(poleGeo, metal, posts.length);
+  const plinth = new THREE.InstancedMesh(plinthGeo, solid(0xa9a59b, 0.9), posts.length);
   const arm = new THREE.InstancedMesh(armGeo, metal, nArms);
   const head = new THREE.InstancedMesh(housingGeo, solid(0x5d6166, 0.5, 0.5), nArms);
   const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff6e2, emissive: 0xffd9a0, emissiveIntensity: 0, side: THREE.DoubleSide });
@@ -1175,12 +1198,15 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics) {
   const pool = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), poolMat, nArms);
   pool.renderOrder = 2;
   let ai = 0;
-  spots.forEach((s, i) => {
+  posts.forEach((s, i) => {
     const gy = terrainHeight(s.x, s.z);
     m4.compose(new THREE.Vector3(s.x, gy, s.z), q.identity(), new THREE.Vector3(1, s.h, 1));
     pole.setMatrixAt(i, m4);
     m4.compose(new THREE.Vector3(s.x, gy - 0.05, s.z), q.identity(), one);
     plinth.setMatrixAt(i, m4);
+  });
+  spots.forEach((s) => {
+    const gy = terrainHeight(s.x, s.z);
     for (const rot of s.arms) {
       q.setFromAxisAngle(up, rot);
       m4.compose(new THREE.Vector3(s.x, gy + s.h, s.z), q, new THREE.Vector3(1, 1, s.reach));
@@ -1201,7 +1227,7 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics) {
   plinth.receiveShadow = true;
   pool.visible = false;
   // Solid poles: thin static colliders so cars and people can't pass through them.
-  for (const sp of spots) physics.addStaticBox(sp.x, terrainHeight(sp.x, sp.z) + sp.h / 2, sp.z, 0.14, sp.h / 2, 0.14);
+  for (const sp of posts) physics.addStaticBox(sp.x, terrainHeight(sp.x, sp.z) + sp.h / 2, sp.z, 0.14, sp.h / 2, 0.14);
   scene.add(pole, plinth, arm, head, lens, pool);
   return { lampMat, poolMat, pool };
 }
@@ -1454,11 +1480,97 @@ function buildScrub(scene: THREE.Scene) {
   });
 }
 
+/**
+ * Clumps of wild grass and weeds on road verges and empty plots: the dry khaki and dusty green
+ * that edge every unpaved strip in Bhiwadi. Two crossed alpha-tested quads per tuft (4 triangles),
+ * clustered so open ground reads as patchy rather than evenly dotted.
+ */
+function buildWeeds(scene: THREE.Scene) {
+  const r = rng(9191);
+  const ways = ROAD_WAYS.filter((w) => w.cls >= 2 && w.cls <= 6);
+  const lens = ways.map((w) => w.pts.reduce((s, p, i) => (i ? s + Math.hypot(p.x - w.pts[i - 1].x, p.z - w.pts[i - 1].z) : 0), 0));
+  const total = lens.reduce((a, b) => a + b, 0);
+  const tufts: { x: number; z: number; s: number; rot: number; tone: number }[] = [];
+  let tries = 0;
+  while (tufts.length < 48000 && tries++ < 20000) {
+    // A random point along a random road (by length), then out to one side of it.
+    let t = r() * total, wi = 0;
+    while (wi < ways.length - 1 && t > lens[wi]) t -= lens[wi++];
+    const w = ways[wi];
+    let a = w.pts[0], b = w.pts[1];
+    for (let i = 1; i < w.pts.length; i++) {
+      const l = Math.hypot(w.pts[i].x - w.pts[i - 1].x, w.pts[i].z - w.pts[i - 1].z);
+      a = w.pts[i - 1]; b = w.pts[i];
+      if (t <= l) break;
+      t -= l;
+    }
+    const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+    const u = Math.min(1, t / l), side = r() < 0.5 ? -1 : 1;
+    const out = w.width / 2 + 1.6 + Math.pow(r(), 1.6) * 28;
+    const cx = a.x + dx * u + (dz / l) * out * side, cz = a.z + dz * u - (dx / l) * out * side;
+    // A clump: 5-14 tufts within ~2.5 m, one tone with small variations.
+    const n = 5 + Math.floor(r() * 10), tone = r();
+    for (let k = 0; k < n; k++) {
+      const ang = r() * Math.PI * 2, rad = Math.sqrt(r()) * 2.6;
+      const x = cx + Math.cos(ang) * rad, z = cz + Math.sin(ang) * rad;
+      if (onRoad(x, z, 0.6) || insideBuilding(x, z, 0.4) || inAirfield(x, z, 2)) continue;
+      tufts.push({ x, z, s: 0.5 + r() * 0.7, rot: r() * Math.PI, tone: Math.min(1, Math.max(0, tone + (r() - 0.5) * 0.25)) });
+    }
+  }
+  const quad = new THREE.PlaneGeometry(1.1, 0.7).translate(0, 0.35, 0);
+  const geo = mergeGeometries([quad, quad.clone().rotateY(Math.PI / 2)])!;
+  const mat = new THREE.MeshStandardMaterial({ map: makeWeedTexture(), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.95 });
+  const mesh = new THREE.InstancedMesh(geo, mat, tufts.length);
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+  tufts.forEach((t, i) => {
+    q.setFromAxisAngle(up, t.rot);
+    m4.compose(new THREE.Vector3(t.x, terrainHeight(t.x, t.z) - 0.04, t.z), q, new THREE.Vector3(t.s, t.s * (0.8 + (i % 3) * 0.2), t.s));
+    mesh.setMatrixAt(i, m4);
+    // Straw khaki through dusty olive to a fresher green near drains.
+    c.setHSL(0.13 + t.tone * 0.09, 0.3 + t.tone * 0.12, 0.5 - t.tone * 0.16);
+    mesh.setColorAt(i, c);
+  });
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+}
+
+/** Grass blades on transparent ground, near-white so instance colours tint them. */
+function makeWeedTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 96;
+  const g = c.getContext('2d')!;
+  const r = rng(77);
+  for (let i = 0; i < 46; i++) {
+    const x0 = 20 + r() * 88, h = 30 + r() * 62, lean = (r() - 0.5) * 50;
+    const l = 150 + r() * 105;
+    g.strokeStyle = `rgb(${l},${l * (0.95 + r() * 0.05)},${l * (0.78 + r() * 0.1)})`;
+    g.lineWidth = 1.2 + r() * 1.8;
+    g.beginPath();
+    g.moveTo(x0, 96);
+    g.quadraticCurveTo(x0 + lean * 0.3, 96 - h * 0.6, x0 + lean, 96 - h);
+    g.stroke();
+  }
+  // A few seed heads.
+  for (let i = 0; i < 8; i++) {
+    g.fillStyle = 'rgb(225,210,170)';
+    g.beginPath();
+    g.ellipse(20 + r() * 88, 10 + r() * 30, 1.5, 4, (r() - 0.5) * 0.8, 0, Math.PI * 2);
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
 /** Concrete electricity poles with sagging wires along residential streets — very Bhiwadi. */
 function buildPowerLines(scene: THREE.Scene, physics: Physics) {
   const poles: THREE.Vector3[] = [];
+  /** Where a street lamp can hang off the pole: its position and the direction over the road. */
+  const lampSpots: { x: number; z: number; rot: number; cls: number; way: number }[] = [];
   const wire: number[] = [];
-  for (const w of ROAD_WAYS) {
+  for (const [wi, w] of ROAD_WAYS.entries()) {
     if (w.cls < 3 || w.cls > 5) continue;
     let prev: THREE.Vector3 | null = null;
     let carry = 0;
@@ -1474,6 +1586,7 @@ function buildPowerLines(scene: THREE.Scene, physics: Physics) {
         if (insideBuilding(x, z, 0.3)) { prev = null; continue; }
         const p = new THREE.Vector3(x, terrainHeight(x, z), z);
         poles.push(p);
+        lampSpots.push({ x, z, rot: Math.atan2(-uz, ux), cls: w.cls, way: wi });
         physics.addStaticBox(x, p.y + 4.3, z, 0.15, 4.3, 0.15);
         if (prev && prev.distanceTo(p) < 45) {
           for (const h of [8.3, 7.7]) {
@@ -1502,6 +1615,7 @@ function buildPowerLines(scene: THREE.Scene, physics: Physics) {
   pole.castShadow = true;
   const lines = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(wire, 3)), new THREE.LineBasicMaterial({ color: 0x1a1a1a, transparent: true, opacity: 0.75 }));
   scene.add(pole, cross, lines);
+  return lampSpots;
 }
 
 function buildBounds(physics: Physics) {
@@ -1530,10 +1644,11 @@ export function buildCity(scene: THREE.Scene, physics: Physics) {
   buildBuildings(scene, physics);
   buildLandmarks(scene, physics);
   const street = buildStreetLife(scene, physics, worldUniforms.uNight);
-  const lights = buildStreetLights(scene, physics);
+  const poleLamps = buildPowerLines(scene, physics);
+  const lights = buildStreetLights(scene, physics, poleLamps);
   buildTrees(scene, physics);
   buildScrub(scene);
-  buildPowerLines(scene, physics);
+  buildWeeds(scene);
   buildBounds(physics);
   const airfield = buildAirfield(scene, physics);
   // Per-cell frustum culling for the city-wide instanced meshes (see chunkInstances).
