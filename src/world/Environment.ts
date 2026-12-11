@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { enableShadowLayer } from '../render/shadowProxy';
 import { clamp, damp, lerp, smoothstep } from '../core/math';
-import { SEA_LEVEL } from './CityLayout';
+import { SEA_LEVEL, buildingsNear } from './CityLayout';
+import { probeBox } from '../render/Graphics';
 import { worldUniforms, type CityHandles } from './CityBuilder';
 
 export type Weather = 'clear' | 'cloudy' | 'rain' | 'fog';
@@ -372,7 +373,46 @@ export class Environment {
       pr.out = this.pmrem.fromCubemap(pr.rt.texture, pr.out);
       pr.ready = true;
       this.scene.environment = pr.out.texture;
+      this.fitProbeBox(pr.at);
     }
+  }
+
+  /**
+   * The box the reflections are traced against (see probeBox): out to the building walls on each
+   * side of the probe, as far as a ray finds them, from the ground to well above the roofs.
+   */
+  private fitProbeBox(at: THREE.Vector3) {
+    const MAX = 42;
+    const near = buildingsNear(at.x, at.z, MAX);
+    const hit = (dx: number, dz: number) => {
+      let best = MAX;
+      for (const b of near) {
+        if (b.cleared || b.generated && b.height < 2) continue;
+        const p = b.pts;
+        for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+          // Ray (at + t d) against edge p[j] -> p[i].
+          const ex = p[i].x - p[j].x, ez = p[i].z - p[j].z;
+          const den = dx * ez - dz * ex;
+          if (Math.abs(den) < 1e-6) continue;
+          const wx = p[j].x - at.x, wz = p[j].z - at.z;
+          const t = (wx * ez - wz * ex) / den;
+          const u = (wx * dz - wz * dx) / den;
+          if (t > 0.5 && t < best && u >= 0 && u <= 1) best = t;
+        }
+      }
+      return best;
+    };
+    // Each side: the middle of three rays fanned 15 degrees apart, so a single gap between houses
+    // or a lane mouth doesn't blow the wall away.
+    const side = (ax: number, az: number) => {
+      const c = Math.cos(0.26), s = Math.sin(0.26);
+      const d = [hit(ax, az), hit(ax * c - az * s, ax * s + az * c) * c, hit(ax * c + az * s, -ax * s + az * c) * c].sort((a, b) => a - b)[1];
+      return Math.max(6, d);
+    };
+    const y = at.y;
+    probeBox[0] = at.x; probeBox[1] = y + 1.6; probeBox[2] = at.z;
+    probeBox[3] = at.x - side(-1, 0); probeBox[4] = y - 0.4; probeBox[5] = at.z - side(0, -1);
+    probeBox[6] = at.x + side(1, 0); probeBox[7] = y + 45; probeBox[8] = at.z + side(0, 1);
   }
 
   private refreshEnvMap() {
@@ -381,6 +421,7 @@ export class Environment {
       this.scene.environment = this.probe.out!.texture;
       return;
     }
+    probeBox[6] = probeBox[3] - 1; // sky only: nothing nearby to correct for
     const old = this.envRT;
     this.envRT = this.pmrem.fromScene(this.skyScene, 0, 0.1, 2000);
     this.scene.environment = this.envRT.texture;
@@ -519,6 +560,7 @@ export class Environment {
     this.city.lighthouseBeam.rotation.y += dt * 0.9;
     this.city.lighthouseBeam.visible = this.night > 0.3 || this.fogAmount > 0.5;
 
+    this.city.updateLampReflections(camera.position, this.night * (this.indoor ? 0 : 1));
     this.updateProbe(focus);
     this.envTimer += dt;
     if (this.envTimer > 4 || Math.abs(this.hour - this.envHour) > 0.25) {

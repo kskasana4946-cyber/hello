@@ -1,0 +1,7 @@
+[
+  { "name": "wet-night", "at": "market", "hour": 22, "weather": "rain", "hud": false, "look": "Street lamps throw long streaks down the wet road toward the camera; puddles mirror the lenses; streaks sit under their lamps" },
+  { "name": "wet-night-bypass", "at": "tower", "hour": 21.5, "weather": "rain", "hud": false, "look": "Wide wet road at night: a row of lamp streaks receding, headlights, no fireflies or NaN speckle" },
+  { "name": "wet-day", "at": "tower", "hour": 12, "weather": "rain", "hud": false, "look": "Wet road reflects buildings and sky in the right place, not sliding; puddles mirror-like" },
+  { "name": "glass-day", "x": 209.1, "z": -720.4, "heading": 1.511, "hour": 16, "hud": false, "look": "Window glass picks up sky and the buildings across the street at grazing angles, rooms still visible head-on" },
+  { "name": "paint-day", "at": "tower", "hour": 11, "drive": "sedan", "hud": false, "look": "Car paint reflects the street around it (buildings, sky) with clear coat; no black or blown-out patches" }
+]

@@ -1366,6 +1366,8 @@ export class Game implements StoryHost {
     cullInstanceCells(this.camera.position, this.graphics.settings.drawDistance, pxPerRad, clutterPixels(this.graphics.settings));
     for (const m of this.vehicles.planes()) m.car.updateLod(this.camera.position);
     this.env.update(dt, focus, this.camera);
+    if (worldUniforms.uWet.value > 0.03) this.flow.vehicleLights(this.camera.position, worldUniforms.uCarRefl.value, this.interiors.current ? 0 : this.env.night);
+    else worldUniforms.uCarRefl.value.fill(0);
     this.city.airfield.update(dt, this.env.night, this.env.rain, this.camera.position, performance.now() / 1000);
     this.graphics.setNight(this.env.night, !!this.interiors.current);
     this.markers.update(dt, this.camera.position);
@@ -1852,6 +1854,9 @@ export class Game implements StoryHost {
   }
 
   /** QA: detailed traffic models parked in a row `dist` metres in front of the camera. */
+  /** The shared world uniforms (QA: wetness, lamp reflections...). */
+  readonly worldUniforms = worldUniforms;
+
   debugVehicles(kinds?: string[], dist = 9, seed = 1) {
     const f = new THREE.Vector3();
     this.camera.getWorldDirection(f);

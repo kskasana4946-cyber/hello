@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { rng, wrapAngle } from '../core/math';
+import { rng, smoothstep, wrapAngle } from '../core/math';
 import { LAYER_MOVING, type Physics } from '../physics/Physics';
 import { DRIVE_SIDE, roadsNear, terrainHeight, type RoadSegment } from '../world/CityLayout';
 import type { StreetLifeHandles } from '../world/StreetLife';
@@ -549,6 +549,44 @@ export class StreetTraffic {
     const max = Math.max(0.35, hw - spec.hw - 0.25);
     const min = Math.min(max, seg.width >= 6 ? Math.max(1.2, spec.hw + 0.3) : 0.4);
     return min + (max - min) * spec.lane;
+  }
+
+  /**
+   * The lit ends of the vehicles nearest the eye, for their streaks on the wet road (see
+   * uCarRefl): headlamps of those coming toward it, tail lamps of those going away.
+   * Each slot is xyz and w = strength, negative for a red tail lamp.
+   */
+  vehicleLights(eye: THREE.Vector3, out: Float32Array, night: number) {
+    const n = out.length / 4;
+    const best: Flow[] = [];
+    const bd: number[] = [];
+    if (night > 0.02) {
+      for (const f of this.flows) {
+        const d = f.pos.distanceToSquared(eye);
+        if (d > 75 * 75) continue;
+        let k = best.length;
+        if (k === n && d >= bd[k - 1]) continue;
+        while (k > 0 && bd[k - 1] > d) k--;
+        best.splice(k, 0, f);
+        bd.splice(k, 0, d);
+        if (best.length > n) { best.pop(); bd.pop(); }
+      }
+    }
+    for (let k = 0; k < n; k++) {
+      const f = best[k];
+      if (!f) { out[k * 4 + 3] = 0; continue; }
+      const ex = eye.x - f.pos.x, ez = eye.z - f.pos.z;
+      const el = Math.hypot(ex, ez) || 1;
+      const facing = (f.dir.x * ex + f.dir.z * ez) / el;
+      const front = facing >= 0 ? 1 : -1;
+      const reach = f.spec.hl * 0.92 * front;
+      out[k * 4] = f.pos.x + f.dir.x * reach;
+      out[k * 4 + 1] = f.pos.y + Math.min(0.85, f.spec.hh * 0.55);
+      out[k * 4 + 2] = f.pos.z + f.dir.z * reach;
+      // Lamps aim along the road: brightest seen head-on, nothing from the side.
+      const aim = smoothstep(0.15, 0.85, Math.abs(facing));
+      out[k * 4 + 3] = night * aim * (front > 0 ? 1.4 : -0.5) * smoothstep(75, 55, el);
+    }
   }
 
   private segCache: { x: number; z: number; segs: RoadSegment[] } | null = null;

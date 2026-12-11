@@ -16,6 +16,42 @@ THREE.ShaderChunk.opaque_fragment = THREE.ShaderChunk.opaque_fragment.replace(
   'outgoingLight = any( notEqual( outgoingLight, outgoingLight ) ) ? vec3( 0.0 ) : clamp( outgoingLight, 0.0, 16384.0 );\ngl_FragColor = vec4( outgoingLight, diffuseColor.a );',
 );
 
+// Parallax-corrected reflections. The live probe is a cube shot from one point over the player's
+// head, and a plain cube lookup treats everything in it as infinitely far away: a wet road ten
+// metres ahead would mirror the lamp post as if it stood next to the camera, and the image slides
+// across the road as you move. As in the box-projected probes of console racers, each reflection
+// ray is instead traced to a box around the probe (the street's walls, its floor, a ceiling) and
+// the cube is read toward where it lands, so nearby buildings and lamps reflect where they really
+// are. Far from the probe the correction fades out and the plain lookup takes over.
+// [0..2] probe position, [3..5] box min, [6..8] box max; box max.x <= min.x turns it off.
+export const probeBox = new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 0]);
+for (const lib of [THREE.ShaderLib.standard, THREE.ShaderLib.physical]) {
+  // A typed array is shared, not copied, by the uniform cloning every material does.
+  lib.uniforms.uProbeBox = { value: probeBox };
+}
+THREE.ShaderChunk.envmap_physical_pars_fragment = THREE.ShaderChunk.envmap_physical_pars_fragment
+  .replace('#ifdef USE_ENVMAP', `#ifdef USE_ENVMAP
+	uniform vec3 uProbeBox[ 3 ];
+	vec3 probeParallax( vec3 dir ) {
+		vec3 bmin = uProbeBox[ 1 ], bmax = uProbeBox[ 2 ];
+		if ( bmax.x <= bmin.x ) return dir;
+		vec3 wp = cameraPosition + ( vec4( - vViewPosition, 0.0 ) * viewMatrix ).xyz;
+		vec3 c = uProbeBox[ 0 ];
+		vec3 hb = ( bmax - bmin ) * 0.5;
+		vec3 q = abs( wp - ( bmin + bmax ) * 0.5 ) / hb;
+		float k = 1.0 - smoothstep( 0.7, 1.0, max( q.x, max( q.y, q.z ) ) );
+		if ( k <= 0.0 ) return dir;
+		vec3 d = dir + vec3( equal( dir, vec3( 0.0 ) ) ) * 1e-4;
+		vec3 tf = max( ( bmax - wp ) / d, ( bmin - wp ) / d );
+		float t = min( min( tf.x, tf.y ), tf.z );
+		vec3 hit = wp + d * max( t, 0.0 );
+		return normalize( mix( dir, normalize( hit - c + dir * 1e-3 ), k ) );
+	}`)
+  .replace(
+    'vec4 envMapColor = textureLod( envMap, envMapRotation * reflectVec, roughnessToMip( roughness ) );',
+    'reflectVec = probeParallax( reflectVec );\n\t\t\tvec4 envMapColor = textureLod( envMap, envMapRotation * reflectVec, roughnessToMip( roughness ) );',
+  );
+
 export type GraphicsPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 
 export interface GraphicsSettings {

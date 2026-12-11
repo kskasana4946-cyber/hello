@@ -449,16 +449,47 @@ export function hatchDetail() {
 export function busDetail() {
   const p: THREE.BufferGeometry[] = [];
   for (const sx of [-1.02, 1.02]) for (const z of [-3.4, 3.6]) wheel(p, 0.52, 0.34, sx, 0.52, z, { rim: 0x8e949a, rimR: 0.6 });
-  p.push(vp(archedSide([[5.58, 0.42], [5.64, 0.7], [5.64, 1.7], [5.56, 2.7], [5.3, 3.0], [-5.4, 3.0], [-5.6, 2.8], [-5.62, 0.42]], 0.42, [[-3.4, 0.52, 0.62], [3.6, 0.52, 0.62]], 2.5, 0.08), 0xffffff, 1));
-  // Window band (dark glass standing just proud of the body), with pillars.
+  // Lower body up to the window sills, the cab and rear ends full height, the roof on pillars:
+  // city buses here run with their windows open, so you see in to the seats and the passengers,
+  // and out through the far side.
+  const SILL = 1.78, HEAD_Y = 2.62;
+  p.push(vp(archedSide([[5.58, 0.42], [5.64, 0.7], [5.64, SILL], [-5.62, SILL], [-5.62, 0.42]], 0.42, [[-3.4, 0.52, 0.62], [3.6, 0.52, 0.62]], 2.5, 0.08), 0xffffff, 1));
+  p.push(vp(side([[5.64, SILL - 0.02], [5.56, 2.7], [5.3, 3.0], [4.95, 3.0], [4.95, SILL - 0.02]], 2.5, 0.06), 0xffffff, 1));
+  p.push(vp(side([[-5.05, SILL - 0.02], [-5.05, 3.0], [-5.4, 3.0], [-5.6, 2.8], [-5.62, SILL - 0.02]], 2.5, 0.06), 0xffffff, 1));
+  p.push(vp(side([[4.97, HEAD_Y], [4.97, 3.0], [-5.07, 3.0], [-5.07, HEAD_Y]], 2.5, 0.05), 0xffffff, 1));
+  p.push(vp(box(2.3, 0.03, 10.0, 0, HEAD_Y - 0.01, -0.05), 0xd8d4c8, 0, 0, M_MATTE)); // ceiling
   for (const sx of [-1, 1]) {
-    p.push(vp(box(0.02, 0.86, 9.6, sx * 1.255, 2.2, -0.45), 0x121a20, 0, 0, M_GLASS));
-    for (let z = -5.1; z <= 4.4; z += 1.05) p.push(vp(box(0.03, 0.88, 0.1, sx * 1.26, 2.2, z), 0xffffff, 1));
+    // Window pillars, a rain gutter over the openings, and a few panes slid half shut.
+    for (let z = -5.0; z <= 4.9; z += 1.1) p.push(vp(box(0.07, HEAD_Y - SILL, 0.1, sx * 1.2, (SILL + HEAD_Y) / 2, z), 0xffffff, 1));
+    p.push(vp(box(0.06, 0.05, 10.1, sx * 1.27, HEAD_Y + 0.03, -0.05), 0xffffff, 1));
+    for (let z = -5.0, i = 0; z < 4.8; z += 1.1, i++) {
+      if ((i * 5 + (sx > 0 ? 2 : 0)) % 3 === 0) p.push(vp(box(0.015, HEAD_Y - SILL - 0.06, 0.52, sx * 1.17, (SILL + HEAD_Y) / 2, z + 0.3), 0x2a3a40, 0, 0, M_GLASS));
+    }
     p.push(vp(box(0.03, 0.18, 11.0, sx * 1.26, 1.55, 0), 0xffffff, 2)); // livery stripe
     p.push(vp(box(0.03, 0.08, 11.0, sx * 1.26, 1.3, 0), 0xffffff, 3));
     p.push(vp(rod(0.02, [sx * 1.2, 2.6, 5.4], [sx * 1.45, 2.4, 5.9], 4), 0x1a1a1a)); // mirror arm
     p.push(vp(box(0.06, 0.32, 0.16, sx * 1.46, 2.2, 5.92), 0x1a1a1a));
+    // Tube lights along the ceiling, lit at night.
+    p.push(vp(box(0.06, 0.04, 8.6, sx * 0.62, HEAD_Y - 0.04, -0.2), 0xeef4ff, 0, 0.7, M_GLASS));
   }
+  // Inside: seat rows either side of the aisle, the driver's cab, and passengers in about half the
+  // seats (the lower body hides everything below the sills).
+  const seatCol = 0x7a2430;
+  let k = 0;
+  for (let z = -4.4; z <= 3.9; z += 0.92) {
+    for (const sx of [-0.62, 0.62]) {
+      p.push(vp(rbox(0.86, 0.62, 0.09, 0.03, sx, SILL + 0.22, z - 0.3), seatCol, 0, 0, M_MATTE));
+      p.push(vp(box(0.8, 0.05, 0.06, sx, SILL + 0.54, z - 0.3), 0x8e949a, 0, 0, M_CHROME)); // grab rail
+      for (const px of [-0.21, 0.21]) {
+        k++;
+        if ((k * 7 + Math.floor(z * 3)) % 5 < 2) continue;
+        seated(p, sx + px, SILL - 0.08, z - 0.12, k % 2 ? 2 : 3, { arms: 'lap', sari: k % 4 === 1, dark: k % 3 === 0 });
+      }
+    }
+  }
+  p.push(vp(rod(0.02, [0, HEAD_Y - 0.12, -4.8], [0, HEAD_Y - 0.12, 4.6], 5), 0x8e949a, 0, 0, M_CHROME)); // standing rail
+  seated(p, 0.7, SILL - 0.25, 4.6, 3, { arms: 'wheel', reach: 0.5 });
+  p.push(vp(cyl(0.22, 0.22, 0.04, 14).rotateX(-1.1).translate(0.7, SILL + 0.15, 5.12), 0x161616));
   // Kerb-side doors (dark recesses), front and middle.
   for (const z of [4.6, 0.2]) p.push(vp(box(0.03, 1.9, 0.9, 1.26, 1.4, z), 0x111417, 0, 0, M_GLASS));
   // Windscreen in two halves, destination board, grille, bumper and lamps.
@@ -483,14 +514,6 @@ export function busDetail() {
   p.push(vp(rbox(1.2, 0.3, 1.2, 0.08, 0.2, 3.2, 0.8), 0x3b5d7a, 0, 0, M_MATTE));
   for (const sx of [-0.3, 0.3]) p.push(vp(rod(0.02, [sx, 1.2, -5.66], [sx, 3.15, -5.66], 4), 0x8e949a, 0, 0, M_CHROME));
   for (let y = 1.4; y < 3.1; y += 0.3) p.push(vp(rod(0.015, [-0.3, y, -5.66], [0.3, y, -5.66], 4), 0x8e949a, 0, 0, M_CHROME));
-  // Passengers' heads in the windows and the driver.
-  for (let z = -4.6; z <= 3.8; z += 1.05) for (const sx of [-0.8, 0.8]) {
-    if (Math.abs((z * 7.3 + sx * 3.1) % 2) < 1.3) {
-      p.push(vp(sphere(0.12, sx, 2.32, z, 8, 6), SKIN, 0, 0, M_MATTE));
-      p.push(vp(new THREE.SphereGeometry(0.125, 8, 5, 0, Math.PI * 2, 0, Math.PI * 0.45).translate(sx, 2.35, z), HAIR, 0, 0, M_MATTE));
-      p.push(vp(box(0.36, 0.3, 0.25, sx, 2.0, z), 0xffffff, z > 0 ? 2 : 3, 0, M_MATTE));
-    }
-  }
   p.push(vp(box(2.3, 0.2, 10.6, 0, 0.42, 0), 0x0d0d0e, 0, 0, M_MATTE));
   return merge(p);
 }

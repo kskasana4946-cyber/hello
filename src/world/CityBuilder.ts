@@ -4,7 +4,7 @@ import { chunkInstances } from './chunkInstances';
 import { collapseGroups } from '../render/meshUtils';
 import { buildStreetLife, type StreetLifeHandles } from './StreetLife';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { rng } from '../core/math';
+import { rng, smoothstep } from '../core/math';
 import type { Physics } from '../physics/Physics';
 import {
   AREAS, BUILDINGS, LOCATIONS, PLAY_HALF, ROAD_WAYS, WORLD_LIMIT, insideBuilding, locPoint, onOtherRoad, onRoad, parallelTwin, terrainHeight,
@@ -16,6 +16,10 @@ import { inAirfield } from './AirstripLayout';
 import { buildPlotWalls } from './PlotWalls';
 import { clearFootprints } from './footprints';
 
+/** How many street lamps reflect in the wet roads at once. */
+export const LAMP_REFL = 12;
+export const CAR_REFL = 8;
+
 /** Uniforms shared by materials that react to time of day / weather. */
 export const worldUniforms = {
   uNight: { value: 0 },
@@ -23,6 +27,13 @@ export const worldUniforms = {
   uTime: { value: 0 },
   /** Outdoor light level, 0 at night to 1 on a clear day (lights the rooms seen through windows). */
   uDaylight: { value: 1 },
+  /**
+   * The street lamps nearest the camera, for their mirror streaks on wet roads: xyz of each lens,
+   * w its strength (0 when unlit or far). See addWetness.
+   */
+  uLampRefl: { value: new Float32Array(LAMP_REFL * 4) },
+  /** Head and tail lamps of the nearest traffic, the same way (w < 0 for a red tail lamp). */
+  uCarRefl: { value: new Float32Array(CAR_REFL * 4) },
 };
 
 export interface CityHandles {
@@ -35,6 +46,8 @@ export interface CityHandles {
   street: StreetLifeHandles;
   /** The airstrip's own per-frame lights (night, PAPI, windsock). */
   airfield: { update(dt: number, night: number, rain: number, viewer: THREE.Vector3, time: number): void };
+  /** Picks the lamps near the eye for the wet-road streaks (see uLampRefl). */
+  updateLampReflections(eye: THREE.Vector3, night: number): void;
 }
 
 const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
@@ -123,11 +136,13 @@ function disc(b: GeoBuilder, x: number, z: number, r: number, y: number) {
  * Rain on paved surfaces: the surface darkens and turns satin, and puddles collect in dips and
  * wheel ruts, where it becomes a near-mirror for the live reflection probe (street lights, signs).
  */
-function addWetness(m: THREE.MeshStandardMaterial, puddles: number, wetRough = 0.32) {
+function addWetness(m: THREE.MeshStandardMaterial, puddles: number, wetRough = 0.24) {
   // Programs are cached by onBeforeCompile's source, which is the same for every variant here.
-  m.customProgramCacheKey = () => `wet-${puddles}-${wetRough}`;
+  m.customProgramCacheKey = () => `wet-2-${puddles}-${wetRough}`;
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uWet = worldUniforms.uWet;
+    shader.uniforms.uLampRefl = worldUniforms.uLampRefl;
+    shader.uniforms.uCarRefl = worldUniforms.uCarRefl;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec2 vRoadW;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvRoadW = (modelMatrix * vec4(transformed, 1.0)).xz;');
@@ -136,6 +151,18 @@ function addWetness(m: THREE.MeshStandardMaterial, puddles: number, wetRough = 0
         #define PUDDLES ${puddles.toFixed(2)}
         #define WET_ROUGH ${wetRough.toFixed(2)}
         uniform float uWet;
+        uniform vec4 uLampRefl[${LAMP_REFL}];
+        uniform vec4 uCarRefl[${CAR_REFL}];
+        // One light's GGX lobe on the road (see the lamp streaks below).
+        float streak(vec4 L, vec3 wp, vec3 n, vec3 v, float a2) {
+          if (L.w <= 0.0) return 0.0;
+          vec3 ld = L.xyz - wp;
+          float dd = dot(ld, ld);
+          ld *= inversesqrt(dd);
+          float nh = max(dot(n, normalize(ld + v)), 0.0);
+          float dn = nh * nh * (a2 - 1.0) + 1.0;
+          return L.w * a2 / (3.14159265 * dn * dn) * max(dot(n, ld), 0.0) / (1.0 + dd * 0.004);
+        }
         varying vec2 vRoadW;
         float rn(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float vn(vec2 p) {
@@ -152,7 +179,28 @@ function addWetness(m: THREE.MeshStandardMaterial, puddles: number, wetRough = 0
         roughnessFactor = mix(roughnessFactor, WET_ROUGH, wetK);
         roughnessFactor = mix(roughnessFactor, 0.04, puddle);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        normal = normalize(mix(normal, (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz, puddle));`);
+        normal = normalize(mix(normal, (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz, puddle));`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        // Street lamps mirrored in the wet road. On a wet street every lamp throws a long glowing
+        // streak down the road toward you: the microfacet lobe of a glossy surface seen at a grazing
+        // angle stretches out along the view. The lamps themselves are not lights here (only their
+        // pools are), so each of the nearest few adds this lobe directly; puddles sharpen it to a
+        // near-mirror image of the lens.
+        if (wetK > 0.0) {
+          vec3 wpS = cameraPosition + (vec4(-vViewPosition, 0.0) * viewMatrix).xyz;
+          vec3 nW = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+          vec3 vW = normalize(cameraPosition - wpS);
+          float ra = max(roughnessFactor, 0.12);
+          float a2 = ra * ra * ra * ra;
+          vec3 acc = vec3(0.0);
+          for (int i = 0; i < ${LAMP_REFL}; i++) acc += vec3(1.0, 0.8, 0.55) * streak(uLampRefl[i], wpS, nW, vW, a2);
+          for (int i = 0; i < ${CAR_REFL}; i++) {
+            vec4 L = uCarRefl[i];
+            acc += (L.w > 0.0 ? vec3(1.0, 0.96, 0.86) : vec3(1.0, 0.07, 0.03)) * streak(vec4(L.xyz, abs(L.w)), wpS, nW, vW, a2);
+          }
+          float fr = 0.04 + 0.96 * pow(1.0 - max(dot(nW, vW), 0.0), 5.0);
+          reflectedLight.directSpecular += min(acc * fr, vec3(40.0)) * wetK * (0.5 + 0.5 * puddle + 0.5 * PUDDLES) * 0.2;
+        }`);
   };
 }
 
@@ -438,17 +486,18 @@ function makeFacadeMaterial() {
             if (!(kind > 2.5 && kind < 3.5)) {
               // Photoscanned painted plaster under the paint colour. On older houses and shop
               // rows it has fallen away in patches, mostly low down, to the brick underneath.
-              pbrUv = f / 1.4 + vec2(fract(seed * 0.37) * 17.0, fract(seed * 0.71) * 9.0);
+              pbrUv = f / 1.0 + vec2(fract(seed * 0.37) * 17.0, fract(seed * 0.71) * 9.0);
               pbrK = 1.0 - far;
               // Far walls weigh the scan at zero: skip its six texture reads altogether (pbrS keeps
               // its neutral default). Most of a street view's wall pixels are far ones.
               if (pbrK > 0.002) pbrS = pbrFetch(uPlD, uPlN, uPlA, pbrUv);
-              col *= mix(vec3(1.0), pbrS.alb / uPlM, 0.5 * pbrK);
+              col *= mix(vec3(1.0), pbrS.alb / uPlM, 0.3 * pbrK);
               if (kind < 0.5 || kind > 3.5) {
-                float old = step(0.55, fract(seed * 7.13));
-                float dn = pbrNoise(f * vec2(0.45, 0.6) + seed * 13.0) * 0.7 + pbrNoise(f * 1.7 + 5.0) * 0.3;
-                float low = 1.0 - smoothstep(0.3, 2.6, f.y);
-                float dmg = smoothstep(0.71, 0.76, dn + low * 0.22 - (1.0 - old) * 0.3) * pbrK;
+                // About a third of them are old enough to show it, in a few small patches.
+                float old = step(0.68, fract(seed * 7.13));
+                float dn = pbrNoise(f * vec2(0.75, 0.95) + seed * 13.0) * 0.7 + pbrNoise(f * 2.3 + 5.0) * 0.3;
+                float low = 1.0 - smoothstep(0.3, 2.2, f.y);
+                float dmg = smoothstep(0.8, 0.84, dn + low * 0.14 - (1.0 - old) * 0.4) * pbrK;
                 if (dmg > 0.001) {
                   PbrS d = pbrFetch(uDmD, uDmN, uDmA, f / 2.2 + seed * 3.0);
                   col = mix(col, d.alb * 1.05, dmg);
@@ -489,6 +538,8 @@ function makeFacadeMaterial() {
                   float colm = box1(-0.02, 0.32, fract(f.x / (bayW * 2.0)) * bayW * 2.0, aa);
                   col = mix(brick, cement * 0.92, clamp(beam + colm, 0.0, 1.0));
                 }
+                // Raw cement is smoother than sand-faced paint, and brick has its own relief.
+                pbrK *= vWall > 1.5 ? 0.15 : 0.6;
               }
               // Window shape, one per building: classic casements, wide sliding windows, tall
               // narrow ones, or casements with a fanlight; towers get wide strips.
@@ -523,7 +574,15 @@ function makeFacadeMaterial() {
                 float sc = fh(vec3(floor(f.x / (bayW * 2.0)), 9.0, seed));
                 vec3 signCol = sc < 0.2 ? vec3(0.85, 0.15, 0.12) : sc < 0.4 ? vec3(0.1, 0.35, 0.75) : sc < 0.6 ? vec3(0.95, 0.75, 0.1) : sc < 0.8 ? vec3(0.1, 0.55, 0.3) : vec3(0.92, 0.92, 0.9);
                 col = mix(col, signCol, sign);
-                col = mix(col, vec3(0.55, 0.57, 0.58) * (0.85 + 0.15 * step(0.5, fract(f.y * 6.0))), shutter);
+                // Corrugated steel shutter: rounded ribs every 8 cm, darker toward the foot where it
+                // is scuffed, a bottom rail with the padlock hasps; some painted the shop's colour.
+                float rib = fract(f.y * 12.5);
+                float ribS = 0.78 + 0.22 * smoothstep(0.0, 0.5, rib) * (1.0 - smoothstep(0.7, 1.0, rib)) * (1.0 - far);
+                vec3 shCol = fh(vec3(bay, 4.0, seed)) < 0.3 ? signCol * 0.75 + 0.08 : vec3(0.55, 0.57, 0.58);
+                vec3 shutterCol = shCol * ribS * mix(0.72, 1.0, smoothstep(0.0, 0.9, f.y));
+                shutterCol = mix(shutterCol, vec3(0.2, 0.2, 0.21), box1(0.0, 0.14, f.y, aa));
+                shutterCol = mix(shutterCol, vec3(0.12), box1(0.05, 0.11, f.y, aa) * (box1(0.3, 0.36, fx, aa / bayW) + box1(0.64, 0.7, fx, aa / bayW)));
+                col = mix(col, shutterCol, shutter);
                 col = mix(col, vec3(0.16, 0.14, 0.12), front);
                 // An open shop at night reads as a lit room, not a light box: a tube light under
                 // the lintel, shelves stacked with goods in silhouette, the floor dimmer, and every
@@ -535,6 +594,7 @@ function makeFacadeMaterial() {
                 float tube = box1(2.28, 2.4, f.y, aa) * box1(0.2, 0.8, fx, aa / bayW);
                 fGlow += front * roomCol * ((0.12 + uNight * 0.42) * (0.6 + 0.8 * sk) * shelves * depth + tube * uNight * 2.2);
                 fGlow += sign * signCol * uNight * 0.35;
+                pbrK *= 1.0 - clamp(shutter + front + sign, 0.0, 1.0);
               }
               // Floor bands (the slab edge shows as a projecting band) and the parapet coping in the
               // accent colour; a cement plinth along the base.
@@ -569,6 +629,7 @@ function makeFacadeMaterial() {
                 }
                 dcol = mix(dcol, vec3(0.78, 0.76, 0.72), clamp(jamb, 0.0, 1.0) * 0.8);
                 col = mix(col, dcol, dm * (1.0 - far * 0.5));
+                pbrK *= 1.0 - dm; // painted steel and timber, not plaster
                 // A step up from the street.
                 col = mix(col, vec3(0.6, 0.58, 0.54), box1(-dw * 0.5 - 0.15, dw * 0.5 + 0.15, lx, aa) * box1(0.1, g0, f.y, aa) * (1.0 - garage));
               }
@@ -687,6 +748,7 @@ function makeFacadeMaterial() {
               }
               winCol = mix(winCol, grilleCol, gm);
               col = mix(col, winCol, win);
+              pbrK *= 1.0 - win;
               fGlass = win * glassK * (1.0 - gm);
               fGlow += winGlow * win * (1.0 - gm);
               fBump = 1.0 - win;
@@ -722,7 +784,7 @@ function makeFacadeMaterial() {
           #if FACADE_PBR
           vec3 pn = pbrS.nrm;
           // Sand-faced plaster is fine-grained: a gentle relief on walls, the full scan on roof slabs.
-          pn.xy *= (vInfo.w > 0.5 ? 1.4 : 0.45) * pbrK * fBump * pbrFade(pbrUv, 2048.0);
+          pn.xy *= (vInfo.w > 0.5 ? 1.4 : 0.22) * pbrK * fBump * pbrFade(pbrUv, 2048.0);
           normal = normalize(pbrTBN(normal, -vViewPosition, pbrUv) * pn);
           #endif
         }`,
@@ -730,7 +792,7 @@ function makeFacadeMaterial() {
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>
         #if FACADE_PBR
         {
-          float ao = mix(1.0, pbrS.arm.r, 0.8 * pbrK * fBump);
+          float ao = mix(1.0, pbrS.arm.r, (vInfo.w > 0.5 ? 0.8 : 0.45) * pbrK * fBump);
           reflectedLight.indirectDiffuse *= ao;
           reflectedLight.directDiffuse *= mix(1.0, ao, 0.35);
         }
@@ -1450,6 +1512,7 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics, poleLamps: { x:
   });
   const pool = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), poolMat, nArms);
   pool.renderOrder = 2;
+  const heads: number[] = [];
   let ai = 0;
   posts.forEach((s, i) => {
     const gy = terrainHeight(s.x, s.z);
@@ -1469,6 +1532,7 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics, poleLamps: { x:
       m4.compose(new THREE.Vector3(ex, gy + s.h + 0.18, ez), q.clone().multiply(tilt), one);
       head.setMatrixAt(ai, m4);
       lens.setMatrixAt(ai, m4);
+      heads.push(ex + Math.sin(rot) * 0.32, gy + s.h + 0.12, ez + Math.cos(rot) * 0.32);
       const r = s.h * 1.8;
       const px = ex + Math.sin(rot) * 0.3, pz = ez + Math.cos(rot) * 0.3;
       m4.compose(new THREE.Vector3(px, terrainHeight(px, pz) + 0.04, pz), q.identity(), new THREE.Vector3(r * 2, 1, r * 2));
@@ -1483,7 +1547,7 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics, poleLamps: { x:
   for (const sp of posts) physics.addStaticBox(sp.x, terrainHeight(sp.x, sp.z) + sp.h / 2, sp.z, 0.14, sp.h / 2, 0.14);
   pole.name = 'lamp-pole'; plinth.name = 'lamp-plinth'; arm.name = 'lamp-arm'; head.name = 'lamp-head'; lens.name = 'lamp-lens'; pool.name = 'lamp-pool';
   scene.add(pole, plinth, arm, head, lens, pool);
-  return { lampMat, poolMat, pool };
+  return { lampMat, poolMat, pool, heads: new Float32Array(heads) };
 }
 
 /** Shikhara surface: saffron with horizontal courses and lighter vertical ribs. */
@@ -1893,6 +1957,46 @@ function buildAirfield(scene: THREE.Scene, physics: Physics) {
   return buildAirstrip(scene, physics, { asphalt, concrete, grass });
 }
 
+/**
+ * Keeps uLampRefl filled with the lamps nearest the eye. The list is re-sorted when the eye has
+ * moved a few metres; strengths fade with distance so lamps never pop in or out of the set.
+ */
+function lampReflector(heads: Float32Array) {
+  const n = heads.length / 3;
+  const order: number[] = [];
+  const at = new THREE.Vector3(1e9, 0, 0);
+  const RANGE = 70;
+  return (eye: THREE.Vector3, night: number) => {
+    const out = worldUniforms.uLampRefl.value;
+    if (at.distanceToSquared(eye) > 4) {
+      at.copy(eye);
+      order.length = 0;
+      const d2: number[] = [];
+      for (let i = 0; i < n; i++) {
+        const dx = heads[i * 3] - eye.x, dz = heads[i * 3 + 2] - eye.z;
+        const d = dx * dx + dz * dz;
+        if (d > RANGE * RANGE) continue;
+        let k = order.length;
+        if (k === LAMP_REFL && d >= d2[k - 1]) continue;
+        while (k > 0 && d2[k - 1] > d) k--;
+        order.splice(k, 0, i);
+        d2.splice(k, 0, d);
+        if (order.length > LAMP_REFL) { order.pop(); d2.pop(); }
+      }
+    }
+    for (let k = 0; k < LAMP_REFL; k++) {
+      const i = order[k];
+      if (i === undefined || night <= 0.01) { out[k * 4 + 3] = 0; continue; }
+      const x = heads[i * 3], y = heads[i * 3 + 1], z = heads[i * 3 + 2];
+      const d = Math.hypot(x - eye.x, z - eye.z);
+      out[k * 4] = x; out[k * 4 + 1] = y; out[k * 4 + 2] = z;
+      // The farthest of the set fades out, so swapping it for another is never seen.
+      const edge = order.length === LAMP_REFL ? Math.hypot(heads[order[LAMP_REFL - 1] * 3] - at.x, heads[order[LAMP_REFL - 1] * 3 + 2] - at.z) : RANGE;
+      out[k * 4 + 3] = night * smoothstep(edge + 2, edge * 0.75, d);
+    }
+  };
+}
+
 export function buildCity(scene: THREE.Scene, physics: Physics) {
   const roadMaterials = buildRoads(scene);
   buildAreas(scene);
@@ -1912,5 +2016,8 @@ export function buildCity(scene: THREE.Scene, physics: Physics) {
   const airfield = buildAirfield(scene, physics);
   // Per-cell frustum culling for the city-wide instanced meshes (see chunkInstances).
   chunkInstances(scene);
-  return { roadMaterials, lampMaterial: lights.lampMat, lampPools: lights.pool, lighthouseBeam: new THREE.Object3D(), street, airfield };
+  return {
+    roadMaterials, lampMaterial: lights.lampMat, lampPools: lights.pool, lighthouseBeam: new THREE.Object3D(), street, airfield,
+    updateLampReflections: lampReflector(lights.heads),
+  };
 }
