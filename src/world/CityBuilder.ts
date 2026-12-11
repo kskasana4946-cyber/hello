@@ -365,11 +365,11 @@ function buildAreas(scene: THREE.Scene) {
 
 const KIND_ID: Record<Building['kind'], number> = { house: 0, block: 1, tower: 2, shed: 3, shops: 4 };
 const PAINT: Record<Building['kind'], number[]> = {
-  house: [0xeadcc0, 0xe8b996, 0xdca3a0, 0xeed79a, 0xa9c7d9, 0xb7d3b0, 0xefeee6, 0xc6785a, 0xc7b5d6, 0xb07254, 0xf0e2c8, 0xd9c7a6],
+  house: [0xeadcc0, 0xe8b996, 0xdcb0a4, 0xeed79a, 0xbfcdd4, 0xc9d1b4, 0xefeee6, 0xc98a6c, 0xd6c4c0, 0xb98468, 0xf0e2c8, 0xd9c7a6, 0xe4e0d6, 0xcfc8bb],
   block: [0xe6dccb, 0xcfcac0, 0xe2cda8, 0xd8b9a0, 0xe9e4da],
   tower: [0xefe9dd, 0xe4ddd0, 0xd6d4cf, 0xeadbc4, 0xd9c9b5],
   shed: [0x9aa2a8, 0x6f8fae, 0xd4d4ce, 0x9b6e4e, 0xb9bdbf],
-  shops: [0xeadcc0, 0xe8b996, 0xefeee6, 0xeed79a, 0xa9c7d9, 0xd9c7a6, 0xc9c3b8],
+  shops: [0xeadcc0, 0xe8b996, 0xefeee6, 0xeed79a, 0xbfcdd4, 0xd9c7a6, 0xc9c3b8],
 };
 
 function makeFacadeMaterial() {
@@ -475,6 +475,13 @@ function makeFacadeMaterial() {
             float onPara = step(height + 0.02, f.y);
             float top = height + paraH - f.y;
             vec3 col = diffuseColor.rgb;
+            // Paint out here is sun-bleached and filmed with Rajasthan dust: much less saturated
+            // than it went on, warmer, and greyer still on older buildings.
+            {
+              float wl = dot(col, vec3(0.2126, 0.7152, 0.0722));
+              float fade = 0.55 - 0.15 * fract(seed * 5.31);
+              col = mix(vec3(wl), col, fade) * vec3(1.04, 1.0, 0.93);
+            }
             // Two-tone paint, as on most Indian houses: an accent colour on the floor bands, the
             // parapet and the plinth (terracotta, maroon, cement grey or a deeper wall tint).
             float ak = fract(seed * 3.71);
@@ -784,7 +791,7 @@ function makeFacadeMaterial() {
           #if FACADE_PBR
           vec3 pn = pbrS.nrm;
           // Sand-faced plaster is fine-grained: a gentle relief on walls, the full scan on roof slabs.
-          pn.xy *= (vInfo.w > 0.5 ? 1.4 : 0.22) * pbrK * fBump * pbrFade(pbrUv, 2048.0);
+          pn.xy *= (vInfo.w > 0.5 ? 1.4 : 0.1) * pbrK * fBump * pbrFade(pbrUv, 2048.0);
           normal = normalize(pbrTBN(normal, -vViewPosition, pbrUv) * pn);
           #endif
         }`,
@@ -792,7 +799,7 @@ function makeFacadeMaterial() {
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>
         #if FACADE_PBR
         {
-          float ao = mix(1.0, pbrS.arm.r, (vInfo.w > 0.5 ? 0.8 : 0.45) * pbrK * fBump);
+          float ao = mix(1.0, pbrS.arm.r, (vInfo.w > 0.5 ? 0.8 : 0.2) * pbrK * fBump);
           reflectedLight.indirectDiffuse *= ao;
           reflectedLight.directDiffuse *= mix(1.0, ao, 0.35);
         }

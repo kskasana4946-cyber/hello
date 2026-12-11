@@ -210,8 +210,10 @@ export class FrameGovernor {
 export function detectPreset(): Exclude<GraphicsPreset, 'custom'> {
   const touch = matchMedia('(pointer: coarse)').matches;
   const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
-  if (touch) return mem >= 6 ? 'medium' : 'low';
-  return mem >= 8 ? 'high' : 'medium';
+  // Start as high as the device might hold: the adaptive governor (see degraded()) gives effects
+  // back one step at a time the moment the frame rate dips, so nobody is stuck with a slideshow.
+  if (touch) return mem >= 8 ? 'high' : mem >= 4 ? 'medium' : 'low';
+  return mem >= 8 ? 'ultra' : 'high';
 }
 
 export interface GraphicsHooks {

@@ -46,6 +46,27 @@ npm run preview    # serve the built game from dist/ (http://localhost:4173)
 `python3 -m http.server 8080 --directory dist` then open http://localhost:8080). Opening `dist/index.html`
 straight from disk does **not** work, because browsers block WebAssembly and modules on `file://`.
 
+### On an Android phone (Termux)
+
+The zip includes the built game, so the phone only needs a tiny web server:
+
+1. Install **Termux** from F-Droid or GitHub (the Play Store build is outdated), then open it.
+2. Give it storage access and install Python and unzip (one time):
+   ```sh
+   termux-setup-storage
+   pkg update -y && pkg install -y python unzip
+   ```
+3. Unzip the game into Termux's home folder and start it (it was saved to Download):
+   ```sh
+   cd ~ && unzip -o /sdcard/Download/harbor-vale.zip -d harbor-vale
+   sh harbor-vale/play-termux.sh
+   ```
+4. Open **http://localhost:8080** in Chrome on the phone. Keep Termux running in the background;
+   press Ctrl+C in Termux to stop. Next time only step 3's last line is needed.
+
+On a phone, pick **Settings → Graphics → Low**. The game uses on-screen touch controls; a
+Bluetooth keyboard or a gamepad also works.
+
 Requires a browser with WebGL2 and WebAssembly (current Chrome, Edge, Firefox, Safari). On slower
 machines or phones, pick **Settings → Graphics → Low or Medium**.
 
