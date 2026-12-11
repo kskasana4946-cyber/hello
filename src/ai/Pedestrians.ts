@@ -633,17 +633,29 @@ export class Pedestrians {
       h.root.scale.setScalar(p.body === 'man' ? p.height / 1.0 : p.height / 0.94);
       p.full = h;
     }
-    // Cloth: the nearest few simulate; the rest carry their stole rigidly.
+    // Cloth: the nearest few in view simulate; the rest (and anyone behind the camera) carry
+    // their stole rigidly.
     let sims = 0;
     for (const p of near) {
       if (!p.full) continue;
-      p.full.clothLevel = p.dist < 16 && sims < 6 ? 2 : 1;
+      p.full.clothLevel = p.dist < 16 && sims < 6 && !this.behind(p) ? 2 : 1;
       if (p.full.clothLevel === 2) sims++;
     }
   }
 
+  private viewFwd: THREE.Vector3 | null = null;
+  private viewFocus = new THREE.Vector3();
+  /** Well behind the camera, so out of view (the camera sits at most a few metres behind the focus). */
+  private behind(p: Ped) {
+    const f = this.viewFwd;
+    if (!f) return false;
+    return (p.position.x - this.viewFocus.x) * f.x + (p.position.z - this.viewFocus.z) * f.z < -7;
+  }
+
   update(dt: number, focus: THREE.Vector3, cars: Vehicle[], onHit: (car: Vehicle, speed: number) => void, camFwd: THREE.Vector3 | null = null) {
     this.uTime.value += dt;
+    this.viewFwd = camFwd;
+    this.viewFocus.copy(focus);
     // Once every crowd look has streamed in, re-dress everyone not shown up close.
     if (!this.crowdOn && crowdSettled() && crowdReady().length) {
       this.crowdOn = true;
@@ -737,7 +749,9 @@ export class Pedestrians {
           h.root.position.copy(p.position);
           h.root.rotation.y = p.yaw;
           h.speed01 = run ? 0.55 : moving ? 0.15 * (p.speed / 1.3) : 0;
-          h.lodSkip = p.dist > 28 ? 1 / 15 : p.dist > 15 ? 1 / 30 : 0;
+          // Animation LOD: full rate up close, less far away, and out of view just enough to
+          // keep their shadows walking (a trick as old as crowds in games).
+          h.lodSkip = this.behind(p) ? 1 / 8 : p.dist > 28 ? 1 / 15 : p.dist > 15 ? 1 / 30 : 0;
         } else if (p.body3) {
           const pos = p.body3.GetPosition(), rot = p.body3.GetRotation();
           const q = new THREE.Quaternion(rot.GetX(), rot.GetY(), rot.GetZ(), rot.GetW());

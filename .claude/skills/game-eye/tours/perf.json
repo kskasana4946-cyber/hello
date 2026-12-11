@@ -1,0 +1,6 @@
+[
+  { "name": "market-day", "at": "market", "hour": 10, "frames": 30, "look": "Busy street on foot: crowd, shops, traffic" },
+  { "name": "bypass-day", "at": "tower", "hour": 11.5, "frames": 30, "look": "Wide road, long view down the bypass" },
+  { "name": "driving", "at": "tower", "hour": 11, "drive": "sedan", "frames": 30, "look": "Driving: chase camera" },
+  { "name": "night-street", "at": "market", "hour": 22, "frames": 30, "look": "Night: lamps and lit windows" }
+]

@@ -1228,6 +1228,7 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics, poleLamps: { x:
   pool.visible = false;
   // Solid poles: thin static colliders so cars and people can't pass through them.
   for (const sp of posts) physics.addStaticBox(sp.x, terrainHeight(sp.x, sp.z) + sp.h / 2, sp.z, 0.14, sp.h / 2, 0.14);
+  pole.name = 'lamp-pole'; plinth.name = 'lamp-plinth'; arm.name = 'lamp-arm'; head.name = 'lamp-head'; lens.name = 'lamp-lens'; pool.name = 'lamp-pool';
   scene.add(pole, plinth, arm, head, lens, pool);
   return { lampMat, poolMat, pool };
 }
@@ -1521,6 +1522,7 @@ function buildWeeds(scene: THREE.Scene) {
   const geo = mergeGeometries([quad, quad.clone().rotateY(Math.PI / 2)])!;
   const mat = new THREE.MeshStandardMaterial({ map: makeWeedTexture(), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.95 });
   const mesh = new THREE.InstancedMesh(geo, mat, tufts.length);
+  mesh.name = 'weeds';
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
   tufts.forEach((t, i) => {
     q.setFromAxisAngle(up, t.rot);

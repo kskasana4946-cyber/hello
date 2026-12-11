@@ -56,6 +56,8 @@ node .claude/skills/game-eye/eye.mjs --tag base            # ~4–6 min on the s
 | `--preset low\|medium\|high\|ultra` | Graphics preset (default `high`) |
 | `--size 1280x720` | Viewport (default 960x540) |
 | `--build` | Force a rebuild |
+| `--no-build` | Use `dist/` as it is (e.g. a baseline built from stashed changes) |
+| `--profile [frames]` | Also measure CPU ms per game system (render, peds, physics, env, probe…) and draw calls / triangles per pass (main, shadow, reflection probe), averaged over 40 frames. Compare runs; absolute ms come from a slow software CPU |
 | `--list` | Print the named locations and interiors, then exit |
 
 ### View fields
@@ -71,10 +73,17 @@ node .claude/skills/game-eye/eye.mjs --tag base            # ~4–6 min on the s
 - `pov: true` for first person.
 - `pitch` and `yaw` (radians) to aim the camera.
 - `keys: [{ "key": "KeyW", "ms": 2000 }]` to hold keys before the shot.
-- `frames`: rendered frames to wait before the shot (default 50, since game time crawls on the software GPU), and `wait`, a minimum in ms (default 4000).
+- `frames`: rendered frames to wait before the shot (default 40, since game time crawls on the software GPU), and `wait`, a minimum in ms (default 4000).
 - `hud: false` to hide the HUD. `dialogue: true` keeps story dialogue on screen (it is closed by default).
 - `look`: what a human should check in this view.
 - `maxCalls` and `maxTris` to override the budgets (850 calls, 7M triangles).
+
+## Optimising
+
+1. Run `--profile --tag perf0` for a baseline.
+2. Change one thing.
+3. Run `--profile --tag perf1 --compare perf0`.
+4. Keep the change only if the CPU or call counts drop **and** `compare.png` looks identical.
 
 ## Quality bar
 

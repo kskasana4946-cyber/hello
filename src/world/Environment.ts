@@ -287,6 +287,11 @@ export class Environment {
     every: number;
     out: THREE.WebGLCubeRenderTarget | null;
     ready: boolean;
+    /** Where, when and in what light the last cycle started. */
+    at: THREE.Vector3;
+    t: number;
+    hour: number;
+    wet: number;
   } | null = null;
   private probeLevel = 0;
 
@@ -304,7 +309,7 @@ export class Environment {
       const size = level === 2 ? 128 : 64;
       const rt = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: false });
       const rig = new THREE.CubeCamera(0.5, 260, rt);
-      this.probe = { rt, rig, face: 0, frame: 0, every: level === 2 ? 2 : 4, out: null, ready: false };
+      this.probe = { rt, rig, face: 0, frame: 0, every: level === 2 ? 2 : 4, out: null, ready: false, at: new THREE.Vector3(1e9, 0, 0), t: -1e9, hour: -1, wet: -1 };
     }
     this.refreshEnvMap();
   }
@@ -312,10 +317,24 @@ export class Environment {
   private updateProbe(focus: THREE.Vector3) {
     const pr = this.probe;
     if (!pr) return;
+    if (pr.face === 0) {
+      // Like the environment maps of older consoles: re-shoot only when the picture would change.
+      // A cycle (6 faces, then a prefilter pass) starts when the player has moved a few metres,
+      // the light or the rain has changed, or every 2 s for passing traffic; standing still, the
+      // probe sleeps instead of re-rendering the same street over and over.
+      const moved = pr.at.distanceToSquared(focus) > 3 * 3;
+      const stale = this.time - pr.t > 2;
+      const light = Math.abs(this.hour - pr.hour) > 0.03 || Math.abs(this.rain - pr.wet) > 0.05;
+      if (pr.ready && !moved && !stale && !light) return;
+    }
     if (++pr.frame % pr.every) return;
     const r = this.renderer;
     const rig = pr.rig;
     if (pr.face === 0) {
+      pr.at.copy(focus);
+      pr.t = this.time;
+      pr.hour = this.hour;
+      pr.wet = this.rain;
       // A cycle starts: the probe sits at head height over the player and stays put for 6 faces.
       rig.position.set(focus.x, focus.y + 1.6, focus.z);
       rig.updateMatrixWorld(true);

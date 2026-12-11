@@ -66,7 +66,7 @@ function distStale() {
 }
 let server = null;
 async function ensureServer() {
-  if (args.build || distStale()) {
+  if (args.build || (!args['no-build'] && distStale())) {
     console.log('[eye] building (dist is older than src)…');
     execSync('npx vite build --logLevel error', { cwd: ROOT, stdio: 'inherit' });
   }
@@ -165,7 +165,8 @@ try {
   await page.goto(`${BASE}/?qa=1`);
   await page.waitForFunction(() => window.__harborVale, null, { timeout: 240000 });
   await page.waitForTimeout(1500);
-  await page.click('text=New game');
+  // Building the city blocks the page for a while: don't wait for the click to 'settle'.
+  await page.click('text=New game', { noWaitAfter: true, timeout: 120000 });
   await page.waitForFunction(() => window.__harborVale.debugState().state === 'playing', null, { timeout: 180000 });
   const loadSec = (Date.now() - t0) / 1000;
   const clearDialogue = async () => {
@@ -189,6 +190,79 @@ try {
     const left = ms - (Date.now() - t);
     if (left > 0) await page.waitForTimeout(left);
   };
+  // CPU time per game system and draw calls / triangles per render pass, averaged over n frames.
+  // Absolute numbers are from the software GPU's slow CPU: compare runs, don't read them as fps.
+  const profile = (n) => page.evaluate((n) => new Promise((res) => {
+    const g = window.__harborVale, R = g.renderer;
+    const ms = {}, undo = [];
+    const pass = { shadow: [0, 0], probe: [0, 0] };
+    const wrap = (obj, name, label, passKey) => {
+      if (!obj || typeof obj[name] !== 'function') return;
+      const f = obj[name];
+      obj[name] = function (...a) {
+        const t = performance.now(), c0 = R.info.render.calls, t0 = R.info.render.triangles;
+        try { return f.apply(this, a); } finally {
+          ms[label] = (ms[label] ?? 0) + performance.now() - t;
+          if (passKey) { pass[passKey][0] += R.info.render.calls - c0; pass[passKey][1] += R.info.render.triangles - t0; }
+        }
+      };
+      undo.push(() => { obj[name] = f; });
+    };
+    wrap(g, 'frame', 'frame');
+    wrap(g.graphics, 'render', 'render');
+    wrap(R.shadowMap, 'render', 'shadowMap', 'shadow');
+    wrap(g.env, 'updateProbe', 'probe', 'probe');
+    wrap(g.env, 'update', 'env');
+    wrap(g.peds, 'update', 'peds');
+    wrap(g.physics, 'step', 'physics');
+    wrap(g.player, 'update', 'player');
+    wrap(g.flow, 'update', 'flow');
+    wrap(g.vehicles, 'updateTraffic', 'traffic');
+    wrap(g.police, 'update', 'police');
+    wrap(g.props, 'update', 'props');
+    wrap(g.interiors, 'update', 'interiors');
+    wrap(g.particles, 'update', 'particles');
+    wrap(g, 'updateHud', 'hud');
+    wrap(g, 'updateCamera', 'camera');
+    // Draw calls by owner over the whole run: the mesh's name, else its parent's, else geometry + colour.
+    const owners = {};
+    const rbd = R.renderBufferDirect;
+    R.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
+      let o = object, name = '';
+      for (let i = 0; i < 4 && o && !name; i++, o = o.parent) name = o.name;
+      if (!name) name = `${geometry.type}:${material.type}${material.color ? '#' + material.color.getHexString() : ''}`;
+      const pass = R.getRenderTarget() === null ? 'main' : R.getRenderTarget()?.isWebGLCubeRenderTarget ? 'probe' : material.isMeshDepthMaterial || material.isMeshDistanceMaterial ? 'shadow' : 'rt';
+      const key = name;
+      const e = (owners[key] ??= { main: 0, shadow: 0, probe: 0, rt: 0 });
+      e[pass]++;
+      return rbd.apply(this, arguments);
+    };
+    undo.push(() => { R.renderBufferDirect = rbd; });
+    let k = 0, calls = 0, tris = 0;
+    const tick = () => {
+      calls += g.frameCalls; tris += g.frameTriangles;
+      if (++k < n) return requestAnimationFrame(tick);
+      for (const u of undo) u();
+      const out = {};
+      for (const [key, v] of Object.entries(ms)) out[key] = +(v / n).toFixed(2);
+      const total = out.frame ?? 0;
+      delete out.frame;
+      const sh = pass.shadow.map((x) => x / n), pr = pass.probe.map((x) => x / n);
+      // The probe renders inside env.update: don't count it twice.
+      if (out.env !== undefined && out.probe !== undefined) out.env = +(out.env - out.probe).toFixed(2);
+      res({
+        total,
+        ms: Object.fromEntries(Object.entries(out).sort((a, b) => b[1] - a[1])),
+        calls: [Math.round(calls / n - sh[0] - pr[0]), Math.round(sh[0]), Math.round(pr[0])],
+        tris: [Math.round((tris / n - sh[1] - pr[1]) / 1000), Math.round(sh[1] / 1000), Math.round(pr[1] / 1000)],
+        byOwner: Object.entries(owners)
+          .map(([k2, e]) => [k2, Object.fromEntries(Object.entries(e).filter(([, x]) => x).map(([p2, x]) => [p2, +(x / n).toFixed(1)]))])
+          .sort((a, b) => Object.values(b[1]).reduce((s2, x) => s2 + x, 0) - Object.values(a[1]).reduce((s2, x) => s2 + x, 0))
+          .slice(0, 30),
+      });
+    };
+    requestAnimationFrame(tick);
+  }), n);
   await clearDialogue();
   const startErrors = errors;
   errors = [];
@@ -238,7 +312,7 @@ try {
       if (v.keys) for (const k of v.keys) { await page.keyboard.down(k.key); await page.waitForTimeout(k.ms ?? 1000); await page.keyboard.up(k.key); }
       // Let streaming, shadows, exposure and the camera settle. SwiftShader runs at 1–3 fps and the game
       // clamps dt to 0.05 s, so game time crawls: wait for rendered frames, not wall-clock time.
-      await waitFrames(v.frames ?? 50, v.wait ?? 4000);
+      await waitFrames(v.frames ?? 40, v.wait ?? 4000);
       if (v.pitch !== undefined || v.yaw !== undefined) {
         await page.evaluate((v) => { const r = window.__harborVale.rig; if (v.pitch !== undefined) r.pitch = v.pitch; if (v.yaw !== undefined) r.yaw += v.yaw; }, v);
         await waitFrames(6, 0);
@@ -246,11 +320,13 @@ try {
       // Story dialogue can start once Mara arrives (e.g. entering the flat): close it and let the frame redraw.
       if (v.dialogue !== true && (await clearDialogue())) await waitFrames(4, 0);
       const st = await page.evaluate(() => window.__harborVale.debugState());
+      const prof = args.profile ? await profile(Number(args.profile) || 40) : null;
+      if (prof) console.log(`[eye] ${v.name.padEnd(16)} cpu/frame ${prof.total} ms: ${Object.entries(prof.ms).map(([k, x]) => `${k} ${x}`).join(', ')} | calls main/shadow/probe ${prof.calls.join('/')} | tris ${prof.tris.join('/')}k`);
       const png = await page.screenshot({ path: path.join(OUT, `${v.name}.png`) });
       const img = await analyse(page, png);
       const findings = judge(v, img, st, errors);
       if (findings.some((f) => f.level === 'error')) exitCode = 1;
-      const stats = { calls: st.drawCalls, tris: st.triangles, fps: st.fps, renderMs: st.renderMs, simMs: st.simMs, qualityDrop: st.qualityDrop, peds: st.peds, cars: st.cars, traffic: st.streetTraffic, player: st.player };
+      const stats = { prof, calls: st.drawCalls, tris: st.triangles, fps: st.fps, renderMs: st.renderMs, simMs: st.simMs, qualityDrop: st.qualityDrop, peds: st.peds, cars: st.cars, traffic: st.streetTraffic, player: st.player };
       results.push({ name: v.name, look: v.look ?? '', view: v, stats, image: img, findings, sec: (Date.now() - t) / 1000 });
       console.log(`[eye] ${v.name.padEnd(16)} ${String(st.drawCalls).padStart(4)} calls ${(st.triangles / 1e6).toFixed(2)}M tris  luma ${img.mean} contrast ${img.contrast} detail ${img.detail}  ${findings.map((f) => f.level + ': ' + f.msg).join(' | ') || 'ok'}`);
     } catch (e) {
@@ -268,6 +344,7 @@ try {
   for (const r of results) {
     md.push(`## ${r.name}`, r.look ? `Look for: ${r.look}` : '');
     if (r.stats) md.push(`- ${r.stats.calls} calls, ${(r.stats.tris / 1e6).toFixed(2)}M triangles, peds ${r.stats.peds}, cars ${r.stats.cars}`);
+    if (r.stats?.prof) md.push(`- CPU ${r.stats.prof.total} ms/frame (${Object.entries(r.stats.prof.ms).map(([k, x]) => `${k} ${x}`).join(', ')}); calls main/shadow/probe ${r.stats.prof.calls.join('/')}; triangles ${r.stats.prof.tris.join('/')}k`);
     if (r.image) md.push(`- luminance ${r.image.mean}, contrast ${r.image.contrast}, detail ${r.image.detail}, saturation ${r.image.saturation}, clipped ${r.image.clipped}`);
     for (const f of r.findings) md.push(`- **${f.level}**: ${f.msg}`);
     md.push('');
@@ -291,7 +368,8 @@ try {
     await sheet('compare.png', results.map((r) => {
       const o = oldRep.results.find((x) => x.name === r.name);
       const before = path.join(old, `${r.name}.png`);
-      const d = o?.stats && r.stats ? ` · calls ${o.stats.calls}→${r.stats.calls}, tris ${(o.stats.tris / 1e6).toFixed(2)}→${(r.stats.tris / 1e6).toFixed(2)}M` : '';
+      let d = o?.stats && r.stats ? ` · calls ${o.stats.calls}→${r.stats.calls}, tris ${(o.stats.tris / 1e6).toFixed(2)}→${(r.stats.tris / 1e6).toFixed(2)}M` : '';
+      if (o?.stats?.prof && r.stats?.prof) d += ` · CPU ${o.stats.prof.total}→${r.stats.prof.total} ms`;
       return { title: `${r.name}: before | after`, sub: d, imgs: [fs.existsSync(before) ? before : null, path.join(OUT, `${r.name}.png`)] };
     }));
   }
