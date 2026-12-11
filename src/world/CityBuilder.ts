@@ -469,7 +469,15 @@ function makeFacadeMaterial() {
                 col = mix(col, signCol, sign);
                 col = mix(col, vec3(0.55, 0.57, 0.58) * (0.85 + 0.15 * step(0.5, fract(f.y * 6.0))), shutter);
                 col = mix(col, vec3(0.16, 0.14, 0.12), front);
-                fGlow += front * vec3(1.0, 0.82, 0.55) * (0.25 + uNight * 0.9);
+                // An open shop at night reads as a lit room, not a light box: a tube light under
+                // the lintel, shelves stacked with goods in silhouette, the floor dimmer, and every
+                // shop a little different (warm bulbs or cool tube lights, brighter or dimmer).
+                float sk = fh(vec3(bay, 5.0, seed));
+                vec3 roomCol = mix(vec3(1.0, 0.8, 0.5), vec3(0.85, 0.92, 1.0), step(0.6, sk));
+                float shelves = 0.55 + 0.45 * smoothstep(0.35, 0.5, fract(f.y * 2.4)) * (0.6 + 0.4 * step(0.12, fract(fx * 3.0)));
+                float depth = 0.35 + 0.65 * smoothstep(0.2, 2.3, f.y);
+                float tube = box1(2.28, 2.4, f.y, aa) * box1(0.2, 0.8, fx, aa / bayW);
+                fGlow += front * roomCol * ((0.12 + uNight * 0.42) * (0.6 + 0.8 * sk) * shelves * depth + tube * uNight * 2.2);
                 fGlow += sign * signCol * uNight * 0.35;
               }
               // Floor bands (the slab edge shows as a projecting band) and the parapet coping in the

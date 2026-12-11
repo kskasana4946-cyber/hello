@@ -322,7 +322,7 @@ try {
         await waitFrames(6, 0);
       }
       // Story dialogue can start once Mara arrives (e.g. entering the flat): close it and let the frame redraw.
-      if (v.dialogue !== true && (await clearDialogue())) await waitFrames(4, 0);
+      if (v.dialogue !== true) for (let i = 0; i < 4 && (await clearDialogue()); i++) await waitFrames(4, 0);
       const st = await page.evaluate(() => window.__harborVale.debugState());
       const prof = args.profile ? await profile(Number(args.profile) || 40) : null;
       if (prof) console.log(`[eye] ${v.name.padEnd(16)} cpu/frame ${prof.total} ms: ${Object.entries(prof.ms).map(([k, x]) => `${k} ${x}`).join(', ')} | calls main/shadow/probe ${prof.calls.join('/')} | tris ${prof.tris.join('/')}k`);
