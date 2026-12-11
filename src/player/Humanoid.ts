@@ -147,6 +147,16 @@ export class Humanoid {
   clothLevel: 0 | 1 | 2 = 1;
 
   /** Secondary motion (bag, hair, cloth). Call after the animation and after placing the root this frame. */
+  private tiny: { mesh: THREE.Mesh; far: number }[] = [];
+  private tinyShown = true;
+  /** Distance LOD for eyes, teeth and lashes (call with the distance from the camera). */
+  setDetailDistance(d: number) {
+    const near = d < 20;
+    if (!near && !this.tinyShown) return;
+    this.tinyShown = near;
+    for (const t of this.tiny) t.mesh.visible = d < t.far;
+  }
+
   lateUpdate(dt: number) {
     if (!this.root.visible) return;
     this.courier?.update(dt);
@@ -254,6 +264,15 @@ export class Humanoid {
     }
     // One shadow draw call for the body parts that share a skin (instead of one per part).
     addShadowProxy(model, this.body);
+    // Tiny separate parts, each a draw call of its own: hidden once they would be a pixel or two.
+    model.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const n = `${m.name} ${(Array.isArray(m.material) ? m.material[0] : m.material)?.name ?? ''}`;
+      if (/teeth|tongue/i.test(n)) this.tiny.push({ mesh: m, far: 8 });
+      else if (/eyelash/i.test(n)) this.tiny.push({ mesh: m, far: 10 });
+      else if (/eye_?(left|right)|high-poly/i.test(n)) this.tiny.push({ mesh: m, far: 20 });
+    });
     // Crowd people with a stole: drape it at rest now (each pooled copy keeps its own).
     const info = crowdInfo(this.body);
     if (info?.stole) {

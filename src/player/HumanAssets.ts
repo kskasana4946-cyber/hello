@@ -271,10 +271,11 @@ function normalise(gltf: GLTF, height: number) {
   inner.traverse((o) => {
     const m = o as THREE.SkinnedMesh;
     if (m.isMesh) {
-      // Eyes, brows and lashes (43k skinned triangles on Mara) are far smaller than a shadow-map
-      // texel (~10 cm): their shadow never shows, so they stay out of the shadow pass.
+      // Eyes, brows, lashes, teeth and tongue (43k skinned triangles on Mara) are far smaller than
+      // a shadow-map texel (~10 cm) or sit inside the head: their shadow never shows, so they stay
+      // out of the shadow pass.
       const mn = (Array.isArray(m.material) ? m.material[0] : m.material)?.name ?? '';
-      m.castShadow = !/eyebrow|eyelash|high-poly/i.test(`${m.name} ${mn}`);
+      m.castShadow = !/eyebrow|eyelash|high-poly|eye_?(left|right)|teeth|tongue/i.test(`${m.name} ${mn}`);
       m.receiveShadow = false;
       m.frustumCulled = false;
       const mats = Array.isArray(m.material) ? m.material : [m.material];

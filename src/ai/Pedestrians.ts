@@ -761,6 +761,7 @@ export class Pedestrians {
           h.speed01 = 0;
           if (p.ragdollTime > 7) h.root.visible = Math.floor(p.ragdollTime * 8) % 2 === 0;
         }
+        h.setDetailDistance(p.dist);
         h.update(dt);
         h.lateUpdate(dt);
       } else if (p.state === 'walk' && p.dist < FAR_RADIUS) {

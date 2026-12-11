@@ -418,8 +418,10 @@ function makeFacadeMaterial() {
               // Photoscanned painted plaster under the paint colour. On older houses and shop
               // rows it has fallen away in patches, mostly low down, to the brick underneath.
               pbrUv = f / 2.6 + vec2(fract(seed * 0.37) * 17.0, fract(seed * 0.71) * 9.0);
-              pbrS = pbrFetch(uPlD, uPlN, uPlA, pbrUv);
               pbrK = 1.0 - far;
+              // Far walls weigh the scan at zero: skip its six texture reads altogether (pbrS keeps
+              // its neutral default). Most of a street view's wall pixels are far ones.
+              if (pbrK > 0.002) pbrS = pbrFetch(uPlD, uPlN, uPlA, pbrUv);
               col *= mix(vec3(1.0), pbrS.alb / uPlM, 0.9 * pbrK);
               if (kind < 0.5 || kind > 3.5) {
                 float old = step(0.55, fract(seed * 7.13));
