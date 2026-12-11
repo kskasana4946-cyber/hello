@@ -73,6 +73,7 @@ node .claude/skills/game-eye/eye.mjs --tag base            # ~4–6 min on the s
 - `drive`: a vehicle kind (`sedan`, `auto`, `coupe`, `police`, `van`, `random`), or `plane`.
 - `pov: true` for first person.
 - `pitch` and `yaw` (radians) to aim the camera.
+- `call`: a JS expression run with `g` (the Game) before the shot, e.g. `"g.debugVehicles(['auto','bus','truck'], 12)"` for a vehicle lineup.
 - `keys: [{ "key": "KeyW", "ms": 2000 }]` to hold keys before the shot.
 - `frames`: rendered frames to wait before the shot (default 40, since game time crawls on the software GPU), and `wait`, a minimum in ms (default 4000).
 - `hud: false` to hide the HUD. `dialogue: true` keeps story dialogue on screen (it is closed by default).

@@ -21,6 +21,8 @@ export const worldUniforms = {
   uNight: { value: 0 },
   uWet: { value: 0 },
   uTime: { value: 0 },
+  /** Outdoor light level, 0 at night to 1 on a clear day (lights the rooms seen through windows). */
+  uDaylight: { value: 1 },
 };
 
 export interface CityHandles {
@@ -328,6 +330,7 @@ function makeFacadeMaterial() {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uNight = worldUniforms.uNight;
     shader.uniforms.uWet = worldUniforms.uWet;
+    shader.uniforms.uDaylight = worldUniforms.uDaylight;
     shader.uniforms.uGrime = { value: grime };
     const usePbr = !!pbr.plaster;
     if (usePbr) {
@@ -336,19 +339,21 @@ function makeFacadeMaterial() {
       pbrUniforms(shader, 'uCo', pbr.concrete);
     }
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec2 aFacade;\nattribute vec4 aInfo;\nvarying vec2 vFacade;\nflat varying vec4 vInfo;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFacade = aFacade;\nvInfo = aInfo;');
+      .replace('#include <common>', '#include <common>\nattribute vec2 aFacade;\nattribute vec4 aInfo;\nattribute float aWall;\nvarying vec2 vFacade;\nflat varying vec4 vInfo;\nflat varying float vWall;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFacade = aFacade;\nvInfo = aInfo;\nvWall = aWall;');
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         `#include <common>
         uniform float uNight;
         uniform float uWet;
+        uniform float uDaylight;
         uniform sampler2D uGrime;
         float fBump = 1.0;
         vec2 fGrimeUv = vec2(0.0);
         varying vec2 vFacade;
         flat varying vec4 vInfo;
+        flat varying float vWall;
         // Sin-free hash (stable for large inputs; a sin() hash flickers per pixel on some GPUs).
         float fh(vec3 p) { p = fract(p * 0.1031 + 0.0001 * p.zxy); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
         float box1(float a, float b, float x, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
@@ -396,11 +401,25 @@ function makeFacadeMaterial() {
             float fw = max(fwidth(f.x), fwidth(f.y));
             float far = smoothstep(0.35, 1.4, fw);
             float aa = clamp(fw * 0.6, 0.002, 0.25);
-            float floorH = 3.1;
-            float lv = floor((f.y - 0.3) / floorH);
-            float fy = fract((f.y - 0.3) / floorH);
-            float bayW = kind < 0.5 ? 3.3 : (kind < 1.5 ? 3.0 : (kind < 2.5 ? 2.7 : (kind < 3.5 ? 6.0 : 3.6)));
+            // Storeys fitted to the building's height above a raised plinth, and bays whose width
+            // varies a little from building to building. facadePlan() in JS uses the same numbers
+            // for the sunshades, balconies and AC units.
+            float g0 = kind > 3.5 ? 0.3 : (kind > 1.5 && kind < 2.5 ? 0.9 : 0.75);
+            float floors = max(1.0, floor((height - g0) / 3.0 + 0.3));
+            float floorH = min(3.6, (height - g0) / floors);
+            float lv = floor((f.y - g0) / floorH);
+            float fy = fract((f.y - g0) / floorH);
+            float inStorey = step(0.0, lv) * step(lv, floors - 1.0);
+            float bayW = (kind < 0.5 ? 3.3 : (kind < 1.5 ? 3.0 : (kind < 2.5 ? 2.7 : (kind < 3.5 ? 6.0 : 3.6)))) * (0.88 + 0.24 * fh(vec3(seed, 4.0, 1.0)));
             float bay = floor(f.x / bayW);
+            // The view ray in the wall's own frame (x along the facade, y up, z out of the wall)
+            // for the windows' depth. Derivatives here, outside any per-pixel branch.
+            vec3 fNrm = normalize(vNormal);
+            vec3 fUp = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+            vec3 fTan = normalize(cross(fUp, fNrm));
+            vec3 fvp = -vViewPosition;
+            fTan *= sign(dot(dFdx(fvp) * dFdx(f.x) + dFdy(fvp) * dFdy(f.x), fTan) + 1e-9);
+            vec3 fRay = normalize(fvp);
             float fx = fract(f.x / bayW);
             float hBay = fh(vec3(bay, lv, seed));
             // Roof parapet above the roof line: plain wall, no windows, with a coping on top.
@@ -419,17 +438,17 @@ function makeFacadeMaterial() {
             if (!(kind > 2.5 && kind < 3.5)) {
               // Photoscanned painted plaster under the paint colour. On older houses and shop
               // rows it has fallen away in patches, mostly low down, to the brick underneath.
-              pbrUv = f / 2.6 + vec2(fract(seed * 0.37) * 17.0, fract(seed * 0.71) * 9.0);
+              pbrUv = f / 1.4 + vec2(fract(seed * 0.37) * 17.0, fract(seed * 0.71) * 9.0);
               pbrK = 1.0 - far;
               // Far walls weigh the scan at zero: skip its six texture reads altogether (pbrS keeps
               // its neutral default). Most of a street view's wall pixels are far ones.
               if (pbrK > 0.002) pbrS = pbrFetch(uPlD, uPlN, uPlA, pbrUv);
-              col *= mix(vec3(1.0), pbrS.alb / uPlM, 0.9 * pbrK);
+              col *= mix(vec3(1.0), pbrS.alb / uPlM, 0.5 * pbrK);
               if (kind < 0.5 || kind > 3.5) {
                 float old = step(0.55, fract(seed * 7.13));
                 float dn = pbrNoise(f * vec2(0.45, 0.6) + seed * 13.0) * 0.7 + pbrNoise(f * 1.7 + 5.0) * 0.3;
                 float low = 1.0 - smoothstep(0.3, 2.6, f.y);
-                float dmg = smoothstep(0.64, 0.7, dn + low * 0.24 - (1.0 - old) * 0.3) * pbrK;
+                float dmg = smoothstep(0.71, 0.76, dn + low * 0.22 - (1.0 - old) * 0.3) * pbrK;
                 if (dmg > 0.001) {
                   PbrS d = pbrFetch(uDmD, uDmN, uDmA, f / 2.2 + seed * 3.0);
                   col = mix(col, d.alb * 1.05, dmg);
@@ -450,13 +469,48 @@ function makeFacadeMaterial() {
             } else {
               float shopFloor = kind > 3.5 ? 1.0 : 0.0;
               float isGround = 1.0 - step(0.5, lv);
-              // Windows: houses skip some bays; towers and blocks are regular.
-              float present = kind < 0.5 ? step(0.28, hBay) : (kind < 1.5 ? step(0.08, hBay) : 1.0);
-              float wx = box1(0.24, 0.76, fx, aa / bayW);
-              float wy = box1(0.30, 0.76, fy, aa / floorH);
+              // Side and back walls nobody finished: bare cement plaster, or brick infill between
+              // the concrete columns and floor beams of the frame (aWall, see sideFinish()).
+              float bare = step(0.5, vWall) * step(vWall, 2.5);
+              float streetW = 1.0 - step(0.5, vWall);
+              if (bare > 0.5) {
+                float cem = 0.5 + 0.08 * gt.r;
+                vec3 cement = vec3(cem, cem * 0.98, cem * 0.93) * (0.9 + 0.1 * gs.g);
+                col = cement;
+                if (vWall > 1.5) {
+                  float cy = f.y / 0.085;
+                  float row = floor(cy);
+                  float along = f.x / 0.235 + row * 0.5;
+                  float mortar = max(1.0 - smoothstep(0.0, 0.16, fract(cy)), 1.0 - smoothstep(0.0, 0.07, fract(along)));
+                  float tone = fh(vec3(row, floor(along), seed));
+                  vec3 brk = mix(vec3(0.4, 0.17, 0.1) * (0.8 + 0.35 * tone), vec3(0.34, 0.2, 0.14), far);
+                  vec3 brick = mix(brk, vec3(0.55, 0.53, 0.49), mortar * 0.75 * (1.0 - far));
+                  float beam = box1(-0.05, 0.32, fract((f.y - g0 + 0.16) / floorH) * floorH, aa);
+                  float colm = box1(-0.02, 0.32, fract(f.x / (bayW * 2.0)) * bayW * 2.0, aa);
+                  col = mix(brick, cement * 0.92, clamp(beam + colm, 0.0, 1.0));
+                }
+              }
+              // Window shape, one per building: classic casements, wide sliding windows, tall
+              // narrow ones, or casements with a fanlight; towers get wide strips.
+              float st = fh(vec3(seed, 21.0, 3.0));
+              vec4 wr = kind > 1.5 && kind < 2.5 ? vec4(0.10, 0.90, 0.30, 0.76)
+                : st < 0.4 ? vec4(0.24, 0.76, 0.30, 0.76)
+                : st < 0.65 ? vec4(0.14, 0.86, 0.32, 0.74)
+                : st < 0.85 ? vec4(0.31, 0.69, 0.22, 0.80)
+                : vec4(0.20, 0.80, 0.28, 0.79);
+              // Houses skip some bays; towers and blocks are regular.
+              float present = (kind < 0.5 ? step(0.28, hBay) : (kind < 1.5 ? step(0.08, hBay) : 1.0)) * inStorey * (bare > 0.5 ? step(0.5, hBay) : 1.0);
+              // Front doors and garage shutters in a few ground-floor bays of a house's street face.
+              // At most one bay in four, and only some of those (see doorBay() in JS).
+              float dk = fh(vec3(bay, 77.0, seed));
+              float dslot = step(abs(mod(bay + floor(fh(vec3(seed, 77.0, 1.0)) * 4.0), 4.0)), 0.5);
+              float doorBay = kind < 0.5 ? streetW * step(-0.5, lv) * step(lv, 0.5) * dslot * step(dk, 0.75) : 0.0;
+              present *= 1.0 - doorBay;
+              float wx = box1(wr.x, wr.y, fx, aa / bayW);
+              float wy = box1(wr.z, wr.w, fy, aa / floorH);
               float win = wx * wy * present * (1.0 - shopFloor * isGround);
               // Sunshade ledge (chajja) above each window and floor slab lines.
-              float ledge = box1(0.78, 0.84, fy, aa / floorH) * box1(0.18, 0.82, fx, aa / bayW) * present;
+              float ledge = box1(wr.w + 0.02, wr.w + 0.08, fy, aa / floorH) * box1(wr.x - 0.06, wr.y + 0.06, fx, aa / bayW) * present;
               float slab = kind > 1.5 && kind < 2.5 ? box1(0.0, 0.07, fy, aa / floorH) : 0.0;
               // Shops: rolling shutters or lit glass fronts, with bright signboards above.
               float shutter = 0.0, sign = 0.0, front = 0.0;
@@ -486,45 +540,157 @@ function makeFacadeMaterial() {
               // accent colour; a cement plinth along the base.
               float band = (kind < 1.5 || kind > 3.5) ? box1(-0.02, 0.06, fy, aa / floorH) * step(0.5, lv) : 0.0;
               float coping = box1(-0.1, 0.12, top, aa) + onPara * box1(0.12, 0.3, top, aa) * 0.6;
-              float accentK = (kind < 1.5 || kind > 3.5) ? 1.0 : 0.35;
+              float accentK = ((kind < 1.5 || kind > 3.5) ? 1.0 : 0.35) * (1.0 - bare);
               col = mix(col, accent, clamp(band * 0.85 + coping * 0.7, 0.0, 1.0) * accentK);
               col = mix(col, col * 1.12 + 0.04, box1(-0.1, 0.06, top, aa));
-              col = mix(col, vec3(0.42, 0.41, 0.39), box1(-1.0, 0.45, f.y, aa) * (1.0 - shopFloor));
+              col = mix(col, vec3(0.42, 0.41, 0.39), box1(-1.0, g0, f.y, aa) * (1.0 - shopFloor));
+              if (doorBay > 0.5) {
+                float garage = step(0.5, dk);
+                float dw = garage > 0.5 ? min(2.7, bayW - 0.5) : 1.1;
+                float dh = garage > 0.5 ? 2.5 : 2.2;
+                float lx = (fx - 0.5) * bayW, ly = f.y - g0;
+                float dm = box1(-dw * 0.5, dw * 0.5, lx, aa) * box1(-0.6, dh, ly, aa);
+                float jamb = dm - box1(-dw * 0.5 + 0.07, dw * 0.5 - 0.07, lx, aa) * box1(-0.6, dh - 0.07, ly, aa);
+                float dc = fh(vec3(seed, 31.0, 7.0));
+                vec3 doorCol = dc < 0.35 ? vec3(0.26, 0.15, 0.08) : dc < 0.6 ? vec3(0.1, 0.22, 0.16) : dc < 0.8 ? vec3(0.12, 0.16, 0.3) : vec3(0.45, 0.12, 0.08);
+                vec3 dcol;
+                if (garage > 0.5) {
+                  // Rolling shutter: grey or painted ribs, a lock bar at the foot.
+                  vec3 sc = mix(vec3(0.5, 0.52, 0.53), doorCol * 1.6, step(0.5, dc));
+                  dcol = sc * (0.82 + 0.18 * smoothstep(0.2, 0.8, fract(ly * 7.0))) * mix(0.75, 1.0, smoothstep(0.0, 0.4, ly));
+                  dcol = mix(dcol, vec3(0.2), box1(0.12, 0.2, ly, aa));
+                } else {
+                  // Panelled door in two leaves, with a brass handle.
+                  float panel = box1(-0.46, -0.06, lx, aa) + box1(0.06, 0.46, lx, aa);
+                  panel *= box1(0.15, 0.95, ly, aa) + box1(1.1, 2.0, ly, aa);
+                  dcol = doorCol * (0.85 + 0.25 * clamp(panel, 0.0, 1.0));
+                  dcol = mix(dcol, doorCol * 0.6, box1(-0.025, 0.025, lx, aa));
+                  dcol = mix(dcol, vec3(0.7, 0.55, 0.25), box1(0.08, 0.13, lx, aa) * box1(1.0, 1.07, ly, aa));
+                }
+                dcol = mix(dcol, vec3(0.78, 0.76, 0.72), clamp(jamb, 0.0, 1.0) * 0.8);
+                col = mix(col, dcol, dm * (1.0 - far * 0.5));
+                // A step up from the street.
+                col = mix(col, vec3(0.6, 0.58, 0.54), box1(-dw * 0.5 - 0.15, dw * 0.5 + 0.15, lx, aa) * box1(0.1, g0, f.y, aa) * (1.0 - garage));
+              }
               col *= 1.0 - ledge * 0.25 - slab * -0.15;
               // Rain streaks: dirt washed down from each sill and sunshade, fading below.
-              float sx = box1(0.22, 0.78, fx, aa / bayW) * present;
+              float sx = box1(wr.x - 0.02, wr.y + 0.02, fx, aa / bayW) * present;
               float drip = (1.0 - smoothstep(0.0, 0.32, fy)) * sx;
               float streakN = fh(vec3(floor(f.x * 4.0), lv, seed));
               col *= 1.0 - drip * (0.08 + 0.12 * streakN) * (1.0 - win) * (1.0 - far) * (1.0 - onPara);
               win *= (1.0 - far) * (1.0 - onPara);
               ledge *= 1.0 - onPara;
-              fGlass = win;
-              // Window: light frame, recessed glass with a shadowed top/side lip, some curtains.
-              float frame = wx * wy * present * (1.0 - shopFloor * isGround) * (1.0 - far) - win * box1(0.27, 0.73, fx, aa / bayW) * box1(0.33, 0.73, fy, aa / floorH);
-              frame *= 1.0 - onPara;
-              float wfx = (fx - 0.24) / 0.52, wfy = (fy - 0.30) / 0.46;
-              float recess = smoothstep(0.82, 1.0, wfy) + smoothstep(0.1, 0.0, wfx) * 0.6;
-              float curtainK = fh(vec3(bay, lv, seed + 7.7));
-              vec3 curtain = curtainK < 0.33 ? vec3(0.55, 0.42, 0.3) : curtainK < 0.55 ? vec3(0.62, 0.6, 0.55) : curtainK < 0.7 ? vec3(0.45, 0.2, 0.18) : vec3(0.08, 0.09, 0.1);
-              float curtainMask = step(0.7, 1.0 - curtainK) * smoothstep(0.55, 0.45, abs(wfx - 0.5) + 0.2 * step(0.5, curtainK));
-              vec3 glassCol = mix(vec3(0.07, 0.09, 0.11), curtain * 0.45, curtainMask * 0.8) * (1.0 - recess * 0.5);
-              col = mix(col, glassCol, win * 0.92);
-              col = mix(col, vec3(0.82, 0.8, 0.76), clamp(frame, 0.0, 1.0) * 0.85);
               // Sill below each window.
-              col = mix(col, col * 1.18 + 0.05, box1(0.255, 0.30, fy, aa / floorH) * box1(0.2, 0.8, fx, aa / bayW) * present * (1.0 - far) * (1.0 - onPara));
-              fBump = 1.0 - win;
-              // Painted steel window grilles (houses, blocks, shop rows): vertical bars with a
-              // couple of rails, in the green, blue, brown or black of a local fabricator.
-              if (kind < 1.5 || kind > 3.5) {
-                float gk = fh(vec3(seed, 2.0, 9.0));
-                vec3 grilleCol = gk < 0.3 ? vec3(0.08, 0.2, 0.12) : gk < 0.55 ? vec3(0.08, 0.13, 0.25) : gk < 0.8 ? vec3(0.22, 0.12, 0.07) : vec3(0.06, 0.06, 0.06);
-                float bars = box1(0.42, 0.58, fract(wfx * 7.0), 0.06) + box1(0.45, 0.55, fract(wfy * 3.0), 0.08);
-                col = mix(col, grilleCol, win * clamp(bars, 0.0, 1.0) * 0.85 * (1.0 - far));
-                // The window frame takes the same paint.
-                col = mix(col, grilleCol * 1.4 + 0.05, clamp(frame, 0.0, 1.0) * 0.7);
+              col = mix(col, col * 1.18 + 0.05, box1(wr.z - 0.045, wr.z, fy, aa / floorH) * box1(wr.x - 0.04, wr.y + 0.04, fx, aa / bayW) * present * (1.0 - far) * (1.0 - onPara));
+              // A painted surround round the opening on some buildings.
+              float sk2 = fh(vec3(seed, 13.0, 5.0));
+              float surround = step(0.6, sk2) * (1.0 - bare) * present * (1.0 - shopFloor * isGround) * (1.0 - onPara) * (1.0 - far)
+                * box1(wr.x - 0.035, wr.y + 0.035, fx, aa / bayW) * box1(wr.z - 0.03, wr.w + 0.03, fy, aa / floorH) * (1.0 - wx * wy);
+              col = mix(col, sk2 < 0.8 ? vec3(0.86, 0.84, 0.8) : accent, surround * 0.9);
+              // Fabricator's paint for grilles and some frames: green, blue, brown or black.
+              float gk = fh(vec3(seed, 2.0, 9.0));
+              vec3 grilleCol = gk < 0.3 ? vec3(0.08, 0.2, 0.12) : gk < 0.55 ? vec3(0.08, 0.13, 0.25) : gk < 0.8 ? vec3(0.22, 0.12, 0.07) : vec3(0.06, 0.06, 0.06);
+              // Lights on in some rooms at night: a warm bulb or a cool tube light.
+              float litK = step(0.55, fh(vec3(bay, lv, seed + 3.1))) * (0.45 + 0.55 * fh(vec3(bay, lv, seed + 5.7)));
+              vec3 lamp = mix(vec3(1.0, 0.72, 0.42), vec3(0.8, 0.9, 1.0), step(0.5, fh(vec3(bay, lv, seed + 9.9))));
+              // Far away a window is dark glass with a flat glow; close up it opens into a room.
+              vec3 winCol = vec3(0.035, 0.04, 0.045);
+              vec3 winGlow = lamp * uNight * litK * 0.42 + vec3(0.022, 0.024, 0.026) * uDaylight;
+              float glassK = 1.0;
+              float nearK = (1.0 - smoothstep(0.06, 0.2, fw)) * step(0.002, win);
+              if (nearK > 0.0) {
+                float lx = fx * bayW, ly = fy * floorH;
+                float x0 = wr.x * bayW, x1 = wr.y * bayW, y0 = wr.z * floorH, y1 = wr.w * floorH;
+                vec3 rt = vec3(dot(fRay, fTan), dot(fRay, fUp), dot(fRay, fNrm));
+                rt.z = min(rt.z, -0.05);
+                rt.x = rt.x >= 0.0 ? max(rt.x, 1e-4) : min(rt.x, -1e-4);
+                rt.y = rt.y >= 0.0 ? max(rt.y, 1e-4) : min(rt.y, -1e-4);
+                // Reveal: the glass sits R into the wall. At an angle you see the plastered jamb on
+                // one side, the shadowed soffit above or the sill below.
+                float R = kind > 1.5 && kind < 2.5 ? 0.12 : 0.2;
+                float tg = R / -rt.z;
+                vec2 g = vec2(lx, ly) + rt.xy * tg;
+                float gk2 = box1(x0, x1, g.x, aa) * box1(y0, y1, g.y, aa);
+                float txr = ((rt.x > 0.0 ? x1 : x0) - lx) / rt.x;
+                float tyr = ((rt.y > 0.0 ? y1 : y0) - ly) / rt.y;
+                vec3 reveal = col * (txr < tyr ? 0.68 : (rt.y > 0.0 ? 0.4 : 1.0));
+                // The room behind (interior mapping): a box from the glass back to a wall 3-5.5 m
+                // in, floor to ceiling of this storey, one or two bays wide.
+                float pairK = fh(vec3(floor(bay * 0.5), lv, seed + 2.3));
+                float rx0 = (pairK < 0.45 ? (floor(bay * 0.5) * 2.0 - bay) * bayW : 0.0) + 0.1;
+                float rx1 = rx0 - 0.2 + (pairK < 0.45 ? 2.0 : 1.0) * bayW;
+                float Dp = 3.0 + 2.5 * fh(vec3(bay, lv, seed + 4.1));
+                float CH = floorH - 0.15;
+                vec3 o = vec3(g, -R);
+                float tX = ((rt.x > 0.0 ? rx1 : rx0) - o.x) / rt.x;
+                float tY = ((rt.y > 0.0 ? CH : 0.0) - o.y) / rt.y;
+                float tZ = (-R - Dp - o.z) / rt.z;
+                float t = min(min(tX, tY), tZ);
+                vec3 h = o + rt * t;
+                float depthK = clamp((-h.z - R) / Dp, 0.0, 1.0);
+                float rk = fh(vec3(bay, lv, seed + 6.6));
+                vec3 alb = rk < 0.22 ? vec3(0.8, 0.78, 0.72) : rk < 0.42 ? vec3(0.6, 0.72, 0.8) : rk < 0.56 ? vec3(0.64, 0.77, 0.6) : rk < 0.7 ? vec3(0.86, 0.66, 0.62) : rk < 0.86 ? vec3(0.86, 0.8, 0.6) : vec3(0.72, 0.68, 0.8);
+                float tube = 0.0;
+                if (t == tZ) {
+                  // Back wall: a doorway into the next room, a steel almirah or a picture.
+                  vec2 bw = vec2((h.x - rx0) / (rx1 - rx0), h.y / CH);
+                  float k2 = fh(vec3(bay, lv, seed + 8.2));
+                  alb = mix(alb, vec3(0.04), box1(0.6, 0.85, bw.x, 0.01) * box1(-1.0, 0.72, bw.y, 0.01) * step(k2, 0.4));
+                  alb = mix(alb, vec3(0.34, 0.37, 0.35), box1(0.1, 0.4, bw.x, 0.01) * box1(-1.0, 0.66, bw.y, 0.01) * step(0.4, k2) * step(k2, 0.78));
+                  alb = mix(alb, vec3(0.55, 0.22, 0.18), box1(0.22, 0.36, bw.x, 0.005) * box1(0.52, 0.7, bw.y, 0.005) * step(0.78, k2));
+                  tube = box1(0.32, 0.62, bw.x, 0.01) * box1(0.84, 0.87, bw.y, 0.004);
+                } else if (t == tX) {
+                  alb *= 0.86;
+                } else if (rt.y > 0.0) {
+                  alb = vec3(0.84, 0.83, 0.8);
+                } else {
+                  alb = vec3(0.45, 0.4, 0.34) * (0.88 + 0.12 * fh(vec3(floor(h.x * 1.6), floor(h.z * 1.6), seed)));
+                }
+                float edge = min(min(h.x - rx0, rx1 - h.x), min(h.y, CH - h.y));
+                float ao = 0.6 + 0.4 * smoothstep(0.0, 0.45, edge);
+                // Daylight falls in through the window and dies away into the room.
+                float nearW = 1.0 - depthK;
+                vec3 room = alb * ao * (vec3(uDaylight * (0.06 + 0.17 * nearW * nearW)) + lamp * (uNight * litK * (0.32 + 0.2 * nearW)));
+                room += lamp * tube * uNight * litK * 2.5;
+                // Curtains just behind the glass: drawn to the sides, or shut.
+                vec2 wp = vec2((g.x - x0) / (x1 - x0), (g.y - y0) / (y1 - y0));
+                float ck = fh(vec3(bay, lv, seed + 7.7));
+                vec3 curtain = ck < 0.3 ? vec3(0.55, 0.42, 0.3) : ck < 0.5 ? vec3(0.62, 0.6, 0.55) : ck < 0.68 ? vec3(0.5, 0.2, 0.18) : ck < 0.84 ? vec3(0.25, 0.32, 0.5) : vec3(0.7, 0.62, 0.4);
+                float side = 0.12 + 0.22 * fract(ck * 7.3);
+                float cm = ck < 0.62 ? (1.0 - smoothstep(side - 0.03, side, wp.x)) + smoothstep(1.0 - side, 1.03 - side, wp.x) : (ck < 0.8 ? 1.0 : 0.0);
+                cm = clamp(cm, 0.0, 1.0) * step(0.3, fract(ck * 3.1 + seed));
+                float folds = 0.78 + 0.22 * sin(wp.x * 55.0 + ck * 10.0);
+                room = mix(room, curtain * folds * (vec3(uDaylight * 0.24) + lamp * uNight * litK * 0.6), cm);
+                // Frame on the glass plane: border, the meeting rail of the sashes or sliding
+                // panes, and a fanlight transom on some.
+                float fwm = 0.05;
+                float frameM = 1.0 - box1(x0 + fwm, x1 - fwm, g.x, aa) * box1(y0 + fwm, y1 - fwm, g.y, aa);
+                frameM += box1((x0 + x1) * 0.5 - fwm * 0.5, (x0 + x1) * 0.5 + fwm * 0.5, g.x, aa);
+                frameM += step(0.65, st) * box1(y0 + (y1 - y0) * 0.74, y0 + (y1 - y0) * 0.74 + fwm, g.y, aa);
+                frameM = clamp(frameM, 0.0, 1.0);
+                vec3 frameCol = st < 0.4 ? grilleCol * 1.3 + 0.05 : st < 0.65 ? vec3(0.66, 0.68, 0.7) : st < 0.85 ? vec3(0.32, 0.2, 0.11) : vec3(0.82, 0.82, 0.8);
+                vec3 nearCol = mix(reveal, mix(vec3(0.012), frameCol, frameM), gk2);
+                vec3 nearGlow = room * (1.0 - frameM) * gk2;
+                winCol = mix(winCol, nearCol, nearK);
+                winGlow = mix(winGlow, nearGlow, nearK);
+                glassK = mix(1.0, gk2 * (1.0 - frameM), nearK);
               }
-              fLit = win * step(0.55, fh(vec3(bay, lv, seed + 3.1))) * (0.4 + 0.6 * fh(vec3(bay, lv, seed + 5.7))); // some rooms dim, some bright
-              // Far away the facade averages out instead of shimmering.
+              // Steel grille in the outer face of the opening (houses, blocks, shop rows), on most.
+              float gm = 0.0;
+              if (kind < 1.5 || kind > 3.5) {
+                vec2 wf = vec2((fx - wr.x) / (wr.y - wr.x), (fy - wr.z) / (wr.w - wr.z));
+                float gt = fh(vec3(seed, 5.0, 2.0));
+                float bars = gt < 0.22 ? 0.0 : gt < 0.72
+                  ? box1(0.42, 0.58, fract(wf.x * 7.0), 0.06) + box1(0.45, 0.55, fract(wf.y * 3.0), 0.08)
+                  : box1(0.44, 0.56, fract(wf.x * 6.0), 0.06) + box1(0.44, 0.56, fract(wf.y * 5.0), 0.06);
+                gm = clamp(bars, 0.0, 1.0) * 0.9 * (1.0 - far);
+              }
+              winCol = mix(winCol, grilleCol, gm);
+              col = mix(col, winCol, win);
+              fGlass = win * glassK * (1.0 - gm);
+              fGlow += winGlow * win * (1.0 - gm);
+              fBump = 1.0 - win;
+              fLit = 0.0;
               col = mix(col, col * 0.78, far * 0.5);
               fLit = mix(fLit, 0.3, far * step(0.5, kind) * 0.0);
             }
@@ -552,10 +718,11 @@ function makeFacadeMaterial() {
           vec3 r1 = cross(dpdy, normal), r2 = cross(normal, dpdx);
           float det = dot(dpdx, r1);
           vec3 grad = sign(det) * (hx * r1 + hy * r2);
-          normal = normalize(mix(normal, normalize(abs(det) * normal - grad * 0.22), fBump * bfade * (1.0 - vInfo.w * 0.5)));
+          normal = normalize(mix(normal, normalize(abs(det) * normal - grad * 0.12), fBump * bfade * (1.0 - vInfo.w * 0.5)));
           #if FACADE_PBR
           vec3 pn = pbrS.nrm;
-          pn.xy *= 1.4 * pbrK * fBump * pbrFade(pbrUv, 2048.0);
+          // Sand-faced plaster is fine-grained: a gentle relief on walls, the full scan on roof slabs.
+          pn.xy *= (vInfo.w > 0.5 ? 1.4 : 0.45) * pbrK * fBump * pbrFade(pbrUv, 2048.0);
           normal = normalize(pbrTBN(normal, -vViewPosition, pbrUv) * pn);
           #endif
         }`,
@@ -573,11 +740,11 @@ function makeFacadeMaterial() {
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        totalEmissiveRadiance += fGlass * fLit * uNight * mix(vec3(1.0, 0.72, 0.4), vec3(0.75, 0.85, 1.0), step(0.7, fract(vInfo.y * 13.0))) * 0.62;
+        totalEmissiveRadiance += fGlass * fLit * uNight * vec3(1.0, 0.72, 0.4) * 0.62;
         totalEmissiveRadiance += fGlow;`,
       );
   };
-  mat.customProgramCacheKey = () => `bhiwadi-facade-${pbr.plaster ? 'pbr' : 'flat'}`;
+  mat.customProgramCacheKey = () => `bhiwadi-facade-3-${pbr.plaster ? 'pbr' : 'flat'}`;
   return mat;
 }
 
@@ -629,7 +796,36 @@ function hash01(x: number, z: number) {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-interface Chunk { pos: number[]; nor: number[]; col: number[]; fac: number[]; info: number[] }
+interface Chunk { pos: number[]; nor: number[]; col: number[]; fac: number[]; info: number[]; wall: number[] }
+const newChunk = (): Chunk => ({ pos: [], nor: [], col: [], fac: [], info: [], wall: [] });
+
+function chunkGeometry(c: Chunk) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(c.pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(c.nor, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(c.col, 3));
+  g.setAttribute('aFacade', new THREE.Float32BufferAttribute(c.fac, 2));
+  g.setAttribute('aInfo', new THREE.Float32BufferAttribute(c.info, 4));
+  g.setAttribute('aWall', new THREE.Float32BufferAttribute(c.wall, 1));
+  g.computeBoundingSphere();
+  return g;
+}
+
+/**
+ * Wall finish codes (aWall): 0 the street face, painted; 1 a side or back wall in bare cement
+ * plaster; 2 a side wall of exposed brick in a concrete frame; 3 a side wall painted like the front.
+ * Most houses and shop rows only finish the face the street sees.
+ */
+function sideFinish(kind: number, r: number) {
+  if (kind === 0 || kind === 4) return r < 0.42 ? 1 : r < 0.68 ? 2 : 3;
+  if (kind === 1) return r < 0.25 ? 1 : 3;
+  return 3;
+}
+/** True if a road lies within ~25 m in front of a wall (midpoint m, outward normal n). */
+function facesStreet(mx: number, mz: number, nx: number, nz: number) {
+  for (const d of [2.5, 7, 13, 20, 26]) if (onRoad(mx + nx * d, mz + nz * d, 0.5)) return true;
+  return false;
+}
 
 /** Matches the facade shader's fh() hash so details line up with the painted windows. */
 function fhJs(x: number, y: number, z: number) {
@@ -652,7 +848,29 @@ interface FacadeDetails {
 }
 const BAY_W = [3.3, 3.0, 2.7, 6.0, 3.6];
 
-function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: number, details?: FacadeDetails) {
+/**
+ * The facade shader's layout, in JS: storeys fitted to the wall height (`wallH` = building height
+ * + 0.3, from the sunk base) above a plinth, the bay width and the window opening (fractions of the
+ * bay and storey). Must match makeFacadeMaterial() so sunshades and balconies line up with windows.
+ */
+/** The facade shader's door bays on a house's street face (ground floor). */
+function doorBay(bay: number, seed: number) {
+  const slot = ((bay + Math.floor(fhJs(Math.fround(seed), 77, 1) * 4)) % 4 + 4) % 4 === 0;
+  return slot && fhJs(bay, 77, seed) < 0.75;
+}
+
+function facadePlan(kind: number, seed: number, wallH: number) {
+  const s = Math.fround(seed);
+  const g0 = kind === 4 ? 0.3 : kind === 2 ? 0.9 : 0.75;
+  const floors = Math.max(1, Math.floor((wallH - g0) / 3.0 + 0.3));
+  const floorH = Math.min(3.6, (wallH - g0) / floors);
+  const bayW = BAY_W[kind] * (0.88 + 0.24 * fhJs(s, 4, 1));
+  const st = fhJs(s, 21, 3);
+  const wr = kind === 2 ? [0.1, 0.9, 0.3, 0.76] : st < 0.4 ? [0.24, 0.76, 0.3, 0.76] : st < 0.65 ? [0.14, 0.86, 0.32, 0.74] : st < 0.85 ? [0.31, 0.69, 0.22, 0.8] : [0.2, 0.8, 0.28, 0.79];
+  return { g0, floors, floorH, bayW, wr };
+}
+
+function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: number, details?: FacadeDetails, allStreet = false) {
   const base = Math.min(...b.pts.map((p) => terrainHeight(p.x, p.z))) - 0.3;
   const top = base + 0.3 + b.height;
   const kind = KIND_ID[b.kind];
@@ -660,15 +878,36 @@ function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: nu
   const para = kind === 3 ? 0 : kind === 2 ? 1.1 : 0.95;
   const wallTop = top + para;
   const info = [kind, seed, b.height + 0.3, 0];
+  const finish = allStreet ? 0 : sideFinish(kind, fhJs(Math.fround(seed), 17, 29));
   const n = b.pts.length;
   let u = 0;
-  const push = (x: number, y: number, z: number, nx: number, nz: number, fu: number, fv: number, roof: number) => {
+  let wallCode = 0;
+  const push = (x: number, y: number, z: number, nx: number, nz: number, fu: number, fv: number, roof: number, ny = roof ? 1 : 0) => {
     c.pos.push(x, y, z);
-    c.nor.push(nx, roof ? 1 : 0, nz);
+    c.nor.push(nx, ny, nz);
     c.col.push(color.r, color.g, color.b);
     c.fac.push(fu, fv);
     c.info.push(info[0], info[1], info[2], roof);
+    c.wall.push(roof ? 0 : wallCode);
   };
+  /** A vertical wall quad from a to b, facing (nx, nz), facade coordinates u fu0..fu1 and v from y - base. */
+  const wallQuad = (ax: number, az: number, bx: number, bz: number, y0: number, y1: number, nx: number, nz: number, fu0: number, fu1: number) => {
+    const A = [ax, y0, az, fu0, y0 - base], B = [bx, y0, bz, fu1, y0 - base], C = [bx, y1, bz, fu1, y1 - base], D = [ax, y1, az, fu0, y1 - base];
+    const cx = (B[1] - A[1]) * (C[2] - A[2]) - (B[2] - A[2]) * (C[1] - A[1]);
+    const cz = (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0]);
+    const tri = cx * nx + cz * nz > 0 ? [A, B, C, A, C, D] : [A, C, B, A, D, C];
+    for (const v of tri) push(v[0], v[1], v[2], nx, nz, v[3], v[4], 0);
+  };
+  /** A horizontal quad (corners in order), facing up (+1) or down (-1), drawn as roof concrete. */
+  const flatQuad = (q: Vec2[], y: number, facing: 1 | -1) => {
+    const cy = (q[2].x - q[0].x) * (q[1].z - q[0].z) - (q[1].x - q[0].x) * (q[2].z - q[0].z);
+    const order = cy * facing > 0 ? [0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2];
+    for (const k of order) push(q[k].x, y, q[k].z, 0, 0, q[k].x, q[k].z, 1, facing);
+  };
+  // Many houses push their upper storeys out over the street (a cantilevered projection).
+  const plan = facadePlan(kind, seed, b.height + 0.3);
+  const PROJ = 0.75;
+  const projects = kind === 0 && !allStreet && plan.floors >= 2 && fhJs(Math.fround(seed), 41, 3) < 0.4;
   for (let i = 0; i < n; i++) {
     const p0 = b.pts[i], p1 = b.pts[(i + 1) % n];
     const dx = p1.x - p0.x, dz = p1.z - p0.z, len = Math.hypot(dx, dz);
@@ -680,6 +919,8 @@ function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: nu
     if (inside(b.pts, mx, mz)) { nx = -nx; nz = -nz; }
     const u0 = u, u1 = u + len;
     u = u1;
+    const street = allStreet || facesStreet((p0.x + p1.x) / 2, (p0.z + p1.z) / 2, nx, nz);
+    wallCode = street ? 0 : finish;
     // Two triangles; winding chosen so the face points along (nx, nz).
     const A = [p0.x, base, p0.z, u0, 0], B = [p1.x, base, p1.z, u1, 0], C = [p1.x, wallTop, p1.z, u1, b.height + 0.3 + para], D = [p0.x, wallTop, p0.z, u0, b.height + 0.3 + para];
     // Face normal of (A,B,C) = (B-A) x (C-A), with A/B/C stored as [x, y, z]. The visible
@@ -696,7 +937,20 @@ function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: nu
       const inner = ok ? [E, C, F, E, D, C] : [E, F, C, E, C, D];
       for (const v of inner) push(v[0], v[1], v[2], -nx, -nz, v[3], v[4], 0);
     }
-    if (details && len > 3 && kind !== 3) addFacadeDetails(details, kind, seed, base, b.height, p0, dx / len, dz / len, nx, nz, u0, u1, color);
+    const proj = projects && street && len > 6 ? PROJ : 0;
+    if (proj) {
+      // The upper storeys stand `proj` proud of the ground floor: front, both returns, the
+      // soffit under it and a cap at roof level (the front's parapet rises above it).
+      const y0 = base + plan.g0 + plan.floorH - 0.15;
+      const q0 = { x: p0.x + nx * proj, z: p0.z + nz * proj }, q1 = { x: p1.x + nx * proj, z: p1.z + nz * proj };
+      wallQuad(q0.x, q0.z, q1.x, q1.z, y0, wallTop, nx, nz, u0, u1);
+      const ux = dx / len, uz = dz / len;
+      wallQuad(p0.x, p0.z, q0.x, q0.z, y0, wallTop, -ux, -uz, u0 - proj, u0);
+      wallQuad(p1.x, p1.z, q1.x, q1.z, y0, wallTop, ux, uz, u1, u1 + proj);
+      flatQuad([p0, p1, q1, q0], y0, -1);
+      flatQuad([p0, p1, q1, q0], top, 1);
+    }
+    if (details && len > 3 && kind !== 3 && (street || finish === 3)) addFacadeDetails(details, kind, seed, base, b.height, p0, dx / len, dz / len, nx, nz, u0, u1, color, street, proj);
   }
   // Roof.
   const contour = b.pts.map((p) => new THREE.Vector2(p.x, p.z));
@@ -713,53 +967,54 @@ function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: nu
 const _q = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
 const _paint = new THREE.Color();
-function addFacadeDetails(d: FacadeDetails, kind: number, seed: number, base: number, height: number, p0: Vec2, ux: number, uz: number, nx: number, nz: number, u0: number, u1: number, paint: THREE.Color) {
-  const bayW = BAY_W[kind];
+function addFacadeDetails(d: FacadeDetails, kind: number, seed: number, base: number, height: number, p0: Vec2, ux: number, uz: number, nx: number, nz: number, u0: number, u1: number, paint: THREE.Color, street = true, proj = 0) {
+  const { g0, floors, floorH, bayW, wr } = facadePlan(kind, seed, height + 0.3);
   // Sunshades are cast with the slab: the wall colour, a touch lighter and greyer.
   const shade = _paint.copy(paint).lerp(new THREE.Color(0.62, 0.6, 0.56), 0.25).clone();
   // A street-facing house wall often has balconies on the upper floors (one in a few bays).
   const balconyWall = (kind === 0 || kind === 1 || kind === 4) && fhJs(Math.floor(u0), 11, seed) < 0.45;
-  const floors = Math.floor((height - 0.3) / 3.1);
   _q.setFromAxisAngle(_up, Math.atan2(nx, nz));
   for (let bay = Math.ceil(u0 / bayW); (bay + 1) * bayW <= u1; bay++) {
     const uc = (bay + 0.5) * bayW;
     const along = uc - u0;
     for (let lv = 0; lv < floors; lv++) {
       if (kind === 4 && lv === 0) continue; // shop fronts
+      if (kind === 0 && street && lv === 0 && doorBay(bay, seed)) continue; // doors
       const hBay = fhJs(bay, lv, seed);
       const present = kind === 0 ? hBay >= 0.28 : kind === 1 ? hBay >= 0.08 : true;
       if (!present) continue;
-      const yWin = base + 0.3 + lv * 3.1;
+      const yWin = base + g0 + lv * floorH;
+      const out = lv >= 1 ? proj : 0; // upper storeys of a projecting house stand proud
       const pick = fhJs(bay, lv, seed + 5.3);
       if (kind === 2) {
         // Towers: balconies on alternating bays.
         if (bay % 2 === 0 && lv > 0 && d.balcony.length < 14000) {
-          const x = p0.x + ux * along + nx * 0.62, z = p0.z + uz * along + nz * 0.62;
+          const x = p0.x + ux * along + nx * (0.62 + out), z = p0.z + uz * along + nz * (0.62 + out);
           d.balcony.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin, z), _q, new THREE.Vector3(bayW * 0.92, 1, 1)));
           d.balcCol.push(shade);
         }
         if (pick < 0.12 && d.ac.length < 16000) {
           const off = (pick < 0.06 ? 0.32 : -0.32) * bayW;
-          const x = p0.x + ux * (along + off) + nx * 0.18, z = p0.z + uz * (along + off) + nz * 0.18;
+          const x = p0.x + ux * (along + off) + nx * (0.18 + out), z = p0.z + uz * (along + off) + nz * (0.18 + out);
           d.ac.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + 0.25, z), _q, new THREE.Vector3(1, 1, 1)));
         }
       } else {
         const balc = balconyWall && lv > 0 && fhJs(bay, lv + 40, seed) < 0.35 && d.balcony.length < 24000;
         if (balc) {
-          const x = p0.x + ux * along + nx * 0.62, z = p0.z + uz * along + nz * 0.62;
+          const x = p0.x + ux * along + nx * (0.62 + out), z = p0.z + uz * along + nz * (0.62 + out);
           d.balcony.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin, z), _q, new THREE.Vector3(bayW * 0.92, 1, 1)));
           d.balcCol.push(shade);
         } else if (d.chajja.length < 70000) {
           // Chajja: a thin slab over the window, sticking out ~45 cm.
-          const x = p0.x + ux * along + nx * 0.22, z = p0.z + uz * along + nz * 0.22;
-          d.chajja.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + 0.84 * 3.1 - 0.02, z), _q, new THREE.Vector3(bayW * 0.62, 1, 1)));
+          const x = p0.x + ux * along + nx * (0.22 + out), z = p0.z + uz * along + nz * (0.22 + out);
+          d.chajja.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + (wr[3] + 0.08) * floorH - 0.02, z), _q, new THREE.Vector3(bayW * (wr[1] - wr[0] + 0.12), 1, 1)));
           d.chajjaCol.push(shade);
         }
       }
       if (kind !== 2 && pick < 0.16 && d.ac.length < 16000) {
         // Split-AC outdoor unit under the window, or a window unit set into its lower half.
-        const x = p0.x + ux * along + nx * 0.18, z = p0.z + uz * along + nz * 0.18;
-        d.ac.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + (pick < 0.09 ? 0.2 : 1.0), z), _q, new THREE.Vector3(1, 1, 1)));
+        const x = p0.x + ux * along + nx * (0.18 + out), z = p0.z + uz * along + nz * (0.18 + out);
+        d.ac.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + (pick < 0.09 ? 0.2 : wr[2] * floorH + 0.04), z), _q, new THREE.Vector3(1, 1, 1)));
       }
     }
   }
@@ -793,7 +1048,7 @@ function buildBuildings(scene: THREE.Scene, physics: Physics) {
     color.setHex(pal[Math.floor(r * pal.length) % pal.length]).convertSRGBToLinear();
     const key = `${Math.floor(b.obb.x / CH)},${Math.floor(b.obb.z / CH)}`;
     let c = chunks.get(key);
-    if (!c) chunks.set(key, (c = { pos: [], nor: [], col: [], fac: [], info: [] }));
+    if (!c) chunks.set(key, (c = newChunk()));
     addBuildingGeometry(c, b, color, r * 97.3, details);
     // Collider: the oriented bounding box.
     const base = terrainHeight(b.obb.x, b.obb.z) - 0.3;
@@ -822,14 +1077,7 @@ function buildBuildings(scene: THREE.Scene, physics: Physics) {
     }
   }
   for (const c of chunks.values()) {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(c.pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(c.nor, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(c.col, 3));
-    g.setAttribute('aFacade', new THREE.Float32BufferAttribute(c.fac, 2));
-    g.setAttribute('aInfo', new THREE.Float32BufferAttribute(c.info, 4));
-    g.computeBoundingSphere();
-    const mesh = new THREE.Mesh(g, mat);
+    const mesh = new THREE.Mesh(chunkGeometry(c), mat);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.matrixAutoUpdate = false;
@@ -922,16 +1170,9 @@ function lotBox(scene: THREE.Scene, physics: Physics | null, l: Location, along:
     const corner = (a: number, o: number) => ({ x: p.x + ux * a + l.nx * o, z: p.z + uz * a + l.nz * o });
     const pts = [corner(-w / 2, -d / 2), corner(w / 2, -d / 2), corner(w / 2, d / 2), corner(-w / 2, d / 2)];
     const b: Building = { kind: facade, height: h, levels: Math.round(h / 3.1), osm: false, obb: { x: p.x, z: p.z, w, d, angle: 0 }, pts };
-    const c: Chunk = { pos: [], nor: [], col: [], fac: [], info: [] };
-    addBuildingGeometry(c, b, new THREE.Color(color).convertSRGBToLinear(), (Math.abs(p.x * 7.3 + p.z) % 97));
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(c.pos, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(c.nor, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(c.col, 3));
-    g.setAttribute('aFacade', new THREE.Float32BufferAttribute(c.fac, 2));
-    g.setAttribute('aInfo', new THREE.Float32BufferAttribute(c.info, 4));
-    g.computeBoundingSphere();
-    m = new THREE.Mesh(g, getFacadeMat());
+    const c = newChunk();
+    addBuildingGeometry(c, b, new THREE.Color(color).convertSRGBToLinear(), (Math.abs(p.x * 7.3 + p.z) % 97), undefined, true);
+    m = new THREE.Mesh(chunkGeometry(c), getFacadeMat());
   } else {
     m = new THREE.Mesh(box, typeof color === 'number' ? solid(color) : color);
     m.scale.set(w, h, d);

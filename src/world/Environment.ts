@@ -453,6 +453,7 @@ export class Environment {
     this.renderer.toneMappingExposure = lerp(1.0, 1.3, this.night);
     worldUniforms.uNight.value = this.night;
     worldUniforms.uWet.value = this.rain;
+    worldUniforms.uDaylight.value = this.day * (1 - overcast * 0.45);
     this.city.lampMaterial.emissiveIntensity = this.night * 3;
     this.city.lampPools.visible = this.night > 0.02;
     (this.city.lampPools.material as THREE.MeshBasicMaterial).opacity = this.night * (0.3 - this.rain * 0.08); // Rain: the puddles reflect the lamps instead.

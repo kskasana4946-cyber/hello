@@ -1,0 +1,9 @@
+[
+  { "name": "house-front", "x": -670.5, "z": 61.1, "heading": 1.665, "hour": 10, "hud": false, "look": "Windows have depth: jamb, glass set back, a room behind; frames, grilles, curtains; doors on the ground floor; no cut-off windows under the roof" },
+  { "name": "house-pov", "x": -415.6, "z": 967.5, "heading": 1.768, "hour": 15, "hud": false, "pov": true, "pitch": 0.12, "look": "Eye level: storeys and windows in proportion, plinth, sunshades lined up with windows" },
+  { "name": "block-front", "x": -339.9, "z": 1187.3, "heading": 0.136, "hour": 9, "hud": false, "look": "Housing block: windows read as openings, variety, bare side walls on neighbours" },
+  { "name": "shops-front", "x": 209.1, "z": -720.4, "heading": 1.511, "hour": 11, "hud": false, "look": "Shop row: shutters, signs, upper-floor windows" },
+  { "name": "house-night", "x": -670.5, "z": 61.1, "heading": 1.665, "hour": 21.5, "hud": false, "look": "Lit rooms show walls, ceiling and tube lights; dark rooms dark; curtains glow" },
+  { "name": "market-night", "at": "market", "hour": 22, "hud": false, "look": "Lit windows across the street, shops lit, readable" },
+  { "name": "lineup", "at": "tower", "hour": 11, "hud": false, "call": "g.debugVehicles(['scooter','pillion','auto','erick','bus','truck','tractor'], 14)", "look": "Street vehicles: paint gloss, glass, lights, wheels on the ground, riders" }
+]

@@ -400,7 +400,9 @@ export class StreetTraffic {
   private grid = new Map<number, Flow[]>();
 
   constructor(private physics: Physics, scene: THREE.Scene, uNight: { value: number }) {
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.15 });
+    // Physical material for a clear coat over the paint (as on the drivable cars): enamel on
+    // autos, buses and trucks shines through the dust until wear dulls it.
+    const mat = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.55, metalness: 0.15, clearcoat: 1, clearcoatRoughness: 0.09 });
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uNight = uNight;
       shader.vertexShader = shader.vertexShader
@@ -451,12 +453,14 @@ export class StreetTraffic {
           }`)
         // Surfaces: paint (glossy), glass, chrome, and matte rubber / cloth / skin.
         .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
-          if (vSurf < 0.5) { roughnessFactor = 0.3 + vWear * 0.25; metalnessFactor = 0.25; }
+          if (vSurf < 0.5) { roughnessFactor = 0.34 + vWear * 0.25; metalnessFactor = 0.12; }
           else if (vSurf < 1.5) { roughnessFactor = 0.04 + vWear * 0.08; metalnessFactor = 0.1; }
           else if (vSurf < 2.5) { roughnessFactor = 0.18; metalnessFactor = 1.0; }
           else { roughnessFactor = 0.9; metalnessFactor = 0.0; }
           roughnessFactor = mix(roughnessFactor, 0.95, fDust);
           metalnessFactor *= 1.0 - fDust;`)
+        .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+          material.clearcoat = vSurf < 0.5 && vGlow < 0.01 ? (1.0 - fDust) * (1.0 - vWear * 0.6) : (vSurf > 0.5 && vSurf < 1.5 ? 0.6 : 0.0);`)
         // Glass: a Fresnel sheen of the bright, hazy sky, so windows read as glass and not as holes.
         .replace('#include <opaque_fragment>', `
           if (vSurf > 0.5 && vSurf < 1.5 && vGlow < 0.01) {
@@ -469,7 +473,7 @@ export class StreetTraffic {
           #include <opaque_fragment>`)
         .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * vGlow * (0.05 + uNight * 2.2);');
     };
-    mat.customProgramCacheKey = () => 'street-traffic-3';
+    mat.customProgramCacheKey = () => 'street-traffic-4';
     scene.add(this.root);
     for (const k of Object.keys(KINDS) as Kind[]) this.meshes[k] = new KindMesh(this.root, k, mat);
     const cmat = new THREE.MeshBasicMaterial({

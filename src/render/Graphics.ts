@@ -7,6 +7,15 @@ import { FXAAPass } from 'three/examples/jsm/postprocessing/FXAAPass.js';
 import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { FinishPass } from './FinishPass';
 
+// Every material's colour is clamped before it is written: a sun glint on glass or clear coat can
+// exceed what a half-float target holds (65504), and one infinite pixel turns into NaN in the
+// reflection probe's prefilter or the bloom blur and spreads over the whole picture. NaN (x != x)
+// is written as black. HDR headroom up to 16384 is far beyond anything tone mapping keeps.
+THREE.ShaderChunk.opaque_fragment = THREE.ShaderChunk.opaque_fragment.replace(
+  'gl_FragColor = vec4( outgoingLight, diffuseColor.a );',
+  'outgoingLight = any( notEqual( outgoingLight, outgoingLight ) ) ? vec3( 0.0 ) : clamp( outgoingLight, 0.0, 16384.0 );\ngl_FragColor = vec4( outgoingLight, diffuseColor.a );',
+);
+
 export type GraphicsPreset = 'low' | 'medium' | 'high' | 'ultra' | 'custom';
 
 export interface GraphicsSettings {

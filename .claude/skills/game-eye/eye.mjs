@@ -330,6 +330,8 @@ try {
         await page.waitForTimeout(800);
       }
       if (v.pov) await page.evaluate(() => { window.__harborVale.rig.firstPerson = true; });
+      // `call`: a JS expression run with g = the Game before the shot (stage a lineup, open a door...).
+      if (v.call) await page.evaluate((src) => { const g = window.__harborVale; return (0, eval)(`(g) => (${src})`)(g); }, v.call);
       if (v.keys) for (const k of v.keys) { await page.keyboard.down(k.key); await page.waitForTimeout(k.ms ?? 1000); await page.keyboard.up(k.key); }
       // Let streaming, shadows, exposure and the camera settle. SwiftShader runs at 1–3 fps and the game
       // clamps dt to 0.05 s, so game time crawls: wait for rendered frames, not wall-clock time.
