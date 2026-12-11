@@ -58,6 +58,7 @@ node .claude/skills/game-eye/eye.mjs --tag base            # ~4–6 min on the s
 | `--build` | Force a rebuild |
 | `--no-build` | Use `dist/` as it is (e.g. a baseline built from stashed changes) |
 | `--profile [frames]` | Also measure CPU ms per game system (render, peds, physics, env, probe…) and draw calls / triangles per pass (main, shadow, reflection probe), averaged over 40 frames. Compare runs; absolute ms come from a slow software CPU |
+| `--eval file.js [--at x,z,heading]` | Run `async (g, THREE) => value` (g = the Game) in the live page, print the JSON and exit: inspect the scene while debugging |
 | `--list` | Print the named locations and interiors, then exit |
 
 ### View fields

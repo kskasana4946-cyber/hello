@@ -278,6 +278,23 @@ try {
     process.exit(0);
   }
 
+  // --eval file.js: run `async (g, THREE, at) => value` in the page (at = teleport helper), print the
+  // JSON result and exit. For inspecting the live scene while debugging.
+  if (args.eval) {
+    const src = fs.readFileSync(path.resolve(String(args.eval)), 'utf8');
+    if (args.at) {
+      const [x, z, h] = String(args.at).split(',').map(Number);
+      await page.evaluate(([x, z, h]) => window.__harborVale.debugTeleport(x, z, h || 0), [x, z, h]);
+      await waitFrames(20, 3000);
+    }
+    const out = await page.evaluate(async (src) => {
+      const fn = (0, eval)(`(${src})`);
+      return JSON.stringify(await fn(window.__harborVale, window.__THREE), null, 1);
+    }, src);
+    console.log(out);
+    process.exit(0);
+  }
+
   let views = loadViews();
   if (args.only) { const keep = String(args.only).split(','); views = views.filter((v) => keep.includes(v.name)); }
   const results = [];
