@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { addShadowProxy } from '../render/shadowProxy';
 import { HEIGHTS, crowdInfo, getTemplate, hasTemplate, type BodyKind, type CrowdId } from './HumanAssets';
 import { PersonaRig, type Persona } from './Persona';
 import { HeroineRig } from './Heroine';
@@ -251,6 +252,8 @@ export class Humanoid {
     } else if (look.bag && spine) {
       this.courier = new CourierBag(this.inner, spine, k, bodyColliders(this.body, model));
     }
+    // One shadow draw call for the body parts that share a skin (instead of one per part).
+    addShadowProxy(model, this.body);
     // Crowd people with a stole: drape it at rest now (each pooled copy keeps its own).
     const info = crowdInfo(this.body);
     if (info?.stole) {

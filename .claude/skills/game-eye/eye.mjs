@@ -230,7 +230,11 @@ try {
     R.renderBufferDirect = function (camera, scene, geometry, material, object, group) {
       let o = object, name = '';
       for (let i = 0; i < 4 && o && !name; i++, o = o.parent) name = o.name;
-      if (!name) name = `${geometry.type}:${material.type}${material.color ? '#' + material.color.getHexString() : ''}`;
+      if (!name) {
+        const t = Math.round((geometry.index ? geometry.index.count : geometry.attributes.position?.count ?? 0) / 3);
+        const kind = object.isInstancedMesh ? 'inst' : object.isSkinnedMesh ? 'skin' : 'mesh';
+        name = `${kind}:${geometry.type.replace('Geometry', '')}:${t}t:${material.type.replace('Material', '')}${material.color ? '#' + material.color.getHexString() : ''}`;
+      }
       const pass = R.getRenderTarget() === null ? 'main' : R.getRenderTarget()?.isWebGLCubeRenderTarget ? 'probe' : material.isMeshDepthMaterial || material.isMeshDistanceMaterial ? 'shadow' : 'rt';
       const key = name;
       const e = (owners[key] ??= { main: 0, shadow: 0, probe: 0, rt: 0 });

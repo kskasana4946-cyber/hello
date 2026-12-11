@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { enableShadowLayer } from '../render/shadowProxy';
 import { clamp, damp, lerp, smoothstep } from '../core/math';
 import { SEA_LEVEL } from './CityLayout';
 import { worldUniforms, type CityHandles } from './CityBuilder';
@@ -184,6 +185,7 @@ export class Environment {
 
     this.sun = new THREE.DirectionalLight(0xffffff, 2.5);
     this.sun.castShadow = true;
+    enableShadowLayer(this.sun);
     this.sun.shadow.mapSize.set(2048, 2048);
     const s = this.sun.shadow.camera;
     s.left = -110; s.right = 110; s.top = 110; s.bottom = -110; s.near = 10; s.far = 600;
