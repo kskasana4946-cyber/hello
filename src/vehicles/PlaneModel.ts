@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { mergeByMaterial } from '../render/meshUtils';
+import { vehicleMaterial } from './DetailCar';
+import { bakeChannels, type Channel, type Part } from './vehicleBake';
 
 /**
  * Procedural four-seat high-wing trainer (a generic club aircraft, not any real type): lofted
@@ -48,6 +50,10 @@ export interface PlaneVisual {
   };
   /** Soft ground shadow, hidden once airborne. */
   pad: THREE.Object3D | null;
+  /** Every moving and static part (shown up close or when the plane is in use). */
+  near: THREE.Object3D;
+  /** The whole airframe at rest in one draw (plus the registration): parked planes far away. */
+  far: THREE.Object3D;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -697,7 +703,17 @@ export function buildPlaneModel(livery: PlaneLivery, pad?: THREE.Mesh): PlaneVis
 
   // One draw per material for everything that never moves relative to the airframe.
   mergeByMaterial(root);
+  // Full detail under one group, so the far version can stand in for all of it at once.
+  const near = new THREE.Group();
+  near.name = 'plane-near';
+  for (const c of [...root.children]) if (c !== pad) near.add(c);
+  root.add(near);
+  const far = buildFar(near, livery, { paint, regMat, discMat }, S.glass);
+  far.visible = false;
+  root.add(far);
   return {
+    near,
+    far,
     root,
     wheels,
     wheelRadius: [GEAR.nose.radius, GEAR.main.radius, GEAR.main.radius],
@@ -711,4 +727,67 @@ export function buildPlaneModel(livery: PlaneLivery, pad?: THREE.Mesh): PlaneVis
     lights,
     pad: pad ?? null,
   };
+}
+
+/**
+ * The plane parked, as one mesh: every part at its rest position baked into the shared vehicle
+ * shader's vertex channels (paint, stripes, glass, metal, rubber), so a plane on its stand far away
+ * costs two draws (with the registration letters) instead of ~38. Lamps are left dark (a parked
+ * plane's are off).
+ */
+function buildFar(near: THREE.Object3D, livery: PlaneLivery, own: { paint: THREE.Material; regMat: THREE.Material; discMat: THREE.Material }, glass: THREE.Material) {
+  near.updateMatrixWorld(true);
+  const parts: Part[] = [];
+  const keep: THREE.Mesh[] = [];
+  near.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.visible) return;
+    if (m.material === own.discMat) return;
+    if (m.material === own.regMat) { keep.push(m); return; }
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    const g = m.geometry;
+    if (Array.isArray(m.material) && g.groups.length) {
+      // One part per material group.
+      for (const grp of g.groups) {
+        const sub = g.clone();
+        sub.clearGroups();
+        if (g.index) sub.setIndex(Array.from(g.index.array.slice(grp.start, grp.start + grp.count)));
+        else {
+          for (const k of Object.keys(sub.attributes)) {
+            const a = sub.getAttribute(k) as THREE.BufferAttribute;
+            sub.setAttribute(k, new THREE.BufferAttribute((a.array as Float32Array).slice(grp.start * a.itemSize, (grp.start + grp.count) * a.itemSize), a.itemSize, a.normalized));
+          }
+        }
+        parts.push({ geometry: sub, material: mats[grp.materialIndex ?? 0], matrix: m.matrixWorld });
+      }
+    } else parts.push({ geometry: g, material: mats[0], matrix: m.matrixWorld });
+  });
+  const channel = (mt: THREE.Material): Channel | null => {
+    if (mt === own.paint) return { slot: 1, surf: 0, glow: 0, colour: 0xffffff };
+    const sm = mt as THREE.MeshPhysicalMaterial;
+    if (!sm.isMeshStandardMaterial) return null;
+    const surf = mt === glass ? 1 : sm.metalness > 0.5 ? 2 : (sm.clearcoat ?? 0) > 0 ? 0 : sm.roughness > 0.6 ? 3 : 4;
+    return { slot: 0, surf, glow: 0, colour: sm.color.clone() };
+  };
+  const far = new THREE.Group();
+  far.name = 'plane-far';
+  const geo = bakeChannels(parts, channel);
+  if (geo) {
+    const head = new THREE.MeshStandardMaterial(), tail = new THREE.MeshStandardMaterial();
+    head.emissiveIntensity = tail.emissiveIntensity = 0;
+    const mat = vehicleMaterial(livery.paint, 0x808080, 0x808080, head, tail, -1.25, 0.04);
+    // Wing roots and the fin fillet are open shells: draw both sides like the full model's paint.
+    mat.side = THREE.DoubleSide;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    far.add(mesh);
+  }
+  for (const m of keep) {
+    const c = new THREE.Mesh(m.geometry, m.material);
+    c.matrixAutoUpdate = false;
+    c.matrix.copy(m.matrixWorld);
+    far.add(c);
+  }
+  return far;
 }

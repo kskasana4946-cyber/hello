@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Physics } from '../physics/Physics';
-import { collapseGroups } from '../render/meshUtils';
+import { collapseGroups, mergeByMaterial } from '../render/meshUtils';
 import { Humanoid, type HumanoidLook } from '../player/Humanoid';
 import { LOCATIONS, locPoint, terrainHeight, type Location } from './CityLayout';
 
@@ -499,6 +499,7 @@ export class Kit {
   dynamic(obj: THREE.Object3D, x: number, y: number, z: number, w: number, h: number, d: number, rot: number, mass: number, originAtBottom = false) {
     const o = this.origin;
     const id = this.physics.addDynamicBox(o.x + x, o.y + y + h / 2 + 0.005, o.z + z, w / 2, h / 2, d / 2, rot, mass, { comY: originAtBottom ? -h * 0.15 : 0 });
+    obj.userData.keep = true; // moves: never merged with the static furniture
     this.loose.push({ obj, id, off: new THREE.Vector3(0, originAtBottom ? -h / 2 : 0, 0), cooldown: 0, mass, size: Math.max(w, d) / 2, h });
     return obj;
   }
@@ -1244,6 +1245,10 @@ export class Interiors {
     group.visible = false;
     const kit = new Kit(group, origin, this.physics);
     def.build(kit);
+    // Walls, shelves, stock and furniture are hundreds of separate boxes: merged per material they
+    // draw in a few dozen calls (same triangles, same materials). Loose things and fans stay apart.
+    for (const f of kit.fans) f.userData.keep = true;
+    mergeByMaterial(group);
     this.scene.add(group);
     b = { group, kit };
     this.built.set(def.id, b);

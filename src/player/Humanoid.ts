@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { addShadowProxy } from '../render/shadowProxy';
 import { HEIGHTS, crowdInfo, getTemplate, hasTemplate, type BodyKind, type CrowdId } from './HumanAssets';
+import { restoreCrowdDepth } from './crowdMerge';
 import { PersonaRig, type Persona } from './Persona';
 import { HeroineRig } from './Heroine';
 import { CourierBag } from './CourierBag';
@@ -205,6 +206,7 @@ export class Humanoid {
     this.body = bodyFor(look);
     const tpl = getTemplate(this.body);
     const model = SkeletonUtils.clone(tpl.scene);
+    restoreCrowdDepth(model);
     this.model = model;
     // Per-person outfit colours on the bodies that have separate outfit materials.
     if (tpl.tintable.length) {

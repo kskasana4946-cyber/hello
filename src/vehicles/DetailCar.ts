@@ -128,23 +128,27 @@ export function detailShape(kind: DetailKind): CarShape {
 }
 
 /**
- * Material for the detail models' vertex channels: colour slot (fixed / paint / alt1 / alt2),
- * surface (paint, glass, chrome, matte) and lamp glow (head lamps at the front, tail lamps at the back).
+ * The one material every drivable vehicle is drawn with, from vertex channels: colour slot (fixed /
+ * paint / alt1 / alt2), surface (paint, glass, chrome, matte, satin plastic) and lamp glow (head
+ * lamps at the front, tail lamps at the back). A whole vehicle body is one draw call, and each
+ * wheel another, whatever it is made of. Paint has a clear coat that dust and wear dull.
+ * `ground`: the model-space height of the road under the wheels (dust collects low down).
  */
-function detailMaterial(paint: number, alt1: number, alt2: number, head: THREE.MeshStandardMaterial, tail: THREE.MeshStandardMaterial) {
-  const m = new THREE.MeshStandardMaterial({ color: paint, vertexColors: true, roughness: 0.4, metalness: 0.2, envMapIntensity: 1.0 });
+export function vehicleMaterial(paint: number, alt1: number, alt2: number, head: THREE.MeshStandardMaterial, tail: THREE.MeshStandardMaterial, ground = 0, wear = Math.random()) {
+  const m = new THREE.MeshPhysicalMaterial({ color: paint, vertexColors: true, roughness: 0.4, metalness: 0.2, envMapIntensity: 1.0, clearcoat: 1, clearcoatRoughness: 0.07 });
+  const uGround = { value: ground };
   const uAlt1 = { value: new THREE.Color(alt1) };
   const uAlt2 = { value: new THREE.Color(alt2) };
   const uHead = { get value() { return head.emissiveIntensity; } };
   const uTail = { get value() { return tail.emissiveIntensity; } };
   // How dusty, faded and worn this particular vehicle is.
-  const uWear = { value: Math.random() };
-  m.customProgramCacheKey = () => 'detail-car-2';
+  const uWear = { value: wear };
+  m.customProgramCacheKey = () => 'vehicle-3';
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, { uAlt1, uAlt2, uHead, uTail, uWear, uNight: worldUniforms.uNight });
+    Object.assign(sh.uniforms, { uAlt1, uAlt2, uHead, uTail, uWear, uGround, uNight: worldUniforms.uNight });
     sh.vertexShader = sh.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aSlot;\nattribute float aGlow;\nattribute float aSurf;\nvarying float vSlot;\nvarying float vGlow;\nvarying float vSurf;\nvarying vec3 vLocal;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSlot = aSlot; vGlow = aGlow; vSurf = aSurf; vLocal = position;');
+      .replace('#include <common>', '#include <common>\nattribute float aSlot;\nattribute float aGlow;\nattribute float aSurf;\nuniform float uGround;\nvarying float vSlot;\nvarying float vGlow;\nvarying float vSurf;\nvarying vec3 vLocal;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvSlot = aSlot; vGlow = aGlow; vSurf = aSurf; vLocal = position - vec3(0.0, uGround, 0.0);');
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform vec3 uAlt1;
@@ -184,9 +188,15 @@ function detailMaterial(paint: number, alt1: number, alt2: number, head: THREE.M
         if (vSurf < 0.5) { roughnessFactor = 0.26 + uWear * 0.25; metalnessFactor = 0.3; }
         else if (vSurf < 1.5) { roughnessFactor = 0.04 + uWear * 0.06; metalnessFactor = 0.15; }
         else if (vSurf < 2.5) { roughnessFactor = 0.16; metalnessFactor = 1.0; }
-        else { roughnessFactor = 0.88; metalnessFactor = 0.0; }
+        else if (vSurf < 3.5) { roughnessFactor = 0.88; metalnessFactor = 0.0; }
+        else { roughnessFactor = 0.5; metalnessFactor = 0.0; }
         roughnessFactor = mix(roughnessFactor, 0.95, fDust);
         metalnessFactor *= 1.0 - fDust;`)
+      // Clear coat on paint only, dulled by dust and age.
+      .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+        #ifdef USE_CLEARCOAT
+          material.clearcoat = vSurf < 0.5 && vGlow < 0.01 ? (1.0 - fDust) * (1.0 - uWear * 0.55) : 0.0;
+        #endif`)
       // Glass: a Fresnel sheen of the hazy sky so windows read as glass, not holes.
       .replace('#include <opaque_fragment>', `
         if (vSurf > 0.5 && vSurf < 1.5 && vGlow < 0.01) {
@@ -209,7 +219,7 @@ export function buildDetailCar(shape: CarShape, paint: number, alt1: number, alt
   const { parts } = prep;
   const headLights = new THREE.MeshStandardMaterial({ emissive: 0xfff1c8 });
   const brakeLights = new THREE.MeshStandardMaterial({ emissive: 0xff2a1a });
-  const bodyMat = detailMaterial(paint, alt1, alt2, headLights, brakeLights);
+  const bodyMat = vehicleMaterial(paint, alt1, alt2, headLights, brakeLights);
   const root = new THREE.Group();
   const model = new THREE.Group();
   const restY = -shape.halfHeight * 0.55 - 0.26;

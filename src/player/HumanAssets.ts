@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { StoleKind } from './Cloth';
+import { mergeCrowdLook } from './crowdMerge';
 
 /**
  * Realistic rigged people. Three glTF bodies share one set of locomotion clips (idle / walk / run),
@@ -359,6 +360,8 @@ async function loadCrowd(loader: GLTFLoader, base: string, source: THREE.Object3
       await yieldFrame();
       const target = normalise(g as GLTF, c.height);
       crowdMaterials(target);
+      // Body, head and hair in one draw call (see crowdMerge).
+      if (!mergeCrowdLook(target)) console.info(`Crowd look ${c.id} kept as separate parts`);
       alignRest(source, target);
       const clips = {} as Record<ClipName, THREE.AnimationClip>;
       for (const name of ['idle', 'walk', 'run'] as ClipName[]) clips[name] = retarget(source, target, srcClips.get(name)!, name);

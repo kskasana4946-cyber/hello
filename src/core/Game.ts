@@ -252,7 +252,8 @@ export class Game implements StoryHost {
     // there stays out of it (and is put back for the main view straight after).
     this.env.beforeProbe = (eye, faceSize, far) => {
       saveCellVisibility();
-      cullInstanceCells(eye, far, faceSize, 1);
+      // Reflections are a 128-pixel blur: trees and big things only, no street clutter.
+      cullInstanceCells(eye, far, faceSize, 1, 2.5);
     };
     this.env.afterProbe = restoreCellVisibility;
     this.graphics = new Graphics(this.renderer, this.scene, this.camera, {
@@ -1355,12 +1356,15 @@ export class Game implements StoryHost {
     this.probeHidden.length = 0;
     this.probeHidden.push(this.player.model.root, ...this.particles.objects, this.peds.root, this.flow.root);
     if (this.driving) this.probeHidden.push(this.driving.car.visual.root);
+    // Indoors the reflection probe sees the room only.
+    if (this.interiors.current) for (const o of this.outdoorObjects()) this.probeHidden.push(o);
     this.env.probeHidden = this.probeHidden;
     this.renderer.info.reset();
     // City clutter is drawn while it covers more than a pixel or two at the current resolution
     // (three pixels on High; lower presets, and the frame-rate governor, let it go sooner).
     const pxPerRad = this.renderer.domElement.height / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
     cullInstanceCells(this.camera.position, this.graphics.settings.drawDistance, pxPerRad, clutterPixels(this.graphics.settings));
+    for (const m of this.vehicles.planes()) m.car.updateLod(this.camera.position);
     this.env.update(dt, focus, this.camera);
     this.city.airfield.update(dt, this.env.night, this.env.rain, this.camera.position, performance.now() / 1000);
     this.graphics.setNight(this.env.night, !!this.interiors.current);
@@ -1370,10 +1374,32 @@ export class Game implements StoryHost {
     this.updateAudio(dt);
     const tRender = performance.now();
     this.simMs = this.simMs * 0.9 + (tRender - now) * 0.1;
+    // Rooms sit 60 m under the street: nothing outdoors can show while Mara is inside, but the
+    // whole city was still drawn (and shadowed) behind the walls, ~400 draw calls for nothing.
+    // Hidden for the render only, so game code never sees the change.
+    const hidden = this.interiors.current ? this.outdoorObjects() : null;
+    if (hidden) for (const o of hidden) o.visible = false;
     this.graphics.render();
+    if (hidden) for (const o of hidden) o.visible = true;
     this.renderMs = this.renderMs * 0.9 + (performance.now() - tRender) * 0.1;
     this.frameCalls = this.renderer.info.render.calls;
     this.frameTriangles = this.renderer.info.render.triangles;
+  }
+
+  private outdoorList: THREE.Object3D[] = [];
+  /**
+   * Top-level things that are outdoors and currently shown: everything but lights, cameras and what
+   * sits down at room level (the room itself, Mara, people and markers placed inside).
+   */
+  private outdoorObjects() {
+    const list = this.outdoorList;
+    list.length = 0;
+    for (const o of this.scene.children) {
+      if (!o.visible || (o as THREE.Light).isLight || (o as THREE.Camera).isCamera || o.userData.keepIndoor) continue;
+      if (o.position.y < INTERIOR_FLOOR_Y + 30) continue;
+      list.push(o);
+    }
+    return list;
   }
 
   private updateCamera(dt: number) {

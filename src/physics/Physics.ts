@@ -1,5 +1,6 @@
 import initJolt from 'jolt-physics';
 import * as THREE from 'three';
+import { addFootprint } from '../world/footprints';
 
 export type JoltModule = Awaited<ReturnType<typeof initJolt>>;
 
@@ -113,6 +114,8 @@ export class Physics {
   /** Adds a static box. `rotY` rotates around the vertical axis. Returns the body id index. */
   addStaticBox(cx: number, cy: number, cz: number, hx: number, hy: number, hz: number, rotY = 0, friction = 0.8) {
     const J = this.J;
+    // Street-level solids are remembered so later builders keep clear (not the interiors below ground).
+    if (cy + hy > -20) addFootprint(cx, cz, hx, hz, rotY);
     const shape = new J.BoxShape(new J.Vec3(hx, hy, hz), Math.min(0.05, hx * 0.5, hy * 0.5, hz * 0.5));
     const q = rotY === 0 ? J.Quat.prototype.sIdentity() : J.Quat.prototype.sRotation(new J.Vec3(0, 1, 0), rotY);
     const settings = new J.BodyCreationSettings(shape, new J.RVec3(cx, cy, cz), q, J.EMotionType_Static, LAYER_NON_MOVING);
@@ -154,6 +157,7 @@ export class Physics {
     const J = this.J;
     const cells = new Map<string, typeof parts>();
     for (const p of parts) {
+      addFootprint(p.x, p.z, p.radius, p.radius);
       const k = `${Math.floor(p.x / cell)},${Math.floor(p.z / cell)}`;
       if (!cells.has(k)) cells.set(k, []);
       cells.get(k)!.push(p);

@@ -17,15 +17,17 @@ const LITE_PX = 48;
  * cover less than `minPixels` on screen. `pixelsPerRadian` is the view's height in pixels over
  * tan(fov / 2): an object of radius r at distance d covers r * pixelsPerRadian / d pixels.
  * A hidden cell skips the pass entirely (main view, shadow map or reflection face).
+ * `minSize`: hide props smaller than this (metres) whatever the distance (the low-resolution
+ * reflection probe has no use for kerb stones and poles).
  *
  * Nothing is hidden while it could still show: roof tanks, AC units and bushes a few hundred
  * metres out are a pixel or two each, but cost as much to submit as the ones beside the camera.
  */
-export function cullInstanceCells(eye: THREE.Vector3, maxDistance: number, pixelsPerRadian: number, minPixels = 1.5) {
+export function cullInstanceCells(eye: THREE.Vector3, maxDistance: number, pixelsPerRadian: number, minPixels = 1.5, minSize = 0) {
   const k = pixelsPerRadian / minPixels, kLite = pixelsPerRadian / LITE_PX;
   for (const c of allCells) {
     const d = c.centre.distanceTo(eye) - c.radius;
-    const shown = d < maxDistance && d < c.size * k;
+    const shown = d < maxDistance && d < c.size * k && c.size >= minSize;
     // Small props stop casting into the shadow map past ~70 m: their shadows there are a texel or
     // two, but every cell inside the sun's shadow box was being drawn a second time for them.
     const cast = c.casts && (c.size > 1.5 || d < 70);
@@ -52,9 +54,16 @@ export function restoreCellVisibility() {
 }
 
 /** Triangles a cell should carry, on average, to be worth a draw call of its own. */
-const CELL_TRIANGLES = 2500;
-/** Cells never grow past this: bigger ones cull too coarsely (above all for the shadow map). */
+const CELL_TRIANGLES = 6000;
+/** Cells of heavy props never grow past this: bigger ones cull too coarsely (above all for the shadow map). */
 const MAX_CELL = 384;
+/**
+ * Light props (poles, trunks, kerb stones, weeds, a few hundred signs) may use cells twice as big:
+ * a whole 768 m cell of them is a few thousand triangles, far cheaper for the GPU than the extra
+ * draw calls are for the CPU.
+ */
+const MAX_CELL_LIGHT = 768;
+const LIGHT_TOTAL = 300000;
 
 /**
  * Splits heavy static InstancedMeshes (trees, water tanks, balconies, poles...) into grid cells.
@@ -66,7 +75,8 @@ const MAX_CELL = 384;
  * cells, each cell is culled on its own against the camera frustum (whose far plane follows the
  * draw distance setting) and the shadow camera.
  *
- * Cells start at 96 m and grow (up to 384 m) until each carries ~2,500 triangles on average:
+ * Cells start at 96 m and grow (up to 384 m, 768 m for light props) until each carries ~6,000
+ * triangles on average:
  * every draw call costs the CPU about the same whatever it draws, so a cell holding a dozen
  * 12-triangle boxes costs more to submit than it saves the GPU by being culled. Small cells are
  * what make the distance cut work: a cell is kept or dropped as a whole, so a 640 m cell that
@@ -99,7 +109,8 @@ export function chunkInstances(root: THREE.Object3D, minTriangles = 60000) {
     }
     let cellSize = 96;
     let cells = group(positions, cellSize);
-    while (cellSize < MAX_CELL && cells.size > 1 && (tris * src.count) / cells.size < CELL_TRIANGLES) {
+    const maxCell = tris * src.count < LIGHT_TOTAL ? MAX_CELL_LIGHT : MAX_CELL;
+    while (cellSize < maxCell && cells.size > 1 && (tris * src.count) / cells.size < CELL_TRIANGLES) {
       cellSize *= 2;
       cells = group(positions, cellSize);
     }

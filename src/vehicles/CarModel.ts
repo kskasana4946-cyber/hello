@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { buildDetailCar } from './DetailCar';
+import { buildDetailCar, vehicleMaterial } from './DetailCar';
+import { asPart, bakeChannels, type Channel } from './vehicleBake';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { buildGltfCar } from './GltfCar';
-import { mergeByMaterial } from '../render/meshUtils';
 
 export interface CarVisual {
   root: THREE.Group;
@@ -348,13 +348,47 @@ export function buildCarModel(shape: CarShape, color: number, police = false, li
     wheels.push(w);
   }
 
-  root.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (m.isMesh) m.castShadow = m.material !== lensMat && m.material !== glassMat && m.material !== glassMat2;
-  });
-  // ~65 parts down to one mesh per material: the body is drawn in ~15 calls, each wheel in 5
-  // (tyre, rim and spokes, face, disc, hub) instead of 10. Same triangles, same materials.
-  mergeByMaterial(root);
-  for (const w of wheels) mergeByMaterial(w);
-  return { root, wheels, brakeLights, headLights, bodyMat, sirens };
+  // ---- One draw for the body, one per wheel ---------------------------------------------------
+  // Every part's material becomes vertex channels (colour, surface, glow) of the shared vehicle
+  // shader, so ~65 parts in a dozen materials draw as one mesh. Sirens, stripes and livery keep
+  // their own materials (they flash or carry a texture); the clear lamp covers are left out (the
+  // lamps themselves glow).
+  const channels = new Map<THREE.Material, Channel>([
+    [bodyMat, { slot: 1, surf: 0, glow: 0, colour: 0xffffff }],
+    [glassMat, { slot: 0, surf: 1, glow: 0, colour: 0x0f1a22 }],
+    [glassMat2, { slot: 0, surf: 1, glow: 0, colour: 0x0f1a22, both: true }],
+    [trimMat, { slot: 0, surf: 3, glow: 0, colour: 0x17181a }],
+    [wellMat, { slot: 0, surf: 3, glow: 0, colour: 0x0b0b0c, both: true }],
+    [plasticMat, { slot: 0, surf: 4, glow: 0, colour: 0x222326 }],
+    [chromeMat, { slot: 0, surf: 2, glow: 0, colour: 0xd8dde2 }],
+    [plateMat, { slot: 0, surf: 4, glow: 0, colour: 0xf1f1e8 }],
+    [headLights, { slot: 0, surf: 2, glow: 0.65, colour: 0xfff6e0 }],
+    [brakeLights, { slot: 0, surf: 4, glow: 1, colour: 0xc81e14 }],
+    [indicator, { slot: 0, surf: 4, glow: 0, colour: 0xffa23a }],
+    [tyreMat, { slot: 0, surf: 3, glow: 0, colour: 0x141414 }],
+    [rimMat, { slot: 0, surf: 2, glow: 0, colour: 0xa9aeb4 }],
+    [discMat, { slot: 0, surf: 2, glow: 0, colour: 0x55585c }],
+  ]);
+  const ground = -hh * 0.55 - 0.26 - r;
+  const paint = vehicleMaterial(color, 0x222326, 0x222326, headLights, brakeLights, ground);
+  const parts = root.children.filter((o) => (o as THREE.Mesh).isMesh && (channels.has((o as THREE.Mesh).material as THREE.Material) || (o as THREE.Mesh).material === lensMat)) as THREE.Mesh[];
+  const bodyGeo = bakeChannels(parts.map(asPart), channels)!;
+  for (const m of parts) root.remove(m);
+  const body = new THREE.Mesh(bodyGeo, paint);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  root.add(body);
+  for (const o of root.children) if ((o as THREE.Mesh).isMesh) o.castShadow = o !== body ? (o as THREE.Mesh).material !== lensMat : true;
+  // The four wheels are the same: bake one, share it.
+  const wheelGeo = bakeChannels((wheels[0].children as THREE.Mesh[]).map(asPart), channels)!;
+  for (const w of wheels) {
+    w.clear();
+    const m = new THREE.Mesh(wheelGeo, paint);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    w.add(m);
+  }
+  return { root, wheels, brakeLights, headLights, bodyMat: paint, sirens };
 }
+
+

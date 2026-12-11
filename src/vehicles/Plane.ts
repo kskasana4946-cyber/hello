@@ -569,6 +569,19 @@ export class Plane implements Vehicle {
     this.speed = this.velocity.dot(this.forward);
   }
 
+  private farShown = false;
+  /**
+   * A plane standing on its stand, engine off, more than ~90 m from the camera draws as its baked
+   * far version (two draws instead of ~38; the parts it hides are a few pixels at that range).
+   */
+  updateLod(eye: THREE.Vector3) {
+    const far = !this.occupied && !this.engineOn && this.engineRpm < 1 && this.altitude < 1.5 && this.visual.root.position.distanceToSquared(eye) > 90 * 90;
+    if (far === this.farShown) return;
+    this.farShown = far;
+    this.visual.far.visible = far;
+    this.visual.near.visible = !far;
+  }
+
   interpolate(alpha: number) {
     if (this.removed) return;
     this.visual.root.position.lerpVectors(this.prevPosition, this.position, alpha);

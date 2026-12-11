@@ -3,6 +3,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { CarShape, CarVisual } from './CarModel';
+import { vehicleMaterial } from './DetailCar';
+import { bakeChannels, type Channel } from './vehicleBake';
 
 /**
  * Real 3D vehicle models (glTF). The sports coupe uses "Car Concept" from the Khronos glTF
@@ -15,6 +17,8 @@ const WHEEL_NAMES = ['WheelFrontL', 'WheelFrontR', 'WheelRearL', 'WheelRearR'] a
 
 interface CarTemplate {
   body: { geo: THREE.BufferGeometry; mat: THREE.Material }[];
+  /** The same model baked for the shared vehicle shader (built on first use). */
+  baked?: { body: THREE.BufferGeometry; keep: { geo: THREE.BufferGeometry; mat: THREE.Material }[]; wheels: THREE.BufferGeometry[] };
   /** Wheel meshes in wheel space (axle along X, centred on the hub), per wheel. */
   wheels: { parts: { geo: THREE.BufferGeometry; mat: THREE.Material }[]; centre: THREE.Vector3 }[];
   radius: number;
@@ -120,36 +124,61 @@ export function buildGltfCar(shape: CarShape, color: number): CarVisual | null {
   model.scale.setScalar(k);
   model.position.set(0, restY - t.radius * k, -((t.wheels[0].centre.z + t.wheels[2].centre.z) / 2) * k);
 
-  const bodyMat = new THREE.MeshPhysicalMaterial({ color, roughness: 0.3, metalness: 0.45, clearcoat: 1, clearcoatRoughness: 0.05 });
-  let headLights: THREE.MeshStandardMaterial | null = null;
-  let brakeLights: THREE.MeshStandardMaterial | null = null;
-  for (const part of t.body) {
-    let mat = part.mat;
-    if (/^Paint 1/.test(mat.name)) mat = bodyMat;
-    else if (/Headlight/i.test(mat.name)) mat = headLights = (mat as THREE.MeshStandardMaterial).clone();
-    else if (/Brakelight/i.test(mat.name)) mat = brakeLights = (mat as THREE.MeshStandardMaterial).clone();
-    const m = new THREE.Mesh(part.geo, mat);
-    m.castShadow = mat !== glass;
+  // One draw for the body (paint, trim, lamps, interior) plus the glass and the number plate, and
+  // one per wheel: every other part is baked into the shared vehicle shader's vertex channels.
+  const baked = (t.baked ??= bake(t));
+  const headLights = new THREE.MeshStandardMaterial({ emissive: 0xfff1c8 });
+  const brakeLights = new THREE.MeshStandardMaterial({ emissive: 0xff2a1a });
+  const bodyMat = vehicleMaterial(color, 0x17181a, 0x17181a, headLights, brakeLights);
+  // The model has single-sided panels (door shuts, arches) meant to be seen from both sides.
+  bodyMat.side = THREE.DoubleSide;
+  const body = new THREE.Mesh(baked.body, bodyMat);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  model.add(body);
+  for (const part of baked.keep) {
+    const m = new THREE.Mesh(part.geo, part.mat);
+    m.castShadow = part.mat !== glass;
     m.receiveShadow = true;
     model.add(m);
   }
-  headLights ??= new THREE.MeshStandardMaterial({ emissive: 0xfff1c8 });
-  brakeLights ??= new THREE.MeshStandardMaterial({ emissive: 0xff2a1a });
-  headLights.emissive.set(0x857d68); // The model's lamp mesh is large: dimmer emission keeps the bloom tight.
-  brakeLights.emissive.set(0xff2a1a);
 
-  const wheels: THREE.Object3D[] = t.wheels.map((w) => {
+  const wheels: THREE.Object3D[] = t.wheels.map((_w, i) => {
     const pivot = new THREE.Group();
     const spin = new THREE.Group(); // spins about X; the pivot steers about Y
     spin.scale.setScalar(k);
-    for (const p of w.parts) {
-      const m = new THREE.Mesh(p.geo, p.mat);
-      m.castShadow = true;
-      spin.add(m);
-    }
+    const m = new THREE.Mesh(baked.wheels[i], bodyMat);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    spin.add(m);
     pivot.add(spin);
     root.add(pivot);
     return pivot;
   });
   return { root, wheels, brakeLights, headLights, bodyMat, spinWheels: true, wheelRadius: t.radius * k };
+}
+
+/** Where each of the model's materials goes in the shared vehicle shader (null: keep it as is). */
+function channelOf(m: THREE.Material): Channel | null {
+  const sm = m as THREE.MeshStandardMaterial;
+  const n = m.name;
+  if (m === glass || sm.transparent) return null;
+  if (/License/i.test(n) && sm.map) return null;
+  if (/^Paint 1/.test(n)) return { slot: 1, surf: 0, glow: 0, colour: 0xffffff };
+  // The model's lamp units are large: a lower glow keeps the bloom tight.
+  if (/Headlight/i.test(n)) return { slot: 0, surf: 2, glow: 0.15, colour: 0xfff6e0 };
+  if (/Brakelight/i.test(n)) return { slot: 0, surf: 4, glow: 1, colour: 0xc81e14 };
+  if (/Signallight/i.test(n)) return { slot: 0, surf: 4, glow: 0, colour: 0xffa23a };
+  // Textured rubber and brake discs: their average colour (the fine print and brushing are lost).
+  const colour = /Tire/i.test(n) && sm.map ? 0x161616 : /Disc/i.test(n) && sm.map ? 0x5a5c5e : (sm.color ?? new THREE.Color(0x808080)).clone();
+  const surf = /^Paint/.test(n) ? 0 : (sm.metalness ?? 0) > 0.5 ? 2 : (sm.roughness ?? 1) > 0.6 ? 3 : 4;
+  return { slot: 0, surf, glow: 0, colour };
+}
+
+function bake(t: CarTemplate) {
+  const parts = t.body.map((p) => ({ geometry: p.geo, material: p.mat }));
+  const body = bakeChannels(parts, channelOf)!;
+  const keep = t.body.filter((p) => !channelOf(p.mat));
+  const wheels = t.wheels.map((w) => bakeChannels(w.parts.map((p) => ({ geometry: p.geo, material: p.mat })), channelOf) ?? new THREE.BufferGeometry());
+  return { body, keep, wheels };
 }

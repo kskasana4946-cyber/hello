@@ -5,6 +5,7 @@ import type { Physics } from '../physics/Physics';
 import { ROAD_WAYS, insideBuilding, onRoad, terrainHeight } from './CityLayout';
 import { inAirfield } from './AirstripLayout';
 import { rng } from '../core/math';
+import { chunkInstances } from './chunkInstances';
 
 /**
  * Cars parked under dust sheets along residential lanes, as in every Bhiwadi colony: the
@@ -49,6 +50,8 @@ export async function addCoveredCars(scene: THREE.Scene, physics: Physics, max =
   }
   const len = Math.max(size.x, size.z), wid = Math.min(size.x, size.z);
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1);
+  const group = new THREE.Group();
+  group.name = 'covered-cars';
   for (const part of merged) {
     const mat = part.material as THREE.MeshStandardMaterial;
     const inst = new THREE.InstancedMesh(part.geometry, mat, spots.length);
@@ -60,8 +63,12 @@ export async function addCoveredCars(scene: THREE.Scene, physics: Physics, max =
     inst.castShadow = true;
     inst.receiveShadow = true;
     inst.computeBoundingSphere();
-    scene.add(inst);
+    group.add(inst);
   }
+  scene.add(group);
+  // A scan of 12,600 triangles, 90 times over, is 1.1M triangles in every pass: split it into
+  // cells so only the cars near the camera are drawn (they load after the city was chunked).
+  chunkInstances(group);
   for (const s of spots) physics.addStaticBox(s.x, terrainHeight(s.x, s.z) + size.y / 2, s.z, wid / 2, size.y / 2, len / 2, s.rot);
 }
 

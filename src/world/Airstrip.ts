@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeByMaterial } from '../render/meshUtils';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { rng } from '../core/math';
 import type { Physics } from '../physics/Physics';
@@ -607,6 +608,8 @@ export function buildAirstrip(scene: THREE.Scene, physics: Physics, mats: Airstr
   });
   root.add(papiBox, papiLamp);
 
+  // Hangar, clubhouse, signs, fences and markings: one draw per material (none of them move).
+  mergeByMaterial(root);
   root.updateMatrixWorld(true);
   const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const local = new THREE.Vector3();

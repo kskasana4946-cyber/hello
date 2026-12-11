@@ -95,6 +95,7 @@ class Pool {
     });
     this.points = new THREE.Points(g, mat);
     this.points.frustumCulled = false;
+    this.points.userData.keepIndoor = true; // dust and sparks show in rooms too
     this.points.renderOrder = 5;
   }
 

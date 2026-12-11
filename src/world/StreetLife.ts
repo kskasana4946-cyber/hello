@@ -8,6 +8,7 @@ import {
   BUILDINGS, LOCATIONS, PLAY_HALF, ROAD_WAYS, addGeneratedBuilding, buildingsNear, districtAt, insideBuilding, isIndustrial, onRoad, terrainHeight,
 } from './CityLayout';
 import { ATLAS, ATLAS_H, HOARDINGS, R, SHOP_SIGNS, WALL_ADS, hoardingTexture, streetAtlas, uvRect, type Rect } from './streetAtlas';
+import { addFootprint } from './footprints';
 
 /**
  * Street life that the map data does not have: the rows of small shops that line almost every
@@ -379,10 +380,18 @@ function stubGeometry() {
   return mergeGeometries(parts)!;
 }
 
+const footBox = new THREE.Box3();
 function instanced(scene: THREE.Scene, geo: THREE.BufferGeometry, mat: THREE.Material, items: { m: THREE.Matrix4; c: THREE.Color }[], shadow = true) {
   if (!items.length) return null;
   const mesh = new THREE.InstancedMesh(geo, mat, items.length);
   items.forEach((it, i) => { mesh.setMatrixAt(i, it.m); mesh.setColorAt(i, it.c); });
+  // Remember where each one stands (most have no collider) so later builders keep clear.
+  if (!geo.boundingBox) geo.computeBoundingBox();
+  for (const it of items) {
+    footBox.copy(geo.boundingBox!).applyMatrix4(it.m);
+    if (footBox.min.y > 3) continue; // rooftop tanks
+    addFootprint((footBox.min.x + footBox.max.x) / 2, (footBox.min.z + footBox.max.z) / 2, (footBox.max.x - footBox.min.x) / 2, (footBox.max.z - footBox.min.z) / 2);
+  }
   mesh.castShadow = shadow;
   mesh.receiveShadow = true;
   mesh.instanceMatrix.needsUpdate = true;

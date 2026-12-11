@@ -464,13 +464,16 @@ export class Environment {
       this.lightDir.set(ind.tilt?.[0] ?? 0.2, 1, ind.tilt?.[1] ?? 0.2).normalize();
       this.sun.intensity = ind.intensity;
       this.sun.color.setHex(ind.color);
-      this.hemi.intensity = ind.ambient;
+      // Pale walls and floors bounce a lot of light, but a flat, bright fill washed rooms out
+      // (mean brightness ~0.7): less ambient and reflected light, a touch less exposure, so the
+      // ceiling light models the room with pools and shade like a photographed interior.
+      this.hemi.intensity = ind.ambient * 0.72;
       this.hemi.color.setHex(ind.sky);
       this.hemi.groundColor.setHex(ind.ground);
       this.fog.near = 1e5;
       this.fog.far = 1e5 + 1;
-      this.renderer.toneMappingExposure = 1.0;
-      this.scene.environmentIntensity = 0.9;
+      this.renderer.toneMappingExposure = 0.86;
+      this.scene.environmentIntensity = 0.5;
     }
   }
 

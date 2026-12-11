@@ -13,6 +13,8 @@ import {
 import { makeGrassTexture, makeKerbTexture, makeRoadTexture, makeSignTexture, type RoadTextureKind } from './textures';
 import { buildAirstrip } from './Airstrip';
 import { inAirfield } from './AirstripLayout';
+import { buildPlotWalls } from './PlotWalls';
+import { clearFootprints } from './footprints';
 
 /** Uniforms shared by materials that react to time of day / weather. */
 export const worldUniforms = {
@@ -1661,6 +1663,10 @@ export function buildCity(scene: THREE.Scene, physics: Physics) {
   buildTrees(scene, physics);
   buildScrub(scene);
   buildWeeds(scene);
+  // Last of the ground clutter: walled plots go where nothing else stands (see footprints).
+  const plots = buildPlotWalls(scene, physics);
+  console.info(`Plot walls: ${plots.plots} plots, ${plots.pieces} wall pieces`);
+  clearFootprints();
   buildBounds(physics);
   const airfield = buildAirfield(scene, physics);
   // Per-cell frustum culling for the city-wide instanced meshes (see chunkInstances).
