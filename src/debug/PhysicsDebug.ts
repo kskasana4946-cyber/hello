@@ -16,7 +16,7 @@ const MAX_CONTACTS = 64;
 const HUGE = 300;
 
 const COLORS = {
-  static: 0x8f96a3,
+  static: 0x7d8799,
   active: 0x3cff6e,
   sleeping: 0x4d7dff,
   kinematic: 0xffd23c,
@@ -50,7 +50,8 @@ export interface BodyTelemetry {
 
 /**
  * The physics debug view (F3): Jolt's own collision shapes drawn over the scene as wireframes
- * (from the shapes' triangles, so what is drawn is exactly what collides), coloured by state:
+ * (from the shapes' triangles, so what is drawn is exactly what collides; drawn through walls),
+ * coloured by state:
  * static grey, dynamic green when awake and blue asleep, kinematic yellow, sensors magenta.
  * Optionally their world bounds (AABBs). Vehicle contacts of the last second show as red points
  * with their normals. A panel lists the simulation's counts, the step time and the nearest
@@ -87,7 +88,7 @@ export class PhysicsDebug {
     const J = physics.J;
     this.ids = new J.BodyIDVector();
     this.mats = Object.fromEntries(
-      Object.entries(COLORS).map(([k, c]) => [k, new THREE.LineBasicMaterial({ color: c, depthTest: k === 'static', transparent: true, opacity: k === 'static' ? 0.55 : 1, fog: false })]),
+      Object.entries(COLORS).map(([k, c]) => [k, new THREE.LineBasicMaterial({ color: c, depthTest: false, depthWrite: false, transparent: true, opacity: k === 'static' ? 0.7 : 1, fog: false })]),
     ) as Record<keyof typeof COLORS, THREE.LineBasicMaterial>;
     this.group.name = 'physics-debug';
     this.group.visible = false;

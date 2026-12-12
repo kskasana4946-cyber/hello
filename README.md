@@ -86,6 +86,8 @@ machines or phones, pick **Settings → Graphics → Low or Medium**.
 | Dialogue choices | 1 2 3, or arrows + Enter | D-pad + A | Tap |
 | Mute | M | | |
 | Cheat codes | ` (key left of 1) | | 📱 → Codes |
+| First-person view | V | | |
+| Physics debug view (colliders, contacts, telemetry) | F3 | | |
 
 ## Graphics settings
 

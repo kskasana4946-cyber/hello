@@ -9,6 +9,7 @@ import { AudioEngine } from '../audio/AudioEngine';
 import { CameraRig } from '../camera/CameraRig';
 import { CourierJobs } from '../gameplay/CourierJobs';
 import { Crashes } from '../gameplay/Crashes';
+import { PhysicsDebug } from '../debug/PhysicsDebug';
 import { Wanted } from '../gameplay/Wanted';
 import { Input } from '../input/Input';
 import { TouchControls } from '../input/TouchControls';
@@ -112,6 +113,8 @@ export class Game implements StoryHost {
   readonly flow: StreetTraffic;
   /** Vehicle-on-vehicle crashes beyond what the solver does (street traffic swapped in, launches, riders thrown). */
   readonly crashes: Crashes;
+  /** The physics debug view (F3): collision shapes, contacts and telemetry. */
+  readonly physicsDebug: PhysicsDebug;
   readonly wanted: Wanted;
   readonly audio = new AudioEngine();
   readonly hud: HUD;
@@ -303,6 +306,7 @@ export class Game implements StoryHost {
     this.peds = new Pedestrians(physics, this.scene);
     this.flow = new StreetTraffic(physics, this.scene, worldUniforms.uNight);
     this.crashes = new Crashes(physics, this.vehicles, this.flow, this.peds);
+    this.physicsDebug = new PhysicsDebug(physics, this.scene, uiRoot);
     this.flow.setStreet(this.city.street);
     this.peds.setStreet(this.city.street);
     this.wanted = new Wanted(this.events);
@@ -571,7 +575,8 @@ export class Game implements StoryHost {
   private ensureBikes() {
     const d = LOCATIONS.depot;
     (['bike', 'scooter'] as const).forEach((kind, i) => {
-      const p = locPoint(d, -10.5 - i * 1.3, 1.2);
+      // Inside the boundary wall (along -11), clear of it and of where Mara starts (along -7).
+      const p = locPoint(d, -8.8 - i * 1.2, 1.2);
       if (insideBuilding(p.x, p.z, 1)) return;
       const m = this.vehicles.spawn(kind, new THREE.Vector3(p.x, this.groundY(p.x, p.z) + 1, p.z), d.heading + Math.PI / 2, 'parked');
       m.car.occupied = false;
@@ -1400,12 +1405,16 @@ export class Game implements StoryHost {
     // the last two steps. At most 4 steps per frame, so a slow frame cannot spiral.
     for (const m of this.vehicles.cars) m.car.headlightsOn = this.env.night > 0.35 || this.env.weather === 'fog' || this.env.weather === 'rain';
     this.physAcc = Math.min(this.physAcc + dt, PHYSICS_STEP * 4);
+    let steps = 0;
     while (this.physAcc >= PHYSICS_STEP) {
       this.physicsStep();
       this.physAcc -= PHYSICS_STEP;
+      steps++;
     }
+    this.physicsDebug.stepsThisFrame = steps;
     const alpha = this.physAcc / PHYSICS_STEP;
     for (const m of this.vehicles.cars) m.car.interpolate(alpha);
+    if (this.physicsDebug.enabled) this.physicsDebug.update(dt, this.playerPos(), this.driving ? null : this.player, this.debugVehicleLine());
 
     this.vehicleEffects(dt);
     this.knocks.length = 0;
@@ -1508,7 +1517,11 @@ export class Game implements StoryHost {
    */
   private physicsStep() {
     for (const m of this.vehicles.cars) m.car.prePhysics(PHYSICS_STEP);
+    const t0 = performance.now();
     this.physics.step(PHYSICS_STEP);
+    const dbg = this.physicsDebug;
+    dbg.stepMs += (performance.now() - t0 - dbg.stepMs) * 0.1;
+    dbg.afterStep();
     const mine = this.driving?.car;
     this.crashes.resolve(mine instanceof Car ? mine : null);
     for (const m of this.vehicles.cars) m.car.postPhysics(PHYSICS_STEP);
@@ -1539,6 +1552,10 @@ export class Game implements StoryHost {
     if (input.pressed('pov') && !this.phone.open && !this.menus.open) {
       this.rig.firstPerson = !this.rig.firstPerson;
       this.toast(this.rig.firstPerson ? 'First-person view (V to switch back)' : 'Third-person view', 'info');
+    }
+    if (input.pressed('physicsDebug')) {
+      const on = this.physicsDebug.toggle();
+      this.toast(on ? 'Physics debug view on (F3)' : 'Physics debug view off', 'info');
     }
     const fp = this.rig.firstPerson && !this.interiors.current;
     if (this.driving) {
@@ -1766,6 +1783,15 @@ export class Game implements StoryHost {
     this.hud.toast('Thrown off the bike!', 'warn');
   }
   private readonly _thrown = new THREE.Vector3();
+
+  /** The vehicle being driven, for the physics debug panel. */
+  private debugVehicleLine() {
+    const car = this.driving?.car;
+    if (!car) return '';
+    const v = car.velocity;
+    const extra = car instanceof Car ? `  up ${car.upY.toFixed(2)}${car.tumbling ? ' TUMBLING' : ''}  impact ${car.impact.toFixed(1)}` : '';
+    return `driving ${car.spec.kind} ${car.spec.mass} kg  v ${v.x.toFixed(1)} ${v.y.toFixed(1)} ${v.z.toFixed(1)} m/s${extra}`;
+  }
 
   private checkPlayerHitByCars() {
     const p = this.player.position;

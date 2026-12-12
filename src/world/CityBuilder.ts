@@ -1271,7 +1271,7 @@ function buildLandmarks(scene: THREE.Scene, physics: Physics) {
     lotBox(scene, physics, l, 13, 12, 0, 9, 10, 5, 0x7c8388);
     lotBox(scene, null, l, 13, 6.98, 0, 7, 0.1, 4, solid(0x5d6266, 0.5, 0.6));
     lotSign(scene, l, 0, 7.9, 5.4, 11, 'QUINN & CO.', 'COURIERS · BHIWADI', '#123047', '#f2b544');
-    lotBox(scene, null, l, -11, 6, 0, 0.3, 14, 1.4, 0xd9cfc0); // boundary wall
+    lotBox(scene, physics, l, -11, 6, 0, 0.3, 14, 1.4, 0xd9cfc0); // boundary wall (it was drawn but had no collider)
   }
   // Saltmarket warehouse in the industrial area: big shed with a loading dock.
   {
@@ -1289,8 +1289,8 @@ function buildLandmarks(scene: THREE.Scene, physics: Physics) {
     lotBox(scene, physics, l, -14, 18, 2.6, 6.1, 2.5, 2.6, cols[2]);
     lotBox(scene, physics, l, 14, 7, 0, 3.4, 3, 3, 0xe0d8c8);
     lotSign(scene, l, 0, 4.5, 3.6, 9, 'BAY 7', 'FREIGHT YARD · RIICO PHASE II', '#f2b544', '#1a1a1a');
-    lotBox(scene, null, l, -20, 4, 0, 0.4, 0.4, 3.8, 0x333333);
-    lotBox(scene, null, l, 20, 4, 0, 0.4, 0.4, 3.8, 0x333333);
+    lotBox(scene, physics, l, -20, 4, 0, 0.4, 0.4, 3.8, 0x333333); // gate posts
+    lotBox(scene, physics, l, 20, 4, 0, 0.4, 0.4, 3.8, 0x333333);
   }
   // Old dye works: brick sheds and a tall chimney.
   {
@@ -1338,14 +1338,16 @@ function buildLandmarks(scene: THREE.Scene, physics: Physics) {
     const saffron = solid(0xe2702a, 0.7);
     // Plinth (jagati) and the sanctum, both solid.
     lotBox(scene, physics, l, 0, 10, 0, 11, 11, 1.0, marble);
-    for (let i = 0; i < 3; i++) lotBox(scene, null, l, 0, 4.2 - i * 0.35, 0, 3.2, 0.35, 0.33 * (i + 1), marble);
+    // Steps up to it (0.33 m each, within Mara's 0.4 m step), the tallest against the plinth's
+    // front face at 4.5 m. They used to rise towards the road, and had no colliders.
+    for (let i = 0; i < 3; i++) lotBox(scene, physics, l, 0, 4.325 - (2 - i) * 0.35, 0, 3.2, 0.35, 0.33 * (i + 1), marble);
     lotBox(scene, physics, l, 0, 11.2, 1.0, 5.4, 5.4, 3.8, 0xf3e3c8, 'house');
     // Doorway: dark recess with a saffron frame, facing the road.
     lotBox(scene, null, l, 0, 8.47, 1.0, 1.5, 0.05, 2.3, solid(0x1c140e, 0.9));
     lotBox(scene, null, l, 0, 8.44, 3.3, 1.9, 0.08, 0.22, saffron);
     for (const a of [-0.85, 0.85]) lotBox(scene, null, l, a, 8.44, 1.0, 0.2, 0.08, 2.5, saffron);
     // Porch (mandapa): four pillars and a flat roof with a parapet band.
-    for (const a of [-2.1, 2.1]) for (const o of [5.6, 7.9]) lotBox(scene, null, l, a, o, 1.0, 0.36, 0.36, 3.0, marble);
+    for (const a of [-2.1, 2.1]) for (const o of [5.6, 7.9]) lotBox(scene, physics, l, a, o, 1.0, 0.36, 0.36, 3.0, marble);
     lotBox(scene, null, l, 0, 6.75, 4.0, 5.0, 3.0, 0.28, marble);
     lotBox(scene, null, l, 0, 6.75, 4.28, 5.0, 3.0, 0.22, saffron);
     // Shikhara: a curved, ribbed tower (lathe profile), square-ish in plan (8 sides, rotated).
