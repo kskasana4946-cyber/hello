@@ -114,7 +114,11 @@ export class Crashes {
       const pH = mH * Math.max(0, (vHx * c.nx + vHy * c.ny + vHz * c.nz) * s);
       const pL = mL * Math.max(0, -(vLx * c.nx + vLy * c.ny + vLz * c.nz) * s);
       if (pH >= 2 * pL) this.launch(H, L, mH, mL, c.nx * s, c.nz * s, c.closing, vHx, vHz);
-      else if (pL > pH) this.pitchOver(L, mL, vLx, vLz, c.closing);
+      else if (pL > pH && !L.tumbling) {
+        // The light one rams the heavy one: its nose stops dead and it goes over the front.
+        L.pitchOver(c.closing, vLx, vLz);
+        L.startTumble(2);
+      }
     }
 
     if (riders) {
@@ -143,7 +147,8 @@ export class Crashes {
       dx /= k; dz /= k;
     }
     const vUp = Math.min(9, 0.4 * vc * share * lift + 1);
-    const vOn = 0.3 * vc * share;
+    // (On top of the solver's own bounce, which already sends it off at about the heavy one's speed.)
+    const vOn = 0.15 * vc * share;
     L.addImpulse(_imp.set(dx * vOn * mL, vUp * mL, dz * vOn * mL));
     // The heavy one pays for the shove along the road (the lift goes into the road through its wheels).
     H.addImpulse(_imp.set(-dx * vOn * mL, 0, -dz * vOn * mL));
@@ -153,18 +158,6 @@ export class Crashes {
     L.startTumble(2.5);
     this.physics.ignoreContacts(H.body, L.body, IGNORE_STEPS);
     this.launched.push(L);
-  }
-
-  /** A light vehicle rams something far heavier: its nose stops dead and the rest carries on over it. */
-  private pitchOver(L: Car, mL: number, vx: number, vz: number, vc: number) {
-    let dx = vx, dz = vz;
-    const k = Math.hypot(dx, dz);
-    if (k < 0.5) { dx = L.forward.x; dz = L.forward.z; } else { dx /= k; dz /= k; }
-    const lift = clamp(1 - (mL - 160) / 1400, 0.2, 1);
-    const w = Math.min(9, 0.35 * vc) * lift;
-    L.addSpin(_w.set(dz * w, 0, -dx * w));
-    L.addImpulse(_imp.set(0, Math.min(3.5, 0.12 * vc) * lift * mL, 0));
-    L.startTumble(2);
   }
 
   /**

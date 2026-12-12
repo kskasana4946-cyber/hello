@@ -23,7 +23,7 @@ const p = await b.newPage({ viewport: { width: 800, height: 450 } });
 const errs = [];
 p.on('pageerror', (e) => errs.push('PAGEERR ' + e.message));
 p.on('console', (m) => { if (m.type() === 'error') errs.push(m.text().slice(0, 200)); });
-await p.addInitScript((preset) => localStorage.setItem('harborvale.settings', JSON.stringify({ volume: 0, graphics: { preset } })), process.env.QA_PRESET || 'medium');
+await p.addInitScript((preset) => localStorage.setItem('harborvale.settings', JSON.stringify({ volume: 0, graphics: { preset }, graphicsByPlayer: true })), process.env.QA_PRESET || 'medium');
 await p.goto(`${BASE}/?qa=1`);
 await p.waitForFunction(() => window.__harborVale, null, { timeout: 200000 });
 await p.click('text=New game');

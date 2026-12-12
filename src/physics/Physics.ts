@@ -377,23 +377,29 @@ export class Physics {
     const body2 = J.wrapPointer(b2, J.Body);
     const t2 = body2.GetUserData();
     if (!t2) return;
-    const a = this.vehicles.get(t1), b = this.vehicles.get(t2);
+    let a = this.vehicles.get(t1), b = this.vehicles.get(t2);
     if (!a || !b) return;
+    // Jolt hands added and persisted contacts over ordered by body ID (only OnContactValidate puts
+    // the dynamic body first), so a stand-in can come first. Put the physics vehicle first: 'a'
+    // is always the dynamic body, and the normal (body 1 towards body 2) is flipped to match.
+    const flip = a.convertible && !b.convertible;
+    if (flip) [a, b] = [b, a];
+    const sign = flip ? -1 : 1;
     const manifold = J.wrapPointer(manifoldPtr, J.ContactManifold);
     const n = manifold.mWorldSpaceNormal;
-    const nx = n.GetX(), ny = n.GetY(), nz = n.GetZ();
+    const nx = n.GetX() * sign, ny = n.GetY() * sign, nz = n.GetZ() * sign;
     // (Values returned by Jolt live in one shared slot per method: read each before the next call.)
-    const va = body1.GetLinearVelocity();
-    const vax = va.GetX(), vay = va.GetY(), vaz = va.GetZ();
-    const vb = body2.GetLinearVelocity();
-    const vbx = vb.GetX(), vby = vb.GetY(), vbz = vb.GetZ();
+    const v1 = body1.GetLinearVelocity();
+    const v1x = v1.GetX(), v1y = v1.GetY(), v1z = v1.GetZ();
+    const v2 = body2.GetLinearVelocity();
+    const v2x = v2.GetX(), v2y = v2.GetY(), v2z = v2.GetZ();
+    const [vax, vay, vaz, vbx, vby, vbz] = flip ? [v2x, v2y, v2z, v1x, v1y, v1z] : [v1x, v1y, v1z, v2x, v2y, v2z];
     const closing = (vax - vbx) * nx + (vay - vby) * ny + (vaz - vbz) * nz;
     const cs = J.wrapPointer(settingsPtr, J.ContactSettings);
-    // Body 1 is the dynamic one (Jolt orders pairs dynamic, kinematic, static). A kinematic
-    // stand-in has infinite mass to the solver: a scooter would stop a lorry dead, or shove a
-    // parked car aside as it weaved past. So it never pushes anything heavier than itself, and a
-    // real hit makes it a sensor for this step: the crash code swaps it for a physics vehicle and
-    // exchanges the momentum with real masses.
+    // A kinematic stand-in has infinite mass to the solver: a scooter would stop a lorry dead, or
+    // shove a parked car aside as it weaved past. So it never pushes anything heavier than itself,
+    // and a real hit makes it a sensor for this step: the crash code swaps it for a physics
+    // vehicle and exchanges the momentum with real masses.
     const sensor = b.convertible && !a.convertible && (closing >= CONVERT_SPEED || a.mass > b.mass * 1.2);
     if (sensor) cs.mIsSensor = true;
     // Metal on metal: a little bounce instead of the solver's default dead stop.
@@ -403,7 +409,7 @@ export class Physics {
     // against something heavier passes, rather than shoving it.
     const pushing = vax * nx + vay * ny + vaz * nz;
     if (sensor ? closing < CONVERT_SPEED && pushing < PUSH_SPEED : !added || closing < REPORT_SPEED) return;
-    const p = manifold.GetWorldSpaceContactPointOn1(0);
+    const p = flip ? manifold.GetWorldSpaceContactPointOn2(0) : manifold.GetWorldSpaceContactPointOn1(0);
     this.vehicleContacts.push({
       a, b, nx, ny, nz, closing, vax, vay, vaz, vbx, vby, vbz,
       px: p.GetX(), py: p.GetY(), pz: p.GetZ(), sensor,

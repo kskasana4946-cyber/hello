@@ -208,7 +208,7 @@ src/
   story/       Mission runner, chapter scripts, campaign outline
   ui/          HUD, minimap, dialogue, phone, menus
   audio/       Procedural WebAudio
-tests/qa/      Browser smoke test (Playwright)
+tests/qa/      Browser QA suites (Playwright): story chapters, flight, crashes, resilience
 tools/bhiwadi/ Map data download (fetch.sh) and bake (bake.mjs) scripts
 public/models/ Character models (glTF)
 public/data/   The baked map (bhiwadi.json), downloaded at startup rather than bundled
@@ -230,6 +230,9 @@ npm run qa                 # plays Chapter 1 through the real input path and che
 QA_CHOICE=1 npm run qa     # take Silas Crane's deal instead (2 = depot, 3 = open the case)
 npm run qa:ch2             # plays Chapter 2: stakeout, tailing the van, Teo, the police, the dhaba
 npm run qa:ch3             # plays Chapter 3 through the real front doors of four interiors
+npm run qa:flight          # the planes on the apron, boarding one, the take-off roll down the runway
+npm run qa:crash           # vehicle masses, a car hitting a bike, a bike against a parked car, riders thrown
+npm run qa:resilience      # WebGL context lost and restored, zero-size window, quitting from indoors
 ```
 
 Playwright is a dev dependency, so `npm install` brings it; on a fresh machine also run

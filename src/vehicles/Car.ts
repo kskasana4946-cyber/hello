@@ -49,11 +49,22 @@ export const RIDER_THROW_DV = 6.5;
 const CASTER = 0.42;
 /** Suspension length with the vehicle at rest on its springs (where the model's hubs are). */
 const REST_LENGTH = 0.28;
+const G = 9.81;
+/** Most a two-wheeler leans in a turn (radians, about 40 degrees). */
+const MAX_LEAN = 0.7;
+/**
+ * The rider's balance, as stiffness and damping per unit of roll inertia (so a scooter and a
+ * motorcycle respond alike): about 5 rad/s and 0.6 of critical damping once the tyres' grip and
+ * gravity's pull are counted. Damping · step stays well under 1, so it cannot overshoot.
+ */
+const BALANCE_K = 110;
+const BALANCE_C = 16;
 
 const _v = new THREE.Vector3();
 const _dv = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
+const _w = new THREE.Vector3();
 
 type J = JoltModule;
 
@@ -109,6 +120,8 @@ export class Car implements Vehicle {
   private controller: InstanceType<J['WheeledVehicleController']>;
   /** The same controller, for two-wheelers (lean control on and off). */
   private moto: InstanceType<J['MotorcycleController']> | null = null;
+  /** Moment of inertia about the long axis (two-wheelers, for the rider's balance). */
+  private rollInertia = 0;
   private stepListener: InstanceType<J['VehicleConstraintStepListener']>;
   private wheelRight: InstanceType<J['Vec3']>;
   private wheelUp: InstanceType<J['Vec3']>;
@@ -202,8 +215,13 @@ export class Car implements Vehicle {
     physics.system.AddConstraint(this.constraint);
     this.stepListener = new P.VehicleConstraintStepListener(this.constraint);
     physics.system.AddStepListener(this.stepListener);
-    if (two) this.controller = this.moto = P.castObject(this.constraint.GetController(), P.MotorcycleController);
-    else this.controller = P.castObject(this.constraint.GetController(), P.WheeledVehicleController);
+    if (two) {
+      this.controller = this.moto = P.castObject(this.constraint.GetController(), P.MotorcycleController);
+      this.moto.EnableLeanController(false);
+      // Roll is about the body's long axis, its smallest moment of inertia.
+      const inv = this.body.GetMotionProperties().GetInverseInertiaDiagonal();
+      this.rollInertia = 1 / Math.max(inv.GetX(), inv.GetY(), inv.GetZ());
+    } else this.controller = P.castObject(this.constraint.GetController(), P.WheeledVehicleController);
 
     this.wheelRight = new P.Vec3(0, 1, 0);
     this.wheelUp = new P.Vec3(1, 0, 0);
@@ -305,15 +323,19 @@ export class Car implements Vehicle {
     front.mSteeringAxis = this.physics.vec(0, -dy, -dz);
     front.mRadius = fr;
     front.mMaxSteerAngle = spec.maxSteer;
-    front.mMaxBrakeTorque = 420;
+    // Full brake (a key press) stops at about 0.85 g, which is what ABS lets a real bike do: any
+    // harder locks the front or lifts the rear. Two thirds of it at the front.
+    const brakeForce = 0.85 * G * spec.mass;
+    front.mMaxBrakeTorque = brakeForce * 0.66 * fr;
     front.mMaxHandBrakeTorque = 0;
     front.mSuspensionSpring.mFrequency = 1.8;
     const rear = new P.WheelSettingsWV();
     rear.mPosition = this.physics.vec(0, wheelY, -wheelZ);
     rear.mRadius = s.wheelRadius;
     rear.mMaxSteerAngle = 0;
-    rear.mMaxBrakeTorque = 260;
-    rear.mMaxHandBrakeTorque = 600;
+    rear.mMaxBrakeTorque = brakeForce * 0.34 * s.wheelRadius;
+    // The rear brake stamped on: the back wheel locks and slides.
+    rear.mMaxHandBrakeTorque = 350;
     rear.mSuspensionSpring.mFrequency = 2.1;
     for (const w of [front, rear]) {
       w.mWidth = s.wheelWidth;
@@ -338,12 +360,9 @@ export class Car implements Vehicle {
     d.mLeftWheel = -1; d.mRightWheel = 1; d.mDifferentialRatio = 4.8; // chain to the rear wheel
     ctrl.mDifferentials.push_back(d);
     P.destroy(d);
-    ctrl.mMaxLeanAngle = 0.7;
-    ctrl.mLeanSpringConstant = 5000;
-    ctrl.mLeanSpringDamping = 1000;
-    ctrl.mLeanSpringIntegrationCoefficient = 0;
-    ctrl.mLeanSpringIntegrationCoefficientDecay = 4;
-    ctrl.mLeanSmoothingFactor = 0.8;
+    // Steering is limited at speed so the turn never needs more lean than this. The leaning itself
+    // is the rider's balance (see balance()): Jolt's lean controller is switched off.
+    ctrl.mMaxLeanAngle = MAX_LEAN;
     vcs.mController = ctrl;
     vcs.mAntiRollBars.clear();
   }
@@ -393,7 +412,10 @@ export class Car implements Vehicle {
     this.steerSmoothed += clamp(target - this.steerSmoothed, -rate * dt, rate * dt);
 
     this.controller.SetDriverInput(forward, this.steerSmoothed, brake, this.handbrake);
-    if (Math.abs(forward) > 0.01 || Math.abs(this.steerSmoothed) > 0.01 || brake > 0 || this.handbrake > 0) bi.ActivateBody(this.bodyId);
+    // Driver input wakes the body. The parking brake alone doesn't, so a parked vehicle can sleep
+    // (a hit wakes it, and the brake is still set when it does).
+    if (Math.abs(forward) > 0.01 || Math.abs(this.steerSmoothed) > 0.01 || this.brake > 0.05 || this.handbrake > 0) bi.ActivateBody(this.bodyId);
+    if (this.twoWheeler && !this.fallen) this.balance(dt);
 
     // Aero drag, and downforce on four wheels (it would pin a two-wheeler's light front down).
     const v = this.velocity;
@@ -422,8 +444,14 @@ export class Car implements Vehicle {
     this.velocityBefore.copy(this.prevVelocity);
     this.prevVelocity.copy(this.velocity);
     if (this.impact > 6) this.health = Math.max(0, this.health - (this.impact - 6) * 3.5);
-    // A hard knock puts a two-wheeler down: the lean controller lets go and it falls or tumbles.
-    if (this.twoWheeler && this.impact >= RIDER_THROW_DV) this.startTumble(1.5);
+    // A hard knock puts a two-wheeler down. Running into something (a car's side, a wall, a pole;
+    // the front tyre meets it first, through the suspension, so no body contact reports it), the
+    // front stops dead and the rest carries on over it.
+    if (this.twoWheeler && !this.fallen && this.impact >= RIDER_THROW_DV) {
+      const lost = -(dv.x * this.forward.x + dv.z * this.forward.z);
+      if (lost > 0.6 * this.impact) this.pitchOver(lost);
+      this.startTumble(1.5);
+    }
     if (this.tumbleTime > 0) this.tumbleTime -= dt;
     // A tumbling car that comes to rest on its wheels gets its usual limits back. (Upside down,
     // or a two-wheeler on its side, it stays down until someone rights it: see reset.)
@@ -549,22 +577,64 @@ export class Car implements Vehicle {
   }
 
   /**
-   * A hard crash: for `seconds` the vehicle tumbles freely (no upright limit, and a two-wheeler's
-   * lean controller lets go), and it stays free to lie however it lands until it is reset.
+   * The rider's balance on a two-wheeler: lean into the turn the bike is making, as far as that
+   * turn needs (up to MAX_LEAN), and sit straight up when stopped. A parked one stands on its
+   * stand; one rolling along with nobody on it falls over, and stays down until picked up.
+   *
+   * Jolt's own lean controller applies its damping inside the solver's velocity iterations: a
+   * fixed-point loop that diverges once damping · dt exceeds the roll inertia (a scooter shook
+   * itself over standing still), and it lets go whenever a wheel is light. This runs once a step.
+   */
+  private balance(dt: number) {
+    if (!this.body.IsActive()) return; // asleep on its stand
+    const riderless = !this.occupied || this.health <= 0;
+    if (riderless && Math.abs(this.speed) > 1.5) return;
+    const q = this.body.GetRotation();
+    const qx = q.GetX(), qy = q.GetY(), qz = q.GetZ(), qw = q.GetW();
+    // The body's forward (+Z) and up (+Y) in the world.
+    const fx = 2 * (qx * qz + qw * qy), fy = 2 * (qy * qz - qw * qx), fz = 1 - 2 * (qx * qx + qy * qy);
+    const ux = 2 * (qx * qy - qw * qz), uy = 1 - 2 * (qx * qx + qz * qz), uz = 2 * (qy * qz + qw * qx);
+    const w = this.body.GetAngularVelocity();
+    const wx = w.GetX(), wy = w.GetY(), wz = w.GetZ();
+    const v = this.body.GetLinearVelocity();
+    const vx = v.GetX(), vz = v.GetZ();
+    // The turn's centripetal acceleration (yaw rate × velocity), capped at what the lean limit allows.
+    let ax = wy * vz, az = -wy * vx;
+    const a = Math.hypot(ax, az), aMax = G * Math.tan(MAX_LEAN);
+    if (a > aMax) { ax *= aMax / a; az *= aMax / a; }
+    // 'Up' should point against gravity plus the turn's outward pull: that is, along (a, g).
+    // Compare the two as seen along the bike (lean is about its long axis).
+    const fu = fx * ux + fy * uy + fz * uz, fd = fx * ax + fy * G + fz * az;
+    const pux = ux - fx * fu, puy = uy - fy * fu, puz = uz - fz * fu;
+    const pdx = ax - fx * fd, pdy = G - fy * fd, pdz = az - fz * fd;
+    const cx = puy * pdz - puz * pdy, cy = puz * pdx - pux * pdz, cz = pux * pdy - puy * pdx;
+    const err = Math.atan2(cx * fx + cy * fy + cz * fz, pux * pdx + puy * pdy + puz * pdz);
+    if (riderless && Math.abs(err) > 0.6) { this.startTumble(1.5); return; } // knocked off its stand
+    const rollRate = wx * fx + wy * fy + wz * fz;
+    if (Math.abs(err) < 0.003 && Math.abs(rollRate) < 0.01) return; // balanced: nothing to do (and it can sleep)
+    // Little to push against with both wheels in the air.
+    let grip = 0;
+    for (let i = 0; i < this.wheelCount; i++) if (this.constraint.GetWheel(i).HasContact()) grip++;
+    const k = grip ? 1 : 0.25;
+    const impulse = k * (BALANCE_K * err - BALANCE_C * rollRate) * this.rollInertia * dt;
+    this.physics.bi.AddAngularImpulse(this.bodyId, this.physics.vec(fx * impulse, fy * impulse, fz * impulse));
+  }
+
+  /**
+   * A hard crash: for `seconds` the vehicle tumbles freely (no upright limit, and nobody keeps a
+   * two-wheeler balanced), and it stays free to lie however it lands until it is reset.
    */
   startTumble(seconds: number) {
     this.tumbleTime = Math.max(this.tumbleTime, seconds);
     if (this.fallen || this.removed) return;
     this.fallen = true;
     this.constraint.SetMaxPitchRollAngle(Math.PI);
-    this.moto?.EnableLeanController(false);
   }
 
   private recover() {
     this.fallen = false;
     this.tumbleTime = 0;
     this.constraint.SetMaxPitchRollAngle(this.maxPitchRoll);
-    this.moto?.EnableLeanController(true);
   }
 
   /** Put the car back on its wheels at its current spot (or a given one). */
@@ -605,6 +675,25 @@ export class Car implements Vehicle {
 
   addImpulse(impulse: THREE.Vector3) {
     this.physics.bi.AddImpulse(this.bodyId, this.physics.vec(impulse.x, impulse.y, impulse.z));
+  }
+
+  /**
+   * The nose stops dead against something and the rest carries on over it: a turn over the front
+   * about the front tyre's footprint (so the back rises and the body is carried on as it turns),
+   * never quite straight, so it comes down on one side. A bike goes right over; a car noses down.
+   * `lost` is the speed lost (m/s), (dx, dz) the way it was going (default: the way it faces).
+   */
+  pitchOver(lost: number, dx = this.forward.x, dz = this.forward.z) {
+    let k = Math.hypot(dx, dz);
+    if (k < 0.5) { dx = this.forward.x; dz = this.forward.z; k = Math.hypot(dx, dz) || 1; }
+    dx /= k; dz /= k;
+    const lift = clamp(1 - (this.spec.mass - 160) / 1400, 0.2, 1);
+    const w = Math.min(7, 0.5 * lost) * lift;
+    const r = (Math.random() < 0.5 ? -1 : 1) * (0.25 + 0.2 * Math.random()) * w;
+    this.addSpin(_w.set(dz * w + dx * r, 0, -dx * w + dz * r));
+    // Turning about the front footprint, the centre of mass (behind and above it) rises and goes on.
+    const m = this.spec.mass;
+    this.addImpulse(_w.set(dx * 0.5 * w * m, 0.6 * w * m, dz * 0.5 * w * m));
   }
 
   /**

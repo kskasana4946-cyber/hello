@@ -11,7 +11,9 @@
     "qa": "node tests/qa/smoke.mjs",
     "qa:flight": "node tests/qa/flight.mjs",
     "qa:ch2": "node tests/qa/chapter2.mjs",
-    "qa:ch3": "node tests/qa/chapter3.mjs"
+    "qa:ch3": "node tests/qa/chapter3.mjs",
+    "qa:crash": "node tests/qa/crash.mjs",
+    "qa:resilience": "node tests/qa/resilience.mjs"
   },
   "dependencies": {
     "jolt-physics": "1.1.2",
