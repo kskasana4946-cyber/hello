@@ -17,6 +17,9 @@ export class Driver {
   laneOffset = 3;
   private stuckTime = 0;
   private reverseTime = 0;
+  /** Reverse-outs in a row on the way to the same waypoint. */
+  private recoveries = 0;
+  private recoveryWp = -1;
   private prevNode = -1;
   private lastRoad: import('../world/CityLayout').RoadSegment | null = null;
   private curNode = -1;
@@ -39,6 +42,18 @@ export class Driver {
     const lane = DRIVE_SIDE * Math.max(1.4, 2);
     this.waypoints.push(new THREE.Vector3(ahead.x + -f.z * lane, 0, ahead.z + f.x * lane));
     this.extendWander();
+  }
+
+  /**
+   * The two waypoints for driving one road segment: in the lane, a few metres in from each end
+   * (never a fixed fraction: 15% of a 150 m segment starts the turn 20 m early, and the car cuts
+   * diagonally across the corner plot into its wall).
+   */
+  private pushEdge(ax: number, az: number, bx: number, bz: number) {
+    const len = Math.hypot(bx - ax, bz - az) || 1;
+    const t = Math.min(0.15, 6 / len);
+    this.waypoints.push(this.laneOffsetPoint(ax, az, bx, bz, t));
+    this.waypoints.push(this.laneOffsetPoint(ax, az, bx, bz, 1 - t));
   }
 
   private laneOffsetPoint(ax: number, az: number, bx: number, bz: number, t: number) {
@@ -64,9 +79,8 @@ export class Driver {
     this.lastRoad = e.road;
     // Keep left (India), half a carriageway from the centre line.
     this.laneOffset = DRIVE_SIDE * Math.max(1.4, e.road.width / 4 + 0.15);
-    // Two points per edge, offset into the right-hand lane.
-    this.waypoints.push(this.laneOffsetPoint(node.x, node.z, next.x, next.z, 0.15));
-    this.waypoints.push(this.laneOffsetPoint(node.x, node.z, next.x, next.z, 0.85));
+    // Two points per edge, offset into the lane.
+    this.pushEdge(node.x, node.z, next.x, next.z);
     this.prevNode = this.curNode;
     this.curNode = e.to;
     this.cruise = e.road.kind === 'highway' ? 17 : e.road.kind === 'main' ? 14 : e.road.kind === 'street' ? 10 : 7;
@@ -91,8 +105,7 @@ export class Driver {
     this.waypoints.push(this.laneOffsetPoint(p.x, p.z, from.x, from.z, 0.85));
     for (let i = 0; i < ids.length - 1; i++) {
       const a = this.graph.nodes[ids[i]], b = this.graph.nodes[ids[i + 1]];
-      this.waypoints.push(this.laneOffsetPoint(a.x, a.z, b.x, b.z, 0.15));
-      this.waypoints.push(this.laneOffsetPoint(a.x, a.z, b.x, b.z, 0.85));
+      this.pushEdge(a.x, a.z, b.x, b.z);
     }
     this.waypoints.push(new THREE.Vector3(x, 0, z));
     this.wpIndex = 0;
@@ -213,6 +226,14 @@ export class Driver {
       if (this.stuckTime > 2.2) {
         this.stuckTime = 0;
         this.reverseTime = 1.6;
+        // Backing out and trying the same line three times has not worked: something solid is in
+        // the way of this waypoint, so aim for the next one instead of ramming it for ever.
+        if (this.recoveryWp === this.wpIndex) this.recoveries++;
+        else { this.recoveryWp = this.wpIndex; this.recoveries = 1; }
+        if (this.recoveries >= 3 && this.wpIndex < this.waypoints.length - 1) {
+          this.wpIndex++;
+          this.recoveries = 0;
+        }
       }
     } else this.stuckTime = 0;
 
