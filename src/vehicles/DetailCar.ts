@@ -1,20 +1,21 @@
 import * as THREE from 'three';
-import { autoDetail, busDetail, detailParts, erickDetail, hatchDetail, tractorDetail, truckDetail, type DetailParts } from '../ai/flowModels';
+import { autoDetail, busDetail, detailParts, erickDetail, hatchDetail, motorcycleDetail, scooterDetail, tractorDetail, truckDetail, type DetailParts } from '../ai/flowModels';
 import type { CarShape, CarVisual } from './CarModel';
 import { worldUniforms } from '../world/CityBuilder';
 
 /**
- * Drivable versions of the detailed street models: Maruti-style hatchback, auto-rickshaw,
- * e-rickshaw, Tata-style truck, state bus and tractor-trolley. Each model's wheels come out as
+ * Drivable versions of the detailed street models: hatchback, auto-rickshaw, e-rickshaw, goods
+ * truck, state bus, tractor-trolley, commuter motorcycle and scooter. Each model's wheels come out as
  * separate parts (they steer and spin on the physics wheels), its driver and passengers are a
  * separate mesh (shown while someone is at the wheel), and the physics shape (collision box,
  * axles, wheel radii) is derived from the model itself.
  */
 
-export type DetailKind = 'hatch' | 'auto' | 'erick' | 'truck' | 'bus' | 'tractor';
+export type DetailKind = 'hatch' | 'auto' | 'erick' | 'truck' | 'bus' | 'tractor' | 'bike' | 'scooter';
 
 const BUILDERS: Record<DetailKind, () => THREE.BufferGeometry> = {
   hatch: hatchDetail, auto: autoDetail, erick: erickDetail, truck: truckDetail, bus: busDetail, tractor: tractorDetail,
+  bike: () => motorcycleDetail(false), scooter: scooterDetail,
 };
 
 interface Prepared {
@@ -41,6 +42,9 @@ const PALETTES: Record<DetailKind, { paint: number[]; alt1: number[]; alt2: numb
   truck: { paint: [0xe67e22, 0xf1c40f, 0xc0392b, 0x1f618d, 0x27ae60], alt1: [0x7e5109, 0x1e8449, 0x154360, 0x6e2c00], alt2: [0xf1c40f, 0xe74c3c, 0x2ecc71] },
   bus: { paint: [0x1f4e9e, 0x2471a3, 0xf4f6f6, 0xc0392b], alt1: [0xf4f6f6, 0xf1c40f, 0x1c1c1c], alt2: SHIRTS },
   tractor: { paint: [0x1f4e9e, 0xc0392b, 0x1e8449], alt1: [0x7e5109, 0xd4ac0d, 0x6e2c00], alt2: SHIRTS },
+  // Two-wheelers: paint, the rider's shirt, and the helmet (scooter) or a spare shirt (motorcycle).
+  bike: { paint: [0x1c1c1c, 0xb03a2e, 0x1f618d, 0x7b7d7d, 0x17202a, 0x922b21], alt1: SHIRTS, alt2: SHIRTS },
+  scooter: { paint: [0x1c1c1c, 0xb03a2e, 0x1f618d, 0xf2f3f4, 0x7b7d7d, 0x0e6655], alt1: SHIRTS, alt2: [0x111111, 0x1a1a1a, 0x7b241c, 0x1f3a93, 0xf4f6f6] },
 };
 
 /** A believable paint job for a detailed kind: [paint, alt1, alt2]. */
@@ -57,6 +61,7 @@ function prepare(kind: DetailKind): Prepared {
   if (hit) return hit;
   const parts = detailParts(BUILDERS[kind]);
   const W = parts.wheels;
+  if (W.length === 2) return prepareTwoWheeler(kind, parts);
   // Group wheels into axles by z.
   const axles: { z: number; r: number; idx: number[] }[] = [];
   W.forEach((w, i) => {
@@ -118,6 +123,39 @@ function prepare(kind: DetailKind): Prepared {
     frontRadius: front.r,
   };
   const prep = { parts, shape, shiftZ, pivots, extras, refR };
+  cache.set(kind, prep);
+  return prep;
+}
+
+/**
+ * A motorcycle or scooter: one wheel in front of the other on the centreline, and a slim body
+ * box (the handlebars and mirrors stick out past it, as they do on the real thing).
+ */
+function prepareTwoWheeler(kind: DetailKind, parts: DetailParts): Prepared {
+  const W = parts.wheels;
+  const [fi, ri] = W[0].centre.z > W[1].centre.z ? [0, 1] : [1, 0];
+  const front = W[fi], rear = W[ri];
+  const shiftZ = (front.centre.z + rear.centre.z) / 2;
+  parts.body.computeBoundingBox();
+  const bb = parts.body.boundingBox!;
+  const refR = rear.r;
+  const shape: CarShape = {
+    halfWidth: 0.24,
+    // Box from just above the wheel hubs to the top of the tank and seat.
+    halfHeight: refR > 0.29 ? 0.36 : 0.34,
+    halfLength: (bb.max.z - bb.min.z) / 2 - 0.05,
+    boxZ: (bb.max.z + bb.min.z) / 2 - shiftZ,
+    wheelRadius: refR,
+    wheelWidth: 0.1,
+    cabin: 'hatch',
+    detail: kind,
+    twoWheeler: true,
+    wheelZ: (front.centre.z - rear.centre.z) / 2,
+    wheelX: 0,
+    frontX: 0,
+    frontRadius: front.r,
+  };
+  const prep = { parts, shape, shiftZ, pivots: [fi, ri], extras: [], refR };
   cache.set(kind, prep);
   return prep;
 }
@@ -249,7 +287,8 @@ export function buildDetailCar(shape: CarShape, paint: number, alt1: number, alt
     const pivot = new THREE.Group();
     const spin = i >= 0 ? wheelMesh(i) : new THREE.Group();
     // A single centred front wheel rides on the left physics wheel: shift it back to the middle.
-    if (i >= 0 && slot < 2 && Math.abs(parts.wheels[i].centre.x) < 0.05) spin.position.x = -(shape.frontX ?? 0);
+    // (A two-wheeler's wheels are on the centreline already: one pivot per physics wheel.)
+    if (!shape.twoWheeler && i >= 0 && slot < 2 && Math.abs(parts.wheels[i].centre.x) < 0.05) spin.position.x = -(shape.frontX ?? 0);
     pivot.add(spin);
     root.add(pivot);
     return pivot as THREE.Object3D;

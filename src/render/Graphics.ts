@@ -268,17 +268,23 @@ export class Graphics {
   }
 
   private buildChain() {
-    // The composer frees only its own two buffers: bloom's mip chain, AO's buffers and the
-    // passes' materials have to be let go here, or every rebuild (the frame-rate governor
-    // toggles AO, bloom and anti-aliasing) leaks another set of them.
-    for (const p of this.composer?.passes ?? []) p.dispose();
+    // The composer frees only its own two buffers: AO's normal, noise and denoise targets, bloom's
+    // mip chain and every pass's materials have to be let go here, or each rebuild (settings
+    // changes, a restored WebGL context) leaks another set of them. GTAO is named explicitly so
+    // it is freed even when it never made it into the pass list; the set frees each pass once.
+    const passes = new Set<{ dispose(): void }>(this.composer?.passes ?? []);
+    for (const p of [this.gtao, this.bloom, this.fxaa, this.finish]) if (p) passes.add(p);
+    for (const p of passes) p.dispose();
     this.composer?.dispose();
     this.composer = null;
     this.bloom = this.fxaa = this.gtao = null;
     this.finish = null;
     const s = this.settings;
     if (!Graphics.needsComposer(s)) return;
+    // A minimised window or a hidden iframe reports a 0 x 0 canvas: a zero-sized render target is
+    // an incomplete framebuffer (and AO divides by its size), so never go below one pixel.
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    size.set(Math.max(1, size.x), Math.max(1, size.y));
     const rt = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: s.antialias === 'msaa' ? 4 : 0 });
     const c = new EffectComposer(this.renderer, rt);
     // Only the scene itself needs MSAA. The scene renders into the composer's second buffer; the
@@ -292,7 +298,7 @@ export class Graphics {
       c.addPass(this.gtao);
     }
     if (s.bloom) {
-      this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x / 2, size.y / 2), 0.32, 0.45, 0.9);
+      this.bloom = new UnrealBloomPass(new THREE.Vector2(Math.max(1, size.x / 2), Math.max(1, size.y / 2)), 0.32, 0.45, 0.9);
       c.addPass(this.bloom);
     }
     // Tone mapping, sRGB output and the colour grade in a single pass (see FinishPass).
@@ -336,13 +342,23 @@ export class Graphics {
   }
 
   resize() {
-    const w = window.innerWidth, h = window.innerHeight;
+    // Never 0 x 0 (a minimised window, a collapsed iframe): see buildChain.
+    const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
     this.renderer.setPixelRatio(this.pixelRatio());
     this.renderer.setSize(w, h, false);
     if (this.composer) {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
       this.composer.setSize(w, h);
     }
+  }
+
+  /**
+   * After a lost WebGL context is restored. three re-creates its own GPU state lazily, but every
+   * render target the post chain holds belongs to the dead context: build the chain afresh.
+   */
+  restore() {
+    this.buildChain();
+    this.resize();
   }
 
   /** True when this frame should be skipped to honour the FPS cap. */

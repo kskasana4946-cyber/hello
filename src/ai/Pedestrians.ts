@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { rng, wrapAngle } from '../core/math';
 import { LAYER_DEBRIS, type Physics } from '../physics/Physics';
 import { Humanoid } from '../player/Humanoid';
-import { crowdReady, crowdSettled, type BodyKind } from '../player/HumanAssets';
+import { CROWD, crowdReady, crowdSettled, type BodyKind } from '../player/HumanAssets';
 import { stolesOf } from '../player/Cloth';
 import { randomPersona, type Persona } from '../player/Persona';
 import { ROADS, onRoad, roadsNear, terrainHeight, type RoadSegment, type Vec2 } from '../world/CityLayout';
@@ -306,6 +306,7 @@ export class Pedestrians {
   private r = rng(99);
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
+  private tmpQ = new THREE.Quaternion();
   private far: Record<Body, FarCrowd>;
   /** The same figures, lighter, for people past FAR_LITE. */
   private farLite: Record<Body, FarCrowd>;
@@ -571,22 +572,81 @@ export class Pedestrians {
     }
   }
 
-  private ragdoll(p: Ped, hitVel: THREE.Vector3) {
-    const P = this.physics.J;
-    const shape = new P.BoxShape(new P.Vec3(0.22, 0.85, 0.14), 0.05);
+  /**
+   * Knocked flying: the person becomes a tumbling body. Hit by a car (`exact` false), they leave a
+   * little faster than it and lifted; thrown off a two-wheeler (`exact`), at exactly `vel`.
+   */
+  private ragdoll(p: Ped, vel: THREE.Vector3, exact = false) {
+    const ph = this.physics;
+    const P = ph.J;
+    // (Scratch vectors and rotations: Jolt copies them into the settings.)
+    const shape = new P.BoxShape(ph.vec(0.22, 0.85, 0.14), 0.05);
     const pos = p.position;
-    const q = new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, p.yaw);
-    const bcs = new P.BodyCreationSettings(shape, new P.RVec3(pos.x, pos.y + 0.9, pos.z), new P.Quat(q.x, q.y, q.z, q.w), P.EMotionType_Dynamic, LAYER_DEBRIS);
+    const bcs = new P.BodyCreationSettings(shape, ph.rvec(pos.x, pos.y + 0.9, pos.z), ph.quatY(p.yaw), P.EMotionType_Dynamic, LAYER_DEBRIS);
     bcs.mOverrideMassProperties = P.EOverrideMassProperties_CalculateInertia;
     bcs.mMassPropertiesOverride.mMass = 70;
     bcs.mFriction = 0.7;
-    bcs.mLinearVelocity = new P.Vec3(hitVel.x * 1.1, Math.max(3, hitVel.length() * 0.35), hitVel.z * 1.1);
-    bcs.mAngularVelocity = new P.Vec3((this.r() - 0.5) * 10, (this.r() - 0.5) * 6, (this.r() - 0.5) * 10);
-    p.body3 = this.physics.bi.CreateBody(bcs);
-    this.physics.bi.AddBody(p.body3.GetID(), P.EActivation_Activate);
+    if (exact) bcs.mLinearVelocity = ph.vec(vel.x, vel.y, vel.z);
+    else bcs.mLinearVelocity = ph.vec(vel.x * 1.1, Math.max(3, vel.length() * 0.35), vel.z * 1.1);
+    bcs.mAngularVelocity = ph.vec((this.r() - 0.5) * 10, (this.r() - 0.5) * 6, (this.r() - 0.5) * 10);
+    p.body3 = ph.bi.CreateBody(bcs);
+    ph.bi.AddBody(p.body3.GetID(), P.EActivation_Activate);
     P.destroy(bcs);
     p.state = 'ragdoll';
     p.ragdollTime = 0;
+  }
+
+  /**
+   * A rider thrown off a two-wheeler in a crash: a person (a full model straight away, from the
+   * pool or borrowed from the farthest walker) whose feet are at `at`, flying off at `vel`. They
+   * tumble and are cleared after a few seconds like anyone knocked down. Returns their body, so
+   * the crash can keep it from colliding with the vehicles it came off for a moment.
+   */
+  throwRider(at: THREE.Vector3, vel: THREE.Vector3, yaw: number) {
+    const p = this.newPed(ROADS[0]);
+    p.mode = 'stand';
+    p.position.copy(at);
+    p.yaw = yaw;
+    p.dist = at.distanceTo(this.viewFocus);
+    this.peds.push(p);
+    let h = this.poolFor(p.kind).pop();
+    if (!h) for (const l of this.pool.values()) if ((h = l.pop())) break;
+    if (!h) {
+      let far: Ped | null = null;
+      for (const q of this.peds) if (q.full && q.state === 'walk' && (!far || q.dist > far.dist)) far = q;
+      if (far) {
+        const kind = far.full!.body;
+        this.release(far);
+        h = this.poolFor(kind).pop();
+      }
+    }
+    if (h) {
+      // Dressed to suit whichever model was free.
+      if (h.body !== p.kind) {
+        p.kind = h.body;
+        p.body = h.body === 'man' || h.body === 'woman' ? h.body : CROWD.find((c) => c.id === h!.body)?.sex ?? p.body;
+        p.persona = randomPersona(p.body, this.r);
+        p.stole = null;
+      }
+      this.assignModel(p, h);
+    }
+    this.ragdoll(p, vel, true);
+    return p.body3!;
+  }
+
+  /** Put a full model on someone. */
+  private assignModel(p: Ped, h: Humanoid) {
+    if (p.kind === 'man' || p.kind === 'woman') {
+      h.plainClothes();
+      h.setOutfit(p.top, p.bottom);
+      h.setPersona(p.persona);
+    }
+    h.setStole(p.stole);
+    h.root.visible = true;
+    h.root.position.copy(p.position);
+    h.root.rotation.set(0, p.yaw, 0);
+    h.root.scale.setScalar(p.body === 'man' ? p.height / 1.0 : p.height / 0.94);
+    p.full = h;
   }
 
   /** Hand the nearest people full rigged models from the pool; send the rest back to the far LOD. */
@@ -621,17 +681,7 @@ export class Pedestrians {
         this.created++;
         this.root.add(h.root);
       }
-      if (p.kind === 'man' || p.kind === 'woman') {
-        h.plainClothes();
-        h.setOutfit(p.top, p.bottom);
-        h.setPersona(p.persona);
-      }
-      h.setStole(p.stole);
-      h.root.visible = true;
-      h.root.position.copy(p.position);
-      h.root.rotation.set(0, p.yaw, 0);
-      h.root.scale.setScalar(p.body === 'man' ? p.height / 1.0 : p.height / 0.94);
-      p.full = h;
+      this.assignModel(p, h);
     }
     // Cloth: the nearest few in view simulate; the rest (and anyone behind the camera) carry
     // their stole rigidly.
@@ -753,10 +803,12 @@ export class Pedestrians {
           // keep their shadows walking (a trick as old as crowds in games).
           h.lodSkip = this.behind(p) ? 1 / 8 : p.dist > 28 ? 1 / 15 : p.dist > 15 ? 1 / 30 : 0;
         } else if (p.body3) {
-          const pos = p.body3.GetPosition(), rot = p.body3.GetRotation();
-          const q = new THREE.Quaternion(rot.GetX(), rot.GetY(), rot.GetZ(), rot.GetW());
-          const off = new THREE.Vector3(0, -0.9, 0).applyQuaternion(q);
-          h.root.position.set(pos.GetX() + off.x, pos.GetY() + off.y, pos.GetZ() + off.z);
+          const pos = p.body3.GetPosition();
+          const px = pos.GetX(), py = pos.GetY(), pz = pos.GetZ();
+          const rot = p.body3.GetRotation();
+          const q = this.tmpQ.set(rot.GetX(), rot.GetY(), rot.GetZ(), rot.GetW());
+          const off = this.tmp.set(0, -0.9, 0).applyQuaternion(q);
+          h.root.position.set(px + off.x, py + off.y, pz + off.z);
           h.root.quaternion.copy(q);
           h.speed01 = 0;
           if (p.ragdollTime > 7) h.root.visible = Math.floor(p.ragdollTime * 8) % 2 === 0;
@@ -785,7 +837,9 @@ export class Pedestrians {
         if (Math.abs(fz) < s.halfLength + 0.35 && Math.abs(fx) < s.halfWidth + 0.35) {
           this.ragdoll(p, car.velocity);
           onHit(car, v);
-          car.addImpulse(car.velocity.clone().multiplyScalar(-car.spec.mass * 0.05));
+          // The hit costs the vehicle speed by mass: a car barely notices, a two-wheeler a lot.
+          const k = -car.spec.mass * Math.min(0.35, 60 / (car.spec.mass + 70));
+          car.addImpulse(this.tmp2.copy(car.velocity).multiplyScalar(k));
           break;
         }
         // Jump out of the way of fast cars heading at us.

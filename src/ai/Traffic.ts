@@ -16,7 +16,9 @@ const TRAFFIC_MIX: [CarKind, number][] = [
   ['hatch', 30], ['sedan', 14], ['auto', 16], ['erick', 6], ['van', 6], ['truck', 9], ['bus', 5], ['tractor', 5], ['coupe', 6], ['courier', 3],
 ];
 /** Everything the spawner can make (cheats, random spawns). */
-export const ALL_KINDS: CarKind[] = ['hatch', 'sedan', 'auto', 'erick', 'van', 'truck', 'bus', 'tractor', 'coupe', 'courier'];
+export const ALL_KINDS: CarKind[] = ['hatch', 'sedan', 'auto', 'erick', 'van', 'truck', 'bus', 'tractor', 'coupe', 'courier', 'bike', 'scooter'];
+/** Crashed street traffic kept around at once (the oldest goes first). */
+const MAX_WRECKS = 10;
 
 /** Weighted random kind that differs from the last few picks, so traffic never looks cloned. */
 export class KindPicker {
@@ -37,7 +39,9 @@ export class KindPicker {
 export interface ManagedCar<V extends Vehicle = Vehicle> {
   car: V;
   driver: Driver | null;
-  role: 'traffic' | 'police' | 'parked' | 'player';
+  /** 'wreck': street traffic that was hit and became a physics vehicle (it stays where it ends up). */
+  role: 'traffic' | 'police' | 'parked' | 'player' | 'wreck';
+  /** Traffic: seconds lost (stuck or upside down). Wrecks: seconds since the crash. */
   despawnTimer: number;
 }
 /** A managed road vehicle (everything but the aircraft). */
@@ -55,13 +59,14 @@ export class VehicleManager {
 
   private picker = new KindPicker(TRAFFIC_MIX);
 
-  spawn(kind: CarKind, pos: THREE.Vector3, heading: number, role: ManagedCar['role'], color?: number): ManagedRoadCar {
+  spawn(kind: CarKind, pos: THREE.Vector3, heading: number, role: ManagedCar['role'], color?: number, alt?: [number, number]): ManagedRoadCar {
     const spec = { ...CAR_SPECS[kind], color: color ?? (kind === 'police' ? 0x1b2a4a : kind === 'courier' ? 0x1f7a7a : COLORS[Math.floor(Math.random() * COLORS.length)]) };
     if (isDetailKind(kind)) {
       const [paint, a1, a2] = detailColors(kind);
       spec.color = color ?? paint;
-      spec.alt = [a1, a2];
+      spec.alt = alt ?? [a1, a2];
     }
+    if (role === 'wreck') this.makeRoomForWreck();
     // Start at (or just above) ride height: a lorry or bus dropped in at a car's height starts
     // half sunk into the road and pops out of it.
     const sh = spec.shape;
@@ -116,9 +121,24 @@ export class VehicleManager {
     return null;
   }
 
+  /** Over the limit of wrecks: the one crashed longest ago goes. */
+  private makeRoomForWreck() {
+    const wrecks = this.cars.filter((m) => m.role === 'wreck');
+    if (wrecks.length < MAX_WRECKS) return;
+    wrecks.sort((a, b) => b.despawnTimer - a.despawnTimer);
+    this.remove(wrecks[0]);
+  }
+
   updateTraffic(dt: number, focus: THREE.Vector3, camFwd: THREE.Vector3) {
     // Despawn distant traffic, keep the count topped up.
     for (const m of [...this.cars]) {
+      if (m.role === 'wreck') {
+        // A crash stays where it happened for a while; it is cleared once well out of the way.
+        m.despawnTimer += dt;
+        const d = m.car.position.distanceTo(focus);
+        if (d > 220 || (m.despawnTimer > 90 && d > 60) || m.car.position.y < -20) this.remove(m);
+        continue;
+      }
       if (m.role !== 'traffic') continue;
       const d = m.car.position.distanceTo(focus);
       const lost = m.car.position.y < -20 || m.car.upsideDown;

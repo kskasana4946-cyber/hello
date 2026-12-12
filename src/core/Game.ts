@@ -8,6 +8,7 @@ import { Driver } from '../ai/Driver';
 import { AudioEngine } from '../audio/AudioEngine';
 import { CameraRig } from '../camera/CameraRig';
 import { CourierJobs } from '../gameplay/CourierJobs';
+import { Crashes } from '../gameplay/Crashes';
 import { Wanted } from '../gameplay/Wanted';
 import { Input } from '../input/Input';
 import { TouchControls } from '../input/TouchControls';
@@ -19,9 +20,9 @@ import { CROWD, crowdReady, crowdSettled, eachTemplate, loadHumanAssets, type Cr
 import { stolesOf } from '../player/Cloth';
 import { loadCarModels } from '../vehicles/GltfCar';
 import { loadPBR } from '../world/pbr';
-import { CHAPTER1_SPOTS } from '../story/chapters/chapter01';
-import { CHAPTER2_SPOTS } from '../story/chapters/chapter02';
-import { CHAPTER3_SPOTS } from '../story/chapters/chapter03';
+import { chapter1Spots } from '../story/chapters/chapter01';
+import { chapter2Spots } from '../story/chapters/chapter02';
+import { chapter3Spots } from '../story/chapters/chapter03';
 import { CHEATS, CheatListener, type CheatFlag, type CheatHost } from '../gameplay/Cheats';
 import { FrameGovernor, Graphics, clutterPixels, degraded, detectPreset, presetSettings } from '../render/Graphics';
 import { Particles } from '../render/Particles';
@@ -33,14 +34,14 @@ import { Dialogue } from '../ui/Dialogue';
 import { HUD } from '../ui/HUD';
 import { Menus, type Settings } from '../ui/Menus';
 import { Phone, type PhoneHost } from '../ui/Phone';
-import { CAR_SPECS, type CarKind } from '../vehicles/Car';
+import { CAR_SPECS, Car, RIDER_THROW_DV, type CarKind } from '../vehicles/Car';
 import type { Vehicle } from '../vehicles/Vehicle';
 import { addCoveredCars } from '../world/CoveredCars';
 import { Plane } from '../vehicles/Plane';
 import { PLANE_LIVERIES } from '../vehicles/PlaneModel';
 import { PLANE_STANDS, STAND_HEADING, stripPoint } from '../world/AirstripLayout';
 import { buildCity, worldUniforms, type CityHandles } from '../world/CityBuilder';
-import { LOCATIONS, PLAYER_START, SEA_LEVEL, insideBuilding, isWater, onRoad, terrainHeight } from '../world/CityLayout';
+import { LOCATIONS, PLAYER_START, SEA_LEVEL, insideBuilding, isWater, loadCityData, locPoint, onRoad, terrainHeight } from '../world/CityLayout';
 import { Environment } from '../world/Environment';
 import { Markers } from '../world/Markers';
 import { INTERIORS, INTERIOR_FLOOR_Y, Interiors, doorStep, interiorPoint, type InteriorDef, type Interactable } from '../world/Interiors';
@@ -109,6 +110,8 @@ export class Game implements StoryHost {
   readonly police: PoliceForce;
   readonly peds: Pedestrians;
   readonly flow: StreetTraffic;
+  /** Vehicle-on-vehicle crashes beyond what the solver does (street traffic swapped in, launches, riders thrown). */
+  readonly crashes: Crashes;
   readonly wanted: Wanted;
   readonly audio = new AudioEngine();
   readonly hud: HUD;
@@ -170,8 +173,16 @@ export class Game implements StoryHost {
   }
 
   static async create(canvas: HTMLCanvasElement, uiRoot: HTMLElement, progress: (msg: string, f: number) => void) {
+    // The map (public/data/bhiwadi.json) downloads while the physics engine starts. Nothing
+    // reads it until it is in: the city, the story spots and the start point all come from it.
+    let physicsUp = false;
+    const city = loadCityData((f) => { if (physicsUp) progress('Loading the map of Bhiwadi…', 0.15 + f * 0.05); });
+    city.catch(() => {}); // a failure is thrown where it is awaited, below
     progress('Starting physics engine…', 0.1);
     const physics = await Physics.create();
+    physicsUp = true;
+    progress('Loading the map of Bhiwadi…', 0.15);
+    await city;
     progress('Loading people…', 0.2);
     await loadHumanAssets((f) => progress('Loading people…', 0.2 + f * 0.1));
     progress('Loading vehicles…', 0.3);
@@ -228,7 +239,7 @@ export class Game implements StoryHost {
     await Promise.race([compile(this.scene), new Promise((res) => setTimeout(res, 15000))]);
   }
 
-  private constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement, readonly physics: Physics, progress: (msg: string, f: number) => void) {
+  private constructor(canvas: HTMLCanvasElement, private readonly uiRoot: HTMLElement, readonly physics: Physics, progress: (msg: string, f: number) => void) {
     this.settings = loadSettings();
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.settings.graphics.antialias === 'msaa', powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -291,6 +302,7 @@ export class Game implements StoryHost {
     this.police = new PoliceForce(this.vehicles, physics);
     this.peds = new Pedestrians(physics, this.scene);
     this.flow = new StreetTraffic(physics, this.scene, worldUniforms.uNight);
+    this.crashes = new Crashes(physics, this.vehicles, this.flow, this.peds);
     this.flow.setStreet(this.city.street);
     this.peds.setStreet(this.city.street);
     this.wanted = new Wanted(this.events);
@@ -316,6 +328,10 @@ export class Game implements StoryHost {
     freezeSceneRoot(this.scene);
 
     this.wireEvents();
+    // The GPU can take the WebGL context away at any moment (a driver reset, a phone reclaiming
+    // memory, too many tabs). Without these handlers the canvas froze for good on a black frame.
+    canvas.addEventListener('webglcontextlost', (e) => this.onContextLost(e), false);
+    canvas.addEventListener('webglcontextrestored', () => this.onContextRestored(), false);
     window.addEventListener('resize', () => this.resize());
     document.addEventListener('pointerlockchange', () => {
       if (!document.pointerLockElement && this.state === 'playing' && !this.expectingUnlock && !this.phone.open && !this.cheats.open && !this.dialogueNeedsPointer()) {
@@ -335,11 +351,61 @@ export class Game implements StoryHost {
   // ------------------------------------------------------------------------------------------
 
   private resize() {
-    const w = window.innerWidth, h = window.innerHeight;
+    // A minimised window can report 0 x 0: an aspect of Infinity or NaN would poison the camera.
+    const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
     this.graphics.resize();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.particles?.resize(h * Math.min(window.devicePixelRatio || 1, 2) * this.settings.graphics.resolution, this.camera.fov);
+  }
+
+  /** True while the WebGL context is gone: the frame loop neither simulates nor draws. */
+  private contextLost = false;
+  private contextNotice: HTMLElement | null = null;
+
+  private onContextLost(e: Event) {
+    // Without preventDefault the browser never tries to give the context back.
+    e.preventDefault();
+    if (this.contextLost) return;
+    this.contextLost = true;
+    this.audio.suspend(true);
+    if (this.state === 'playing') {
+      // Let go of the mouse so the notice's button can be clicked.
+      this.expectingUnlock = true;
+      this.input.releasePointer();
+    }
+    const n = document.createElement('div');
+    n.className = 'ctx-lost';
+    n.innerHTML = '<div class="ctx-card"><h2>Graphics paused</h2><p>The browser reset the graphics driver. The game is frozen and will pick up where it stopped as soon as the graphics come back.</p><p class="ctx-sub">Nothing happening? Reload the game.</p><div class="ctx-buttons"></div></div>';
+    const buttons = n.querySelector('.ctx-buttons')!;
+    const add = (label: string, run: () => void) => {
+      const b = document.createElement('button');
+      b.className = 'menu-item';
+      b.textContent = label;
+      b.addEventListener('click', run);
+      buttons.appendChild(b);
+    };
+    if (this.state === 'playing' || this.state === 'paused') add('Save and reload', () => { this.writeSave(false); location.reload(); });
+    add('Reload', () => location.reload());
+    this.uiRoot.appendChild(n);
+    this.contextNotice = n;
+  }
+
+  private onContextRestored() {
+    if (!this.contextLost) return;
+    this.contextLost = false;
+    // three rebuilds its own state on demand; the post-processing targets, the reflection probe
+    // and the sky's environment map belong to the dead context and are made again.
+    this.graphics.restore();
+    this.env.restoreContext();
+    this.resize();
+    this.contextNotice?.remove();
+    this.contextNotice = null;
+    // Every shader recompiles on first use: don't let the frame-rate governor judge those frames.
+    this.governor.settle(4);
+    this.lastTime = performance.now();
+    if (this.state !== 'paused') this.audio.suspend(false);
+    if (this.state === 'playing') this.hud.toast('Graphics restored. Click the game view to take the mouse again.', 'good');
   }
 
   private wireEvents() {
@@ -476,6 +542,16 @@ export class Game implements StoryHost {
 
   private resetWorld() {
     if (this.driving) this.exitVehicle(true);
+    // Out of any room first. Quitting, loading a save or starting over from inside a building
+    // used to carry the room into the next session: its lighting on the title screen, the indoor
+    // camera, Mara's indoor flag and the room's ambience. She steps out onto the doorstep (the new
+    // session moves her on from there) and every indoor setting is put back to the street's.
+    if (this.interiors.current) {
+      const s = doorStep(this.interiors.current);
+      this.player.teleport(new THREE.Vector3(s.x, this.groundY(s.x, s.z) + 0.1, s.z), s.heading);
+    }
+    this.interiors.reset();
+    this.updateIndoor(true);
     this.police.despawnAll();
     for (const m of [...this.vehicles.cars]) this.vehicles.remove(m);
     this.storyCars.clear();
@@ -488,6 +564,18 @@ export class Game implements StoryHost {
     this.player.stamina = 100;
     this.player.carrying = false;
     this.ensurePlanes();
+    this.ensureBikes();
+  }
+
+  /** A motorcycle and a scooter on the depot forecourt, behind where Mara starts. */
+  private ensureBikes() {
+    const d = LOCATIONS.depot;
+    (['bike', 'scooter'] as const).forEach((kind, i) => {
+      const p = locPoint(d, -10.5 - i * 1.3, 1.2);
+      if (insideBuilding(p.x, p.z, 1)) return;
+      const m = this.vehicles.spawn(kind, new THREE.Vector3(p.x, this.groundY(p.x, p.z) + 1, p.z), d.heading + Math.PI / 2, 'parked');
+      m.car.occupied = false;
+    });
   }
 
   newGame() {
@@ -583,9 +671,9 @@ export class Game implements StoryHost {
     for (const m of this.vehicles.cars) {
       const car = m.car;
       if (car.removed || Math.abs(car.position.y - p.y) > 2.5 || Math.abs(car.speed) > 3) continue;
-      const rel = p.clone().sub(car.position);
-      const lz = rel.dot(car.forward);
-      const lx = rel.x * car.forward.z - rel.z * car.forward.x;
+      const rx = p.x - car.position.x, rz = p.z - car.position.z;
+      const lz = rx * car.forward.x + rz * car.forward.z;
+      const lx = rx * car.forward.z - rz * car.forward.x;
       const s = car.spec.shape;
       const d = Math.hypot(Math.max(Math.abs(lx) - s.halfWidth, 0), Math.max(Math.abs(lz) - s.halfLength, 0));
       if (d < bd) {
@@ -601,8 +689,10 @@ export class Game implements StoryHost {
     const witnesses = this.peds.peds.some((p) => p.state === 'walk' && p.position.distanceTo(car.position) < 35) ||
       this.police.units.some((u) => u.car.position.distanceTo(car.position) < 80);
     if (m.role === 'police') this.wanted.add(60, 'Stealing a police cruiser');
-    else if (m.role === 'traffic' && witnesses) this.wanted.add(15, 'Car theft witnessed');
+    else if ((m.role === 'traffic' || m.role === 'wreck') && witnesses) this.wanted.add(15, 'Car theft witnessed');
     else if (m.role === 'traffic') this.hud.toast('Nobody saw that.', 'info');
+    // A two-wheeler lying where it fell is picked up first.
+    if (car instanceof Car && car.twoWheeler && (car.tumbling || car.upY < 0.8)) car.reset();
     if (m.driver) m.driver = null;
     // The previous non-story car the player left behind may now be cleaned up.
     for (const other of this.vehicles.cars) if (other.role === 'player' && other !== m && !this.isStoryCar(other) && !(other.car instanceof Plane)) other.role = 'traffic';
@@ -618,7 +708,7 @@ export class Game implements StoryHost {
     this.player.park();
     this.rig.mode = 'vehicle';
     this.rig.snapBehind(car.heading);
-    this.audio.door();
+    if (!(car instanceof Car && car.twoWheeler)) this.audio.door();
     this.events.emit('vehicleEntered', { police: car.isPolice });
   }
 
@@ -627,7 +717,11 @@ export class Game implements StoryHost {
     return false;
   }
 
-  private exitVehicle(force = false) {
+  /**
+   * Out of the vehicle. `thrown`: off a two-wheeler in a crash, flying from above the seat at that
+   * velocity (Mara passes through the bike for a moment, so she doesn't land on it).
+   */
+  private exitVehicle(force = false, thrown?: THREE.Vector3) {
     const m = this.driving;
     if (!m) return;
     const car = m.car;
@@ -643,22 +737,29 @@ export class Game implements StoryHost {
       this.hud.toast('Slow down to get out', 'info');
       return;
     }
-    const left = new THREE.Vector3(1, 0, 0).applyQuaternion(car.quaternion);
-    left.y = 0;
-    left.normalize();
     let spot: THREE.Vector3 | null = null;
-    for (const side of [1, -1]) {
-      const from = car.position.clone().add(new THREE.Vector3(0, 0.6, 0));
-      const dir = left.clone().multiplyScalar(side);
-      const reach = car.spec.shape.halfWidth + 1.1;
-      if (!this.physics.raycast(from, dir, reach, false)) {
-        spot = from.addScaledVector(dir, reach);
-        break;
+    if (thrown) spot = car.position.clone().setY(car.position.y + 0.6);
+    else {
+      const left = new THREE.Vector3(1, 0, 0).applyQuaternion(car.quaternion);
+      left.y = 0;
+      left.normalize();
+      for (const side of [1, -1]) {
+        const from = car.position.clone().setY(car.position.y + 0.6);
+        const dir = left.clone().multiplyScalar(side);
+        const reach = car.spec.shape.halfWidth + 1.1;
+        if (!this.physics.raycast(from, dir, reach, false)) {
+          spot = from.addScaledVector(dir, reach);
+          break;
+        }
       }
     }
-    if (!spot) spot = car.position.clone().add(new THREE.Vector3(0, 2, 0));
+    if (!spot) spot = car.position.clone().setY(car.position.y + 2);
     spot.y = Math.max(spot.y, this.groundY(spot.x, spot.z) + 0.05);
     this.player.teleport(spot, car.heading);
+    if (thrown) {
+      if (car instanceof Car) this.player.ignoreBody(car.bodyId, 0.6);
+      this.player.knockBack(thrown, 2.2);
+    }
     this.player.visible = true;
     car.occupied = false;
     car.isPlayerCar = false;
@@ -667,7 +768,7 @@ export class Game implements StoryHost {
     car.sirenOn = false;
     this.driving = null;
     this.rig.mode = 'foot';
-    this.audio.door();
+    if (!(car instanceof Car && car.twoWheeler)) this.audio.door();
     this.events.emit('vehicleExited', {});
   }
 
@@ -879,10 +980,14 @@ export class Game implements StoryHost {
   // Interiors
   // ------------------------------------------------------------------------------------------
 
-  /** Follow the player in and out of interiors, whichever way they got there (door, checkpoint, load). */
-  private updateIndoor() {
+  /**
+   * Follow the player in and out of interiors, whichever way they got there (door, checkpoint, load).
+   * `force` applies the lighting, camera, flags and ambience even when the room hasn't changed (after
+   * the interiors were reset behind its back).
+   */
+  private updateIndoor(force = false) {
     const def = this.driving ? null : this.interiors.containing(this.player.position);
-    if (def === this.interiors.current) return;
+    if (def === this.interiors.current && !force) return;
     this.interiors.setCurrent(def);
     this.env.setIndoor(def ? def.light : null);
     this.rig.indoor = !!def;
@@ -1126,6 +1231,8 @@ export class Game implements StoryHost {
     const loop = () => {
       requestAnimationFrame(loop);
       const now = performance.now();
+      // No context, no frames: the world waits (rather than running on unseen) until it is back.
+      if (this.contextLost) { this.lastTime = now; return; }
       if (this.graphics.throttle(now)) return;
       const raw = (now - this.lastTime) / 1000;
       const dt = Math.min(0.05, raw);
@@ -1199,7 +1306,7 @@ export class Game implements StoryHost {
         car.steer = input.moveX;
         car.handbrake = input.isDown('handbrake') ? 1 : 0;
         // Turbo cheat: an extra shove along the car's nose while accelerating.
-        if (this.cheatFlags.turbo && car.throttle > 0.1 && car.speed < 70) car.addImpulse(car.forward.clone().multiplyScalar(car.spec.mass * 6 * dt * car.throttle));
+        if (this.cheatFlags.turbo && car.throttle > 0.1 && car.speed < 70) car.addImpulse(this._fx.copy(car.forward).multiplyScalar(car.spec.mass * 6 * dt * car.throttle));
         if (input.pressed('interact')) this.exitVehicle();
         if (input.pressed('flip') && (car.upsideDown || Math.abs(car.speed) < 2)) {
           car.reset();
@@ -1241,7 +1348,12 @@ export class Game implements StoryHost {
         } else if (this.player.knockdown <= 0) {
           const near = this.nearestEnterableCar(1.8);
           if (near) {
-            prompt = near.car.isPolice ? 'Steal the police cruiser' : near.role === 'traffic' ? `Take the ${near.car.spec.name}` : `Drive the ${near.car.spec.name}`;
+            const c = near.car;
+            const two = c instanceof Car && c.twoWheeler;
+            prompt = c.isPolice ? 'Steal the police cruiser'
+              : two && (c.tumbling || c.upY < 0.8) ? `Pick up the ${c.spec.name}`
+              : near.role === 'traffic' || near.role === 'wreck' ? `Take the ${c.spec.name}`
+              : two ? `Ride the ${c.spec.name}` : `Drive the ${c.spec.name}`;
             if (input.pressed('interact')) {
               this.enterVehicle(near);
               prompt = null;
@@ -1254,14 +1366,16 @@ export class Game implements StoryHost {
 
     // AI.
     const focus = this.playerPos();
-    const camFwd = new THREE.Vector3();
+    const camFwd = this._camFwd;
     this.camera.getWorldDirection(camFwd);
     camFwd.y = 0;
     camFwd.normalize();
     this.vehicles.updateTraffic(dt, focus, camFwd);
     // Street traffic (scooters, autos, buses, trucks) moves first; the physics cars then treat it as obstacles.
     // Aircraft in the air are not road traffic: they are not run down or steered round.
-    const cars = this.vehicles.cars.filter((m) => !(m.car instanceof Plane) || m.car.onGround).map((m) => m.car);
+    const cars = this._cars;
+    cars.length = 0;
+    for (const m of this.vehicles.cars) if (!(m.car instanceof Plane) || m.car.onGround) cars.push(m.car);
     this.flow.hour = this.env.hour;
     this.flow.update(dt, focus, camFwd, cars, this.peds.crossing, this.driving ? null : this.player);
     this.audio.hornsAt(this.flow.hornEvents);
@@ -1272,12 +1386,14 @@ export class Game implements StoryHost {
       this.audio.street.crowd = Math.min(1, near / 45);
       this.audio.street.traffic = Math.min(1, this.flow.obstaclesNear(focus, 40).length / 12);
     }
-    const obstacleList: { position: THREE.Vector3; dir?: THREE.Vector3 }[] = [...this.peds.obstacles, ...cars, ...this.flow.obstaclesNear(focus, 160)];
+    const obstacleList = this._obstacles;
+    obstacleList.length = 0;
+    for (const o of this.peds.obstacles) obstacleList.push(o);
+    for (const c of cars) obstacleList.push(c);
+    for (const o of this.flow.obstaclesNear(focus, 160)) obstacleList.push(o);
     if (!this.driving) obstacleList.push(this.player);
-    for (const m of this.vehicles.cars) {
-      if (!m.driver) continue;
-      m.driver.update(dt, obstacleList.filter((o) => o !== m.car));
-    }
+    // (Each driver skips its own car in the list.)
+    for (const m of this.vehicles.cars) if (m.driver) m.driver.update(dt, obstacleList);
 
     // Fixed-step physics: vehicles, cones and debris advance in exact 1/60 s steps (the same
     // handling, suspension and crash response at any frame rate); visuals interpolate between
@@ -1285,10 +1401,7 @@ export class Game implements StoryHost {
     for (const m of this.vehicles.cars) m.car.headlightsOn = this.env.night > 0.35 || this.env.weather === 'fog' || this.env.weather === 'rain';
     this.physAcc = Math.min(this.physAcc + dt, PHYSICS_STEP * 4);
     while (this.physAcc >= PHYSICS_STEP) {
-      for (const m of this.vehicles.cars) m.car.prePhysics(PHYSICS_STEP);
-      this.physics.step(PHYSICS_STEP);
-      for (const m of this.vehicles.cars) m.car.postPhysics(PHYSICS_STEP);
-      this.handleImpacts();
+      this.physicsStep();
       this.physAcc -= PHYSICS_STEP;
     }
     const alpha = this.physAcc / PHYSICS_STEP;
@@ -1388,6 +1501,21 @@ export class Game implements StoryHost {
     this.frameTriangles = this.renderer.info.render.triangles;
   }
 
+  /**
+   * One fixed physics step: driver inputs, the solver, crashes (street traffic hit hard enough is
+   * swapped for physics vehicles, light vehicles thrown by heavy ones), then every vehicle reads
+   * its new state back and impacts are dealt with.
+   */
+  private physicsStep() {
+    for (const m of this.vehicles.cars) m.car.prePhysics(PHYSICS_STEP);
+    this.physics.step(PHYSICS_STEP);
+    const mine = this.driving?.car;
+    this.crashes.resolve(mine instanceof Car ? mine : null);
+    for (const m of this.vehicles.cars) m.car.postPhysics(PHYSICS_STEP);
+    this.handleImpacts();
+    if (this.crashes.ridersThrownByPlayer) this.wanted.add(25, 'Knocked a rider off', 'rider', 4);
+  }
+
   private outdoorList: THREE.Object3D[] = [];
   /**
    * Top-level things that are outdoors and currently shown: everything but lights, cameras and what
@@ -1415,6 +1543,7 @@ export class Game implements StoryHost {
     const fp = this.rig.firstPerson && !this.interiors.current;
     if (this.driving) {
       const car = this.driving.car;
+      if (car instanceof Car) car.hideRider = fp;
       const eye = fp ? this.seatEye(car) : undefined;
       this.rig.update(dt, car.renderPosition, lookX, lookY, { heading: car.heading, speed: car.speed, lookBehind: input.isDown('lookBehind'), reset: input.pressed('cameraReset'), eye, frame: fp ? car.visual.root.quaternion : undefined });
     } else {
@@ -1437,17 +1566,19 @@ export class Game implements StoryHost {
 
   private extraModels: Promise<void> = Promise.resolve();
   private fpEye = new THREE.Vector3();
+  private readonly _eye = new THREE.Vector3();
   private fpHidden = false;
 
   /** Where the driver's (or pilot's) eyes are, in the world. */
   private seatEye(car: Vehicle) {
     const s = car.spec.shape;
-    const local = new THREE.Vector3();
+    const local = this._eye;
     if (car instanceof Plane) local.set(0.27, 0.6, 0.1); // left seat
     else {
       // India drives on the left: the driver sits on the right (local -X when facing +Z).
       const d = s.detail;
-      if (d === 'bus' || d === 'truck') local.set(-s.halfWidth * 0.55, s.halfHeight * 1.05, s.halfLength * 0.78);
+      if (s.twoWheeler) local.set(0, 0.87, 0.02); // astride, over the tank
+      else if (d === 'bus' || d === 'truck') local.set(-s.halfWidth * 0.55, s.halfHeight * 1.05, s.halfLength * 0.78);
       else if (d === 'auto' || d === 'erick') local.set(0, s.halfHeight * 0.95, s.halfLength * 0.22);
       else if (d === 'tractor') local.set(0, s.halfHeight * 1.4, -s.halfLength * 0.05);
       else local.set(-s.halfWidth * 0.4, s.halfHeight * 0.75, -s.halfLength * 0.1);
@@ -1461,8 +1592,10 @@ export class Game implements StoryHost {
     this.headlight.intensity = on ? 60 : 0;
     if (on && this.driving) {
       const car = this.driving.car;
-      this.headlight.position.copy(car.position).addScaledVector(car.forward, 2).add(new THREE.Vector3(0, 0.3, 0));
-      this.headlight.target.position.copy(car.position).addScaledVector(car.forward, 20).add(new THREE.Vector3(0, -1.5, 0));
+      this.headlight.position.copy(car.position).addScaledVector(car.forward, 2);
+      this.headlight.position.y += 0.3;
+      this.headlight.target.position.copy(car.position).addScaledVector(car.forward, 20);
+      this.headlight.target.position.y -= 1.5;
       this.headlight.target.updateMatrixWorld();
     }
   }
@@ -1517,6 +1650,12 @@ export class Game implements StoryHost {
 
   private readonly _fx = new THREE.Vector3();
   private readonly _fx2 = new THREE.Vector3();
+  private readonly _camFwd = new THREE.Vector3();
+  /** Far from every job spot (where a player inside a building counts as being). */
+  private readonly _nowhere = new THREE.Vector3(1e6, 0, 1e6);
+  /** Per-frame lists, reused: road vehicles on the ground, and everything AI drivers steer round. */
+  private readonly _cars: Vehicle[] = [];
+  private readonly _obstacles: { position: THREE.Vector3; dir?: THREE.Vector3 }[] = [];
   private fxTimer = 0;
   /** Tyre smoke when sliding, dust off-road, smoke from a wrecked engine. */
   private vehicleEffects(dt: number) {
@@ -1573,6 +1712,7 @@ export class Game implements StoryHost {
   }
 
   private handleImpacts() {
+    this.checkRiderThrown();
     for (const m of this.vehicles.cars) {
       const car = m.car;
       if (car.impact < 5.5) continue;
@@ -1595,7 +1735,7 @@ export class Game implements StoryHost {
         for (const o of this.vehicles.cars) {
           if (o === m || o.car.position.distanceTo(car.position) > 7) continue;
           if (o.role === 'police') this.wanted.add(30, 'Rammed a police car', 'ram', 3);
-          else if (o.role === 'traffic' && car.impact > 9) this.wanted.add(6, 'Reckless driving', 'crash', 5);
+          else if ((o.role === 'traffic' || o.role === 'wreck') && car.impact > 9) this.wanted.add(6, 'Reckless driving', 'crash', 5);
         }
         if (car.health <= 0) this.hud.toast('The engine is dead. Find another ride.', 'warn');
       } else if (car.position.distanceTo(this.playerPos()) < 60) {
@@ -1604,21 +1744,43 @@ export class Game implements StoryHost {
     }
   }
 
+  /**
+   * Riding a two-wheeler, a hard enough knock (or the machine going down) throws Mara off. She
+   * flies on with whichever is greater, the speed she had or the speed the bike was hit to, lifted
+   * a little, and lands hurt; the bike tumbles on by itself.
+   */
+  private checkRiderThrown() {
+    const car = this.driving?.car;
+    if (!(car instanceof Car) || !car.twoWheeler) return;
+    if (car.impact < RIDER_THROW_DV && car.upY > 0.45) return;
+    const pre = car.velocityBefore, post = car.velocity;
+    const v = this._thrown.copy(pre.lengthSq() > post.lengthSq() ? pre : post);
+    const hs = Math.hypot(v.x, v.z);
+    if (hs > 22) { v.x *= 22 / hs; v.z *= 22 / hs; }
+    v.y = Math.max(0, v.y) + Math.min(7, 2.5 + 0.12 * Math.min(hs, 22));
+    const hit = car.impact;
+    this.exitVehicle(true, v);
+    this.player.damage(clamp(hit * 2.2, 5, 60));
+    this.rig.addTrauma(0.7);
+    this.audio.thud();
+    this.hud.toast('Thrown off the bike!', 'warn');
+  }
+  private readonly _thrown = new THREE.Vector3();
+
   private checkPlayerHitByCars() {
     const p = this.player.position;
     for (const m of this.vehicles.cars) {
       const car = m.car;
       const v = Math.abs(car.speed);
       if (v < 4.5) continue;
-      const rel = p.clone().sub(car.position);
-      if (Math.abs(rel.y) > 2.2) continue;
-      const fz = rel.dot(car.forward);
-      const right = new THREE.Vector3(car.forward.z, 0, -car.forward.x);
-      const fx = rel.dot(right);
+      const rx = p.x - car.position.x, ry = p.y - car.position.y, rz = p.z - car.position.z;
+      if (Math.abs(ry) > 2.2) continue;
+      const fz = rx * car.forward.x + ry * car.forward.y + rz * car.forward.z;
+      const fx = rx * car.forward.z - rz * car.forward.x;
       const s = car.spec.shape;
       if (Math.abs(fz) < s.halfLength + 0.4 && Math.abs(fx) < s.halfWidth + 0.4 && this.player.knockdown <= 0) {
         // A shove and a stumble: horizontal push capped, small hop (was up to ~15 m/s sideways + 8 up).
-        const push = car.velocity.clone().setY(0).multiplyScalar(0.45);
+        const push = this._fx.copy(car.velocity).setY(0).multiplyScalar(0.45);
         if (push.length() > 7) push.setLength(7);
         push.y = 2 + Math.min(v, 20) * 0.06;
         this.player.knockBack(push, 1.8);
@@ -1644,7 +1806,8 @@ export class Game implements StoryHost {
     } else {
       this.carSinkTimer = 0;
       if (!isWater(car.position.x, car.position.z) && Math.abs(car.speed) < 20 && !car.upsideDown) {
-        this.player.lastSafe.copy(car.position).add(new THREE.Vector3(0, 0.5, 0));
+        this.player.lastSafe.copy(car.position);
+        this.player.lastSafe.y += 0.5;
       }
     }
   }
@@ -1704,7 +1867,7 @@ export class Game implements StoryHost {
     if (!j) {
       this.hud.setObjective(null);
       // Walk-up job board at the depot.
-      if (!this.driving && !this.interiors.current && this.player.position.distanceTo(new THREE.Vector3(LOCATIONS.depot.x, this.player.position.y, LOCATIONS.depot.z)) < 4 && this.wanted.stars === 0) {
+      if (!this.driving && !this.interiors.current && Math.hypot(this.player.position.x - LOCATIONS.depot.x, this.player.position.z - LOCATIONS.depot.z) < 4 && this.wanted.stars === 0) {
         this.hud.prompt('Take a courier job', this.input.lastDevice === 'gamepad' ? 'Y' : 'E');
         if (this.input.pressed('interact')) {
           const nj = this.jobs.start(this.playerPos());
@@ -1720,7 +1883,7 @@ export class Game implements StoryHost {
     const left = j.stage === 'deliver' ? Math.max(0, j.par - j.elapsed) : null;
     this.hud.setObjective(j.stage === 'pickup' ? `Courier job: pick up at ${j.from.name}` : `Courier job: deliver to ${j.to.name}${j.damage > 0.05 ? ` (parcel ${Math.round((1 - j.damage) * 100)}%)` : ''}`, left);
     // Inside a building the player is nowhere near a pickup or drop (the room is underground).
-    const r = this.jobs.update(dt, this.interiors.current ? new THREE.Vector3(1e6, 0, 1e6) : this.playerPos());
+    const r = this.jobs.update(dt, this.interiors.current ? this._nowhere : this.playerPos());
     if (r === 'picked') {
       this.audio.confirm();
       this.hud.toast(`Parcel collected. Beat ${Math.round(j.par)}s for a bonus.`, 'info');
@@ -1853,6 +2016,89 @@ export class Game implements StoryHost {
     return m?.car.spec.name;
   }
 
+  // ---- QA: vehicles and crashes --------------------------------------------------------------
+
+  private debugCars = new Map<number, ManagedRoadCar>();
+  private debugNext = 1;
+
+  /** QA: a road vehicle at exactly (x, z) facing `heading`, already moving at `speed` m/s. Returns its id. */
+  debugSpawnVehicle(kind: CarKind, x: number, z: number, heading: number, speed = 0) {
+    const m = this.vehicles.spawn(kind, new THREE.Vector3(x, this.groundY(x, z) + 1, z), heading, 'parked');
+    m.car.occupied = false;
+    if (speed) m.car.setMotion(new THREE.Vector3(Math.sin(heading) * speed, 0, Math.cos(heading) * speed));
+    const id = this.debugNext++;
+    this.debugCars.set(id, m);
+    return id;
+  }
+
+  /** QA: where a spawned vehicle is and how it is moving. */
+  debugVehicleState(id: number) {
+    const m = this.debugCars.get(id);
+    if (!m || m.car.removed) return null;
+    const c = m.car;
+    const r = (v: number) => +v.toFixed(3);
+    return {
+      kind: c.spec.kind, mass: c.spec.mass,
+      x: r(c.position.x), y: r(c.position.y), z: r(c.position.z),
+      vx: r(c.velocity.x), vy: r(c.velocity.y), vz: r(c.velocity.z),
+      speed: r(c.speed), upY: r(c.upY), tumbling: c.tumbling, health: Math.round(c.health),
+      ground: r(this.groundY(c.position.x, c.position.z)), occupied: c.occupied,
+      player: this.driving === m,
+    };
+  }
+
+  /** QA: driver inputs for a spawned vehicle, held until changed (with someone aboard, it holds its brake at rest). */
+  debugControl(id: number, throttle: number, brake = 0, steer = 0, handbrake = 0) {
+    const m = this.debugCars.get(id);
+    if (!m || m.car.removed) return false;
+    Object.assign(m.car, { throttle, brake, steer, handbrake, occupied: true });
+    return true;
+  }
+
+  /** QA: ride or drive a spawned vehicle as the player. */
+  debugBoard(id: number) {
+    const m = this.debugCars.get(id);
+    if (!m || m.car.removed) return false;
+    if (this.driving) this.exitVehicle(true);
+    this.enterVehicle(m);
+    return true;
+  }
+
+  /**
+   * QA: advance the physics `n` fixed steps right now, exactly as the game loop does (inputs,
+   * solver, crashes, impacts; the player is thrown off a bike as in play). Nothing is drawn meanwhile.
+   */
+  debugStepPhysics(n: number) {
+    for (let i = 0; i < n; i++) this.physicsStep();
+    for (const m of this.vehicles.cars) m.car.interpolate(1);
+  }
+
+  /** QA: empty streets: street traffic, ambient cars, wrecks and the crowd go (and stay away). */
+  debugClearStreets() {
+    this.cheatFlags.emptyStreets = true;
+    this.applyDensity();
+    this.flow.clear();
+    for (const m of [...this.vehicles.cars]) if (m.role === 'traffic' || m.role === 'wreck') this.vehicles.remove(m);
+  }
+
+  /** QA: a street-traffic stand-in (kinematic, as near the player) held at (x, z). */
+  debugPinTraffic(kind: 'scooter' | 'pillion' | 'auto' | 'erick' | 'hatch' | 'bus' | 'truck' | 'tractor', x: number, z: number, yaw: number) {
+    return this.flow.debugPin(kind, x, z, yaw);
+  }
+
+  /** QA: physics vehicles that are wrecks (street traffic swapped in after a hit), with their state. */
+  debugWrecks() {
+    return this.vehicles.cars.filter((m) => m.role === 'wreck').map((m) => {
+      const c = m.car as Car;
+      return { kind: c.spec.kind, x: +c.position.x.toFixed(2), y: +c.position.y.toFixed(2), z: +c.position.z.toFixed(2), vx: +c.velocity.x.toFixed(2), vy: +c.velocity.y.toFixed(2), vz: +c.velocity.z.toFixed(2), upY: +c.upY.toFixed(2), tumbling: c.tumbling, occupied: c.occupied };
+    });
+  }
+
+  /** QA: people currently ragdolled (knocked down or thrown). */
+  get debugRagdolls() {
+    return this.peds.peds.filter((p) => p.state === 'ragdoll').length;
+  }
+
   /** QA: detailed traffic models parked in a row `dist` metres in front of the camera. */
   /** The shared world uniforms (QA: wetness, lamp reflections...). */
   readonly worldUniforms = worldUniforms;
@@ -1877,7 +2123,7 @@ export class Game implements StoryHost {
 
   /** Story locations and chapter interaction spots (QA only). */
   debugLocations() {
-    return { ...LOCATIONS, ...CHAPTER1_SPOTS, ...CHAPTER2_SPOTS, ...CHAPTER3_SPOTS };
+    return { ...LOCATIONS, ...chapter1Spots(), ...chapter2Spots(), ...chapter3Spots() };
   }
 
   /** Jump straight into a chapter, as if the earlier ones were done (QA only). */

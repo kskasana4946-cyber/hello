@@ -1,5 +1,4 @@
 import { clamp, fbm, smoothstep } from '../core/math';
-import data from './data/bhiwadi.json';
 
 /**
  * Bhiwadi, Rajasthan, built from real map data (see tools/bhiwadi): the street network and land use
@@ -9,11 +8,18 @@ import data from './data/bhiwadi.json';
  * Coordinates are metres with +X east and -Z north; the origin is the city centre node.
  */
 
-export const MAP_ATTRIBUTION = data.attribution;
-export const PLAY_HALF = data.half; // 1950
+/**
+ * The map itself (roads, buildings, land use, places) is not bundled with the code: it is
+ * public/data/bhiwadi.json, fetched by loadCityData() while the game starts. Everything below
+ * that is read from it is filled in place by then, so the arrays and objects exported here
+ * keep their identity, but none of them may be read while modules are still loading.
+ */
+export let MAP_ATTRIBUTION = '';
+/** Half the side of the mapped square (from the data; 1950 m). */
+export let PLAY_HALF = 1950;
 export const WORLD_SIZE = 4400;
 export const WORLD_HALF = WORLD_SIZE / 2;
-export const WORLD_LIMIT = PLAY_HALF - 10;
+export let WORLD_LIMIT = PLAY_HALF - 10;
 export const SEA_LEVEL = -1.2;
 export const TERRAIN_SAMPLES = 512;
 /** India drives on the left: lane offsets are applied to the left of travel. */
@@ -110,45 +116,61 @@ const pairs = (flat: number[]): Vec2[] => {
   return out;
 };
 
-export const ROAD_WAYS: RoadWay[] = (data.roads as [number, number, number, string, number[]][]).map(([cls, width, , name, flat]) => ({
-  cls,
-  kind: ROAD_KIND_BY_CLASS[cls] ?? 'lane',
-  width,
-  name,
-  pts: pairs(flat),
-}));
+/** The baked map file, as tools/bhiwadi/bake.mjs writes it. */
+export interface CityData {
+  attribution: string;
+  half: number;
+  /** [class, width, flags, name, flat x/z pairs] */
+  roads: [number, number, number, string, number[]][];
+  /** [kind, height, levels, source (1 = OSM), [x, z, w, d, angle], flat x/z pairs] */
+  buildings: [number, number, number, number, number[], number[]][];
+  /** [kind, flat x/z pairs] */
+  areas: [number, number[]][];
+  /** [name, kind, x, z] */
+  pois: [string, string, number, number][];
+}
 
+export const ROAD_WAYS: RoadWay[] = [];
 export const ROADS: RoadSegment[] = [];
-ROAD_WAYS.forEach((w, wi) => {
-  for (let i = 0; i < w.pts.length - 1; i++) {
-    const a = w.pts[i], b = w.pts[i + 1];
-    if (a.x === b.x && a.z === b.z) continue;
-    ROADS.push({ a, b, width: w.width, kind: w.kind, cls: w.cls, name: w.name, way: wi });
+export const BUILDINGS: Building[] = [];
+export const AREAS: Area[] = [];
+export const POIS: Poi[] = [];
+
+function decode(data: CityData) {
+  for (const [cls, width, , name, flat] of data.roads) {
+    ROAD_WAYS.push({ cls, kind: ROAD_KIND_BY_CLASS[cls] ?? 'lane', width, name, pts: pairs(flat) });
   }
-});
-
-export const BUILDINGS: Building[] = (data.buildings as [number, number, number, number, number[], number[]][]).map(([k, h, levels, src, ob, flat]) => ({
-  kind: BUILDING_KINDS[k] ?? 'house',
-  height: h,
-  levels,
-  osm: src === 1,
-  obb: { x: ob[0], z: ob[1], w: ob[2], d: ob[3], angle: ob[4] },
-  pts: pairs(flat),
-}));
-
-export const AREAS: Area[] = (data.areas as [number, number[]][]).map(([k, flat]) => {
-  const pts = pairs(flat);
-  return {
-    kind: AREA_KINDS[k] ?? 'lot',
-    pts,
-    minX: Math.min(...pts.map((p) => p.x)),
-    maxX: Math.max(...pts.map((p) => p.x)),
-    minZ: Math.min(...pts.map((p) => p.z)),
-    maxZ: Math.max(...pts.map((p) => p.z)),
-  };
-});
-
-export const POIS: Poi[] = (data.pois as [string, string, number, number][]).map(([name, kind, x, z]) => ({ name, kind, x, z }));
+  ROAD_WAYS.forEach((w, wi) => {
+    for (let i = 0; i < w.pts.length - 1; i++) {
+      const a = w.pts[i], b = w.pts[i + 1];
+      if (a.x === b.x && a.z === b.z) continue;
+      ROADS.push({ a, b, width: w.width, kind: w.kind, cls: w.cls, name: w.name, way: wi });
+    }
+  });
+  for (const [k, h, levels, src, ob, flat] of data.buildings) {
+    BUILDINGS.push({
+      kind: BUILDING_KINDS[k] ?? 'house',
+      height: h,
+      levels,
+      osm: src === 1,
+      obb: { x: ob[0], z: ob[1], w: ob[2], d: ob[3], angle: ob[4] },
+      pts: pairs(flat),
+    });
+  }
+  for (const [k, flat] of data.areas) {
+    const pts = pairs(flat);
+    AREAS.push({
+      kind: AREA_KINDS[k] ?? 'lot',
+      pts,
+      minX: Math.min(...pts.map((p) => p.x)),
+      maxX: Math.max(...pts.map((p) => p.x)),
+      minZ: Math.min(...pts.map((p) => p.z)),
+      maxZ: Math.max(...pts.map((p) => p.z)),
+    });
+  }
+  for (const [name, kind, x, z] of data.pois) POIS.push({ name, kind, x, z });
+  for (const a of AREAS) if (a.kind === 'water') WATER.push(a);
+}
 
 export function pointInPoly(x: number, z: number, p: Vec2[]) {
   let ins = false;
@@ -168,7 +190,7 @@ function areaAt(x: number, z: number, kind?: AreaKind) {
   return null;
 }
 
-const WATER = AREAS.filter((a) => a.kind === 'water');
+const WATER: Area[] = [];
 
 // ---------------------------------------------------------------------------------------------
 // Spatial grids
@@ -177,8 +199,7 @@ const WATER = AREAS.filter((a) => a.kind === 'water');
 const CELL = 50;
 const cellKey = (gx: number, gz: number) => gx * 65536 + gz;
 
-function gridOf<T>(items: T[], bounds: (t: T) => [number, number, number, number]) {
-  const g = new Map<number, T[]>();
+function fillGrid<T>(g: Map<number, T[]>, items: T[], bounds: (t: T) => [number, number, number, number]) {
   for (const it of items) {
     const [x0, z0, x1, z1] = bounds(it);
     for (let gx = Math.floor(x0 / CELL); gx <= Math.floor(x1 / CELL); gx++) {
@@ -190,14 +211,18 @@ function gridOf<T>(items: T[], bounds: (t: T) => [number, number, number, number
       }
     }
   }
-  return g;
 }
 
-const roadGrid = gridOf(ROADS, (r) => [Math.min(r.a.x, r.b.x) - r.width, Math.min(r.a.z, r.b.z) - r.width, Math.max(r.a.x, r.b.x) + r.width, Math.max(r.a.z, r.b.z) + r.width]);
-const buildingGrid = gridOf(BUILDINGS, (b) => {
-  const r = Math.hypot(b.obb.w, b.obb.d) / 2;
-  return [b.obb.x - r, b.obb.z - r, b.obb.x + r, b.obb.z + r];
-});
+const roadGrid = new Map<number, RoadSegment[]>();
+const buildingGrid = new Map<number, Building[]>();
+
+function buildGrids() {
+  fillGrid(roadGrid, ROADS, (r) => [Math.min(r.a.x, r.b.x) - r.width, Math.min(r.a.z, r.b.z) - r.width, Math.max(r.a.x, r.b.x) + r.width, Math.max(r.a.z, r.b.z) + r.width]);
+  fillGrid(buildingGrid, BUILDINGS, (b) => {
+    const r = Math.hypot(b.obb.w, b.obb.d) / 2;
+    return [b.obb.x - r, b.obb.z - r, b.obb.x + r, b.obb.z + r];
+  });
+}
 
 /**
  * Add a building generated at load time (roadside shop rows) so later placement (trees, lamps,
@@ -421,7 +446,7 @@ const poi = (name: string): [number, number] => {
   return p ? [p.x, p.z] : [0, 0];
 };
 
-const SPECS: Record<string, LocSpec> = {
+const specs = (): Record<string, LocSpec> => ({
   depot: { name: 'Quinn & Co. Courier Depot', area: 'Alwar Bypass Road', near: [-600, 300], classes: [1, 2, 3, 4], clear: 26, courier: true, landmark: 'depot' },
   warehouse: { name: 'Saltmarket Logistics Warehouse', area: 'RIICO Phase I', near: [1160, -140], classes: [3, 4, 5, 6], clear: 30, landmark: 'warehouse' },
   pier7: { name: 'Bay 7 Freight Yard', area: 'RIICO Phase II', near: [1330, -1330], classes: [1, 3, 4, 5, 6], clear: 30, landmark: 'yard' },
@@ -437,39 +462,114 @@ const SPECS: Record<string, LocSpec> = {
   lookout: { name: 'Hanuman Mandir', area: 'UIT Sector 3', near: [730, 1330], clear: 14, courier: true, landmark: 'temple' },
   tower: { name: 'Trade Centre', area: 'Alwar Bypass Road', near: [70, -900], classes: [1, 2, 3, 4], clear: 14, courier: true, landmark: 'shop' },
   boatyard: { name: 'Sector 2 Medical Store', area: 'UIT Sector 2', near: [-380, 470], clear: 10, courier: true, landmark: 'shop' },
-};
+});
 
 export const LOCATIONS: Record<string, Location> = {};
-for (const [id, s] of Object.entries(SPECS)) LOCATIONS[id] = makeLocation(id, s);
-
-// The courier car parks in front of the depot.
-{
-  const d = LOCATIONS.depot;
-  LOCATIONS.depotCar = { ...d, id: 'depotCar', name: 'Depot parking', short: 'Depot parking', x: d.carX, z: d.carZ, clear: 0, landmark: undefined, courier: false };
-}
 
 /** A point relative to a location: `along` the road (in its heading direction), `out` away from the road. */
 export function locPoint(l: Location, along: number, out: number): Vec2 {
   return { x: l.x + Math.sin(l.heading) * along + l.nx * out, z: l.z + Math.cos(l.heading) * along + l.nz * out };
 }
 
-// Clear building footprints from each landmark lot (a disc set back from the road).
-for (const l of Object.values(LOCATIONS)) {
-  if (!l.clear) continue;
-  const c = locPoint(l, 0, l.clear * 0.7);
-  for (const b of buildingsNear(c.x, c.z, l.clear + 30)) {
-    const r = Math.hypot(b.obb.w, b.obb.d) / 2;
-    if (Math.hypot(b.obb.x - c.x, b.obb.z - c.z) < l.clear + r * 0.6) b.cleared = true;
+function placeLocations() {
+  for (const [id, s] of Object.entries(specs())) LOCATIONS[id] = makeLocation(id, s);
+
+  // The courier car parks in front of the depot.
+  const d = LOCATIONS.depot;
+  LOCATIONS.depotCar = { ...d, id: 'depotCar', name: 'Depot parking', short: 'Depot parking', x: d.carX, z: d.carZ, clear: 0, landmark: undefined, courier: false };
+
+  // Clear building footprints from each landmark lot (a disc set back from the road).
+  for (const l of Object.values(LOCATIONS)) {
+    if (!l.clear) continue;
+    const c = locPoint(l, 0, l.clear * 0.7);
+    for (const b of buildingsNear(c.x, c.z, l.clear + 30)) {
+      const r = Math.hypot(b.obb.w, b.obb.d) / 2;
+      if (Math.hypot(b.obb.x - c.x, b.obb.z - c.z) < l.clear + r * 0.6) b.cleared = true;
+    }
+    // Also anything right at the frontage.
+    for (const b of buildingsNear(l.x, l.z, 8)) {
+      if (Math.hypot(b.obb.x - l.x, b.obb.z - l.z) < Math.hypot(b.obb.w, b.obb.d) / 2 + 3) b.cleared = true;
+    }
   }
-  // Also anything right at the frontage.
-  for (const b of buildingsNear(l.x, l.z, 8)) {
-    if (Math.hypot(b.obb.x - l.x, b.obb.z - l.z) < Math.hypot(b.obb.w, b.obb.d) / 2 + 3) b.cleared = true;
-  }
+
+  // Face the courier car parked at the kerb, with the depot on one side.
+  const p = locPoint(d, -7, 0.6);
+  Object.assign(PLAYER_START, { x: p.x, z: p.z, heading: Math.atan2(d.carX - p.x, d.carZ - p.z) });
 }
 
-export const PLAYER_START = (() => {
-  const d = LOCATIONS.depot;
-  const p = locPoint(d, -7, 0.6);
-  // Face the courier car parked at the kerb, with the depot on one side.
-  return { x: p.x, z: p.z, heading: Math.atan2(d.carX - p.x, d.carZ - p.z) };
-})();
+/** Where a new game starts: on the pavement outside the depot. Filled in when the map loads. */
+export const PLAYER_START = { x: 0, z: 0, heading: 0 };
+
+// ---------------------------------------------------------------------------------------------
+// Loading
+// ---------------------------------------------------------------------------------------------
+
+let ready = false;
+let loading: Promise<void> | null = null;
+
+/** Decode an already-fetched map. Does nothing if a map is already in place. */
+export function initCityData(data: CityData) {
+  if (ready) return;
+  if (!Array.isArray(data?.roads) || !Array.isArray(data.buildings) || !Array.isArray(data.areas) || !Array.isArray(data.pois)) {
+    throw new Error('the city map file is damaged');
+  }
+  MAP_ATTRIBUTION = data.attribution ?? '';
+  if (data.half > 0) PLAY_HALF = data.half;
+  WORLD_LIMIT = PLAY_HALF - 10;
+  decode(data);
+  buildGrids();
+  placeLocations();
+  ready = true;
+}
+
+/** True once the map is loaded and everything above can be read. */
+export const cityDataReady = () => ready;
+
+/**
+ * Fetch public/data/bhiwadi.json and decode it. Called once, early in Game.create, before
+ * anything builds or queries the city; later calls return the same promise.
+ */
+export function loadCityData(onProgress?: (f: number) => void): Promise<void> {
+  loading ??= (async () => {
+    const url = `${import.meta.env.BASE_URL ?? '/'}data/bhiwadi.json`;
+    let res: Response;
+    try {
+      res = await fetch(url);
+    } catch {
+      throw new Error(`could not download the city map (${url})`);
+    }
+    if (!res.ok) throw new Error(`could not download the city map (${url}: HTTP ${res.status})`);
+    // Report download progress when the size is known (it is not when the server compresses).
+    const total = Number(res.headers.get('content-length')) || 0;
+    let text: string;
+    if (onProgress && total && res.body) {
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        got += value.length;
+        onProgress(Math.min(1, got / total));
+      }
+      const all = new Uint8Array(got);
+      let o = 0;
+      for (const c of chunks) { all.set(c, o); o += c.length; }
+      text = new TextDecoder().decode(all);
+    } else {
+      text = await res.text();
+    }
+    let data: CityData;
+    try {
+      data = JSON.parse(text) as CityData;
+    } catch {
+      throw new Error('the city map file is damaged');
+    }
+    initCityData(data);
+    onProgress?.(1);
+  })();
+  // A failed load can be retried.
+  loading.catch(() => { loading = null; });
+  return loading;
+}

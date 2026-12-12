@@ -46,8 +46,8 @@ const NOSE_STEER = 0.6;
 const WHEELBASE = GEAR.nose.z - GEAR.main.z;
 /** Steepest bank the stick asks for outside aerobatic mode, radians (about 66 degrees). */
 const MAX_BANK = 1.15;
-/** Turn back from the edge of the map before reaching the boundary wall. */
-const WALL = WORLD_LIMIT - 30;
+/** Turn back from the edge of the map before reaching the boundary wall (the map size comes with the map data). */
+const wall = () => WORLD_LIMIT - 30;
 
 /** Lift coefficient with a stall break and flat-plate lift at high angles. */
 export function liftCoefficient(a: number) {
@@ -468,7 +468,7 @@ export class Plane implements Vehicle {
     for (const [pos, vel] of [[p.x, v.x], [p.z, v.z]] as const) {
       const out = Math.sign(pos) * vel; // speed towards the nearer wall
       if (out <= 0) continue;
-      const room = WALL - Math.abs(pos);
+      const room = wall() - Math.abs(pos);
       const need = r * (out / Math.max(V, 1)) + 70;
       if (room < need) urgency = Math.max(urgency, clamp(1 - room / need + 0.35, 0, 1));
     }
@@ -477,7 +477,7 @@ export class Plane implements Vehicle {
     const headingError = wrapAngle(want - have);
     // Once turning back, keep turning until pointed at the middle of the map.
     if (urgency > 0) this.turningBack = true;
-    else if (this.turningBack && Math.abs(headingError) > 0.45 && Math.max(Math.abs(p.x), Math.abs(p.z)) > WALL - 900) urgency = 0.55;
+    else if (this.turningBack && Math.abs(headingError) > 0.45 && Math.max(Math.abs(p.x), Math.abs(p.z)) > wall() - 900) urgency = 0.55;
     else this.turningBack = false;
     if (urgency <= 0) return null;
     return { urgency, headingError };

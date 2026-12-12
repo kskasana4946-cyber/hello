@@ -1309,6 +1309,11 @@ export class Interiors {
     if (def) this.build(def).group.visible = true;
   }
 
+  /** Out of every room (a new game, a load, quitting to the title): the current room is hidden and forgotten. */
+  reset() {
+    this.setCurrent(null);
+  }
+
   update(dt: number, day: number, night: number, knocks?: { at: THREE.Vector3; strength: number }[], walker?: { position: THREE.Vector3; velocity: THREE.Vector3 }) {
     if (!this.current) return;
     this.t += dt;

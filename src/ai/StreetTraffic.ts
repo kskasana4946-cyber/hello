@@ -5,6 +5,7 @@ import { LAYER_MOVING, type Physics } from '../physics/Physics';
 import { DRIVE_SIDE, roadsNear, terrainHeight, type RoadSegment } from '../world/CityLayout';
 import type { StreetLifeHandles } from '../world/StreetLife';
 import type { Vehicle } from '../vehicles/Vehicle';
+import { CAR_SPECS, type CarKind } from '../vehicles/Car';
 import { segmentsAt } from './Pedestrians';
 import { vp, scooterDetail, motorcycleDetail, autoDetail, erickDetail, hatchDetail, busDetail, truckDetail, tractorDetail } from './flowModels';
 import { uploadRange } from '../render/instanceUpload';
@@ -50,6 +51,35 @@ const KINDS: Record<Kind, KindSpec> = {
   truck: { hw: 1.2, hl: 4.0, hh: 1.6, speed: 9, lane: 0.45, weave: false, paints: [0xe67e22, 0xf1c40f, 0xc0392b, 0x1f618d, 0x27ae60], alt1: [0x7e5109, 0x1e8449, 0x154360, 0x6e2c00], alt2: [0xf1c40f, 0xe74c3c, 0x2ecc71], cap: 26 },
   tractor: { hw: 1.0, hl: 3.5, hh: 1.3, speed: 6, lane: 0.8, weave: false, paints: [0x1f4e9e, 0xc0392b, 0x1e8449], alt1: [0x7e5109, 0xd4ac0d, 0x6e2c00], alt2: SHIRTS, cap: 16 },
 };
+
+/**
+ * The drivable vehicle that takes a flow vehicle's place when it is hit (see knockOut): same
+ * model, same paint, real mass. A pillion bike's two riders come off; so does a scooter's one.
+ */
+const FLOW_CAR: Record<Kind, { kind: CarKind; riders: number }> = {
+  scooter: { kind: 'scooter', riders: 1 },
+  pillion: { kind: 'bike', riders: 2 },
+  auto: { kind: 'auto', riders: 0 },
+  erick: { kind: 'erick', riders: 0 },
+  hatch: { kind: 'hatch', riders: 0 },
+  bus: { kind: 'bus', riders: 0 },
+  truck: { kind: 'truck', riders: 0 },
+  tractor: { kind: 'tractor', riders: 0 },
+};
+
+/** A flow vehicle taken off the road to be replaced by a physics one (see StreetTraffic.knockOut). */
+export interface KnockedFlow {
+  kind: CarKind;
+  /** On the road, under the middle of the vehicle. */
+  position: THREE.Vector3;
+  yaw: number;
+  /** Its velocity along the road. */
+  velocity: THREE.Vector3;
+  paint: number;
+  alt: [number, number];
+  /** People riding it who are thrown off (two-wheelers); a car's or rickshaw's stay inside. */
+  riders: number;
+}
 
 /** Mix of vehicle kinds by road class (highway, main road, street). */
 const MIX: Record<'hwy' | 'main' | 'street', [Kind, number][]> = {
@@ -230,7 +260,7 @@ function tractorGeometry() {
 /** Detailed models for vehicles near the camera. */
 const DETAIL: Record<Kind, () => THREE.BufferGeometry> = {
   scooter: scooterDetail,
-  pillion: motorcycleDetail,
+  pillion: () => motorcycleDetail(true),
   auto: autoDetail,
   erick: erickDetail,
   hatch: hatchDetail,
@@ -278,6 +308,8 @@ interface Flow {
   honk: number;
   dist: number;
   bob: number;
+  /** QA: held exactly where it was put (off the road network), standing still. */
+  pinned?: boolean;
 }
 
 const segLen = (r: RoadSegment) => Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z);
@@ -694,15 +726,19 @@ export class StreetTraffic {
   }
 
   private addBody(f: Flow) {
-    const J = this.physics.J;
+    const ph = this.physics;
+    const J = ph.J;
     const s = f.spec;
-    const shape = new J.BoxShape(new J.Vec3(s.hw, s.hh, s.hl), 0.05);
-    const q = new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, f.yaw);
-    const bcs = new J.BodyCreationSettings(shape, new J.RVec3(f.pos.x, f.pos.y + s.hh, f.pos.z), new J.Quat(q.x, q.y, q.z, q.w), J.EMotionType_Kinematic, LAYER_MOVING);
+    // (Scratch vectors: Jolt copies them. The body keeps the shape; the settings go.)
+    const shape = new J.BoxShape(ph.vec(s.hw, s.hh, s.hl), 0.05);
+    const bcs = new J.BodyCreationSettings(shape, ph.rvec(f.pos.x, f.pos.y + s.hh, f.pos.z), ph.quatY(f.yaw), J.EMotionType_Kinematic, LAYER_MOVING);
     bcs.mFriction = 0.6;
-    f.body = this.physics.bi.CreateBody(bcs);
-    this.physics.bi.AddBody(f.body.GetID(), J.EActivation_Activate);
+    f.body = ph.bi.CreateBody(bcs);
+    ph.bi.AddBody(f.body.GetID(), J.EActivation_Activate);
     J.destroy(bcs);
+    // A kinematic body has no mass to the solver; the crash code uses the real one. It is swapped
+    // for a physics vehicle when something hits it (or a heavier vehicle pushes into it).
+    ph.tagVehicle(f.body, { mass: CAR_SPECS[FLOW_CAR[f.kind].kind].mass, convertible: true, owner: f });
   }
 
   /** Nothing solid (a road vehicle or the player) overlaps where this flow's box would go. */
@@ -719,6 +755,7 @@ export class StreetTraffic {
 
   private removeBody(f: Flow) {
     if (!f.body) return;
+    this.physics.untagVehicle(f.body);
     this.physics.bi.RemoveBody(f.body.GetID());
     this.physics.bi.DestroyBody(f.body.GetID());
     f.body = undefined;
@@ -728,6 +765,28 @@ export class StreetTraffic {
     this.removeBody(f);
     const i = this.flows.indexOf(f);
     if (i >= 0) this.flows.splice(i, 1);
+  }
+
+  /**
+   * Take a flow vehicle off the road because something hit it (`owner` is what its body was tagged
+   * with): the crash code puts a physics vehicle in its place. Null if it is already gone.
+   */
+  knockOut(owner: unknown): KnockedFlow | null {
+    const f = owner as Flow;
+    const i = this.flows.indexOf(f);
+    if (i < 0) return null;
+    const map = FLOW_CAR[f.kind];
+    const out: KnockedFlow = {
+      kind: map.kind,
+      position: f.pos.clone(),
+      yaw: f.yaw,
+      velocity: f.dir.clone().setY(0).normalize().multiplyScalar(f.speed),
+      paint: f.paint.getHex(),
+      alt: [f.alt1.getHex(), f.alt2.getHex()],
+      riders: map.riders,
+    };
+    this.remove(f);
+    return out;
   }
 
   /** Everything the flow vehicles should not drive into. */
@@ -756,6 +815,10 @@ export class StreetTraffic {
     const playerPos = player?.position;
     for (const f of [...this.flows]) {
       f.dist = f.pos.distanceTo(focus);
+      if (f.pinned) {
+        if (!f.body) this.addBody(f);
+        continue;
+      }
       if (f.dist > FAR + 20 || (this.flows.length > want * 1.2 && f.dist > 160 && this.r() < 0.01)) { this.remove(f); continue; }
 
       // Car-following: the nearest thing in our path decides our speed.
@@ -865,6 +928,30 @@ export class StreetTraffic {
     this.contact.count = nc;
     this.contact.visible = nc > 0;
     uploadRange(0, nc, this.contact.instanceMatrix);
+  }
+
+  /** Every flow vehicle off the road at once (QA, empty-streets tests). */
+  clear() {
+    for (const f of [...this.flows]) this.remove(f);
+  }
+
+  /**
+   * QA: a street-traffic vehicle standing exactly at (x, z) facing `yaw`, kinematic like any other
+   * near the player, held there (it never drives off). Returns how many flows there now are.
+   */
+  debugPin(kind: Kind, x: number, z: number, yaw: number) {
+    const spec = KINDS[kind];
+    const seg = roadsNear(x, z, 400)[0];
+    if (!seg) return this.flows.length;
+    const f: Flow = {
+      kind, spec, seg, fwd: true, s: 0, lat: 0, latWant: 0, baseLat: 0, speed: 0, cruise: 0,
+      pos: new THREE.Vector3(x, terrainHeight(x, z), z), yaw, dir: new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)),
+      paint: new THREE.Color(spec.paints[0]), alt1: new THREE.Color(spec.alt1[0]), alt2: new THREE.Color(spec.alt2[0]),
+      blocked: 0, honk: 1e9, dist: 0, bob: 0, pinned: true,
+    };
+    this.flows.push(f);
+    this.addBody(f);
+    return this.flows.length;
   }
 
   /** Flow vehicles near a point, as obstacles for the AI drivers and the crowd. */

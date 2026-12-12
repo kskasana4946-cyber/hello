@@ -12,10 +12,17 @@ export interface ChapterOutline {
   playable?: Chapter;
 }
 
+/** A playable chapter's outline. The chapter is built when first read, after the map has loaded. */
+const playable = (outline: Pick<ChapterOutline, 'number' | 'act' | 'title'>, chapter: () => Chapter): ChapterOutline => ({
+  ...outline,
+  get synopsis() { return chapter().synopsis; },
+  get playable() { return chapter(); },
+});
+
 export const CAMPAIGN: ChapterOutline[] = [
-  { number: 1, act: 1, title: 'Wrong Package', synopsis: chapter01.synopsis, playable: chapter01 },
-  { number: 2, act: 1, title: 'Night Shift', synopsis: chapter02.synopsis, playable: chapter02 },
-  { number: 3, act: 1, title: 'Second Signature', synopsis: chapter03.synopsis, playable: chapter03 },
+  playable({ number: 1, act: 1, title: 'Wrong Package' }, chapter01),
+  playable({ number: 2, act: 1, title: 'Night Shift' }, chapter02),
+  playable({ number: 3, act: 1, title: 'Second Signature' }, chapter03),
   { number: 4, act: 1, title: 'Quarry Road', synopsis: 'A run out to the Aravalli quarries reveals where the ledgers were printed.' },
   { number: 5, act: 2, title: 'Ballast', synopsis: 'Silas Crane recruits Mara for "clean" deliveries. Every route passes a police checkpoint.' },
   { number: 6, act: 2, title: 'Night Market', synopsis: 'Undercover detective Ines Varga asks Mara to wear a wire at the freight auction.' },

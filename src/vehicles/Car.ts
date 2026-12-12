@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { clamp, lerp } from '../core/math';
 import { LAYER_MOVING, type JoltModule, type Physics } from '../physics/Physics';
+import { terrainHeight } from '../world/CityLayout';
 import { buildCarModel, type CarShape, type CarVisual } from './CarModel';
 import { detailShape } from './DetailCar';
 import type { Vehicle } from './Vehicle';
 
-export type CarKind = 'courier' | 'sedan' | 'police' | 'van' | 'coupe' | 'hatch' | 'auto' | 'erick' | 'truck' | 'bus' | 'tractor';
+export type CarKind = 'courier' | 'sedan' | 'police' | 'van' | 'coupe' | 'hatch' | 'auto' | 'erick' | 'truck' | 'bus' | 'tractor' | 'bike' | 'scooter';
 
 export interface CarSpec {
   kind: CarKind;
@@ -28,13 +29,31 @@ export const CAR_SPECS: Record<CarKind, Omit<CarSpec, 'color'>> = {
   van: { kind: 'van', name: 'Gullwing Cargo Van', mass: 2000, maxTorque: 560, maxSpeed: 36, maxSteer: 0.5, shape: { halfWidth: 1.0, halfHeight: 0.62, halfLength: 2.5, wheelRadius: 0.38, wheelWidth: 0.27, cabin: 'van' } },
   coupe: { kind: 'coupe', name: 'Strand GT Coupe', mass: 1250, maxTorque: 600, maxSpeed: 58, maxSteer: 0.58, shape: { halfWidth: 0.98, halfHeight: 0.42, halfLength: 2.25, wheelRadius: 0.37, wheelWidth: 0.28, cabin: 'coupe', wheelZ: 1.38, wheelX: 0.94 } },
   // Detailed Indian street vehicles (shapes derived from their models on first use).
-  hatch: { kind: 'hatch', name: 'Pavan Hatchback', mass: 920, maxTorque: 400, maxSpeed: 40, maxSteer: 0.6, get shape() { return detailShape('hatch'); } },
+  // (Masses are kerb weight plus a driver: no car is under 1,150 kg, so a two-wheeler can't shove one about.)
+  hatch: { kind: 'hatch', name: 'Pavan Hatchback', mass: 1150, maxTorque: 440, maxSpeed: 40, maxSteer: 0.6, get shape() { return detailShape('hatch'); } },
   auto: { kind: 'auto', name: 'Auto-rickshaw', mass: 430, maxTorque: 190, maxSpeed: 16, maxSteer: 0.62, get shape() { return detailShape('auto'); } },
   erick: { kind: 'erick', name: 'E-rickshaw', mass: 400, maxTorque: 150, maxSpeed: 8, maxSteer: 0.58, get shape() { return detailShape('erick'); } },
   truck: { kind: 'truck', name: 'Goods Truck', mass: 7800, maxTorque: 2600, maxSpeed: 22, maxSteer: 0.5, get shape() { return detailShape('truck'); } },
   bus: { kind: 'bus', name: 'Roadways Bus', mass: 10500, maxTorque: 3300, maxSpeed: 22, maxSteer: 0.5, get shape() { return detailShape('bus'); } },
   tractor: { kind: 'tractor', name: 'Tractor-trolley', mass: 4200, maxTorque: 1700, maxSpeed: 10, maxSteer: 0.55, get shape() { return detailShape('tractor'); } },
+  // Two-wheelers, rider included: a 125 cc commuter motorcycle and an automatic scooter.
+  bike: { kind: 'bike', name: 'Commuter Motorcycle', mass: 170, maxTorque: 45, maxSpeed: 28, maxSteer: 0.5, get shape() { return detailShape('bike'); } },
+  scooter: { kind: 'scooter', name: 'Scooter', mass: 160, maxTorque: 40, maxSpeed: 24, maxSteer: 0.5, get shape() { return detailShape('scooter'); } },
 };
+
+export const isTwoWheeler = (kind: string) => kind === 'bike' || kind === 'scooter';
+
+/** Impact (delta-v, m/s) that throws a rider off a two-wheeler and puts the machine down. */
+export const RIDER_THROW_DV = 6.5;
+/** Front fork rake: the steering axis leans back, so the front wheel trails and self-centres. */
+const CASTER = 0.42;
+/** Suspension length with the vehicle at rest on its springs (where the model's hubs are). */
+const REST_LENGTH = 0.28;
+
+const _v = new THREE.Vector3();
+const _dv = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
 
 type J = JoltModule;
 
@@ -73,7 +92,9 @@ function contactMaterial() {
 /**
  * A Jolt wheeled vehicle (VehicleConstraint + WheeledVehicleController) with arcade assists:
  * speed-sensitive steering, a soft speed limiter, aero drag, downforce and an auto brake when
- * the driver asks to reverse while still rolling forward.
+ * the driver asks to reverse while still rolling forward. Two-wheelers use Jolt's motorcycle
+ * controller: two wheels in line, a raked fork, and a lean controller that keeps them upright
+ * and leans them into turns.
  */
 export class Car implements Vehicle {
   readonly kind = 'car' as const;
@@ -81,17 +102,28 @@ export class Car implements Vehicle {
   readonly visual: CarVisual;
   readonly body: InstanceType<J['Body']>;
   readonly bodyId: InstanceType<J['BodyID']>;
+  /** A motorcycle or scooter (two wheels, balanced by leaning). */
+  readonly twoWheeler: boolean;
+  private readonly wheelCount: number;
   private constraint: InstanceType<J['VehicleConstraint']>;
   private controller: InstanceType<J['WheeledVehicleController']>;
+  /** The same controller, for two-wheelers (lean control on and off). */
+  private moto: InstanceType<J['MotorcycleController']> | null = null;
   private stepListener: InstanceType<J['VehicleConstraintStepListener']>;
   private wheelRight: InstanceType<J['Vec3']>;
   private wheelUp: InstanceType<J['Vec3']>;
+  /** How far the body may pitch or roll before the constraint holds it (while not crashing). */
+  private readonly maxPitchRoll: number;
+  /** Two-wheelers: a ground shadow kept flat under the machine (one on the body would lean with it). */
+  private pad: THREE.Mesh | null = null;
 
   readonly position = new THREE.Vector3();
   readonly quaternion = new THREE.Quaternion();
   readonly velocity = new THREE.Vector3();
   readonly forward = new THREE.Vector3(0, 0, 1);
   private prevVelocity = new THREE.Vector3();
+  /** Velocity before the last physics step (an impact's "before"). */
+  readonly velocityBefore = new THREE.Vector3();
   /** Physics state one fixed step ago, for render interpolation. */
   private prevPosition = new THREE.Vector3();
   private prevQuaternion = new THREE.Quaternion();
@@ -111,23 +143,33 @@ export class Car implements Vehicle {
   headlightsOn = false;
   /** Last impact strength (delta-v, m/s) reported this frame. */
   impact = 0;
+  /** Two-wheelers: hide the rider (seen from the rider's own eyes). */
+  hideRider = false;
   private steerSmoothed = 0;
   private wheelSpin = 0;
   private lastForwardSign = 1;
   private sirenPhase = 0;
+  /** Seconds left of a crash tumble: no upright limit, no lean control, looser velocity caps. */
+  private tumbleTime = 0;
+  /** Down after a crash, free to lie or roll however it landed until it is reset. */
+  private fallen = false;
   removed = false;
 
   constructor(private physics: Physics, private scene: THREE.Scene, spec: CarSpec, pos: THREE.Vector3, heading: number) {
     this.spec = spec;
     const P = physics.J;
     const s = spec.shape;
-    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), heading);
+    const two = (this.twoWheeler = !!s.twoWheeler);
+    this.wheelCount = two ? 2 : 4;
 
-    const boxSettings = new P.BoxShapeSettings(new P.Vec3(s.halfWidth, s.halfHeight, s.halfLength), 0.05);
-    const placed = s.boxZ ? new P.RotatedTranslatedShapeSettings(new P.Vec3(0, 0, s.boxZ), new P.Quat(0, 0, 0, 1), boxSettings) : boxSettings;
-    const shapeSettings = new P.OffsetCenterOfMassShapeSettings(new P.Vec3(0, -s.halfHeight * 0.9, 0.1), placed);
+    // Jolt copies vectors and rotations it is given, so the builders below pass physics' scratch
+    // objects, and every settings object is destroyed once what it describes exists.
+    const boxSettings = new P.BoxShapeSettings(physics.vec(s.halfWidth, s.halfHeight, s.halfLength), 0.05);
+    const placed = s.boxZ ? new P.RotatedTranslatedShapeSettings(physics.vec(0, 0, s.boxZ), physics.quatY(0), boxSettings) : boxSettings;
+    // The weight sits low: a car's in its floor, engine and passengers, a bike's in its engine.
+    const shapeSettings = new P.OffsetCenterOfMassShapeSettings(physics.vec(0, -s.halfHeight * (two ? 0.6 : 0.9), two ? 0 : 0.1), placed);
     const shape = shapeSettings.Create().Get();
-    const bcs = new P.BodyCreationSettings(shape, new P.RVec3(pos.x, pos.y, pos.z), new P.Quat(q.x, q.y, q.z, q.w), P.EMotionType_Dynamic, LAYER_MOVING);
+    const bcs = new P.BodyCreationSettings(shape, physics.rvec(pos.x, pos.y, pos.z), physics.quatY(heading), P.EMotionType_Dynamic, LAYER_MOVING);
     bcs.mOverrideMassProperties = P.EOverrideMassProperties_CalculateInertia;
     bcs.mMassPropertiesOverride.mMass = spec.mass;
     bcs.mFriction = 0.5;
@@ -138,11 +180,60 @@ export class Car implements Vehicle {
     this.bodyId = this.body.GetID();
     physics.bi.AddBody(this.bodyId, P.EActivation_Activate);
     P.destroy(bcs);
+    // The body holds its shape; the outermost settings hold the inner ones, and free them.
+    P.destroy(shapeSettings);
+    // Contacts with other road vehicles are reported to the crash code with this real mass.
+    physics.tagVehicle(this.body, { mass: spec.mass, convertible: false, owner: this });
 
     const vcs = new P.VehicleConstraintSettings();
-    vcs.mMaxPitchRollAngle = Math.PI / 3.2;
+    this.maxPitchRoll = vcs.mMaxPitchRollAngle = two ? Math.PI / 3 : Math.PI / 3.2;
     const wheelY = -s.halfHeight * 0.55;
     const wheelZ = s.wheelZ ?? s.halfLength - s.wheelRadius - 0.22;
+    vcs.mWheels.clear();
+    if (two) this.twoWheelerWheels(vcs, wheelY, wheelZ);
+    else this.carWheels(vcs, wheelY, wheelZ);
+
+    this.constraint = new P.VehicleConstraint(this.body, vcs);
+    // The constraint made its own controller and wheels from the settings (the wheels keep a
+    // reference to their settings): the rest can go.
+    P.destroy(vcs);
+    // Round wheels for a two-wheeler (it rides on the tyre's curve as it leans).
+    this.constraint.SetVehicleCollisionTester(new P.VehicleCollisionTesterCastCylinder(LAYER_MOVING, two ? 1.0 : 0.05));
+    physics.system.AddConstraint(this.constraint);
+    this.stepListener = new P.VehicleConstraintStepListener(this.constraint);
+    physics.system.AddStepListener(this.stepListener);
+    if (two) this.controller = this.moto = P.castObject(this.constraint.GetController(), P.MotorcycleController);
+    else this.controller = P.castObject(this.constraint.GetController(), P.WheeledVehicleController);
+
+    this.wheelRight = new P.Vec3(0, 1, 0);
+    this.wheelUp = new P.Vec3(1, 0, 0);
+
+    this.visual = buildCarModel(s, spec.color, spec.kind === 'police', spec.livery, spec.alt);
+    // Contact shadow: a soft occlusion pad where the car meets the road. Sun shadows alone leave
+    // cars looking pasted on, especially in shade, overcast weather and at night.
+    const pad = new THREE.Mesh(CONTACT_GEO, contactMaterial());
+    pad.renderOrder = 3;
+    if (two) {
+      pad.scale.set(0.95, 1, s.halfLength * 2 + 0.5);
+      this.pad = pad;
+      scene.add(pad);
+    } else {
+      pad.scale.set(s.halfWidth * 2 + 0.75, 1, s.halfLength * 2 + 0.9);
+      pad.position.y = -s.halfHeight * 0.55 - 0.26 - s.wheelRadius + 0.04;
+      this.visual.root.add(pad);
+    }
+    scene.add(this.visual.root);
+    this.syncFromPhysics();
+    this.prevPosition.copy(this.position);
+    this.prevQuaternion.copy(this.quaternion);
+    this.interpolate(1);
+  }
+
+  /** Four wheels, all-wheel drive with a limited-slip split, anti-roll bars front and rear. */
+  private carWheels(vcs: InstanceType<J['VehicleConstraintSettings']>, wheelY: number, wheelZ: number) {
+    const P = this.physics.J;
+    const spec = this.spec;
+    const s = spec.shape;
     const wheelX = s.wheelX ?? s.halfWidth - s.wheelWidth * 0.5;
     // Front axle: its own track (three-wheelers) and wheel size (tractors); the mount moves so
     // the hub sits where the model's hub is.
@@ -153,10 +244,9 @@ export class Car implements Vehicle {
       [wheelX, wheelY, -wheelZ], [-wheelX, wheelY, -wheelZ],
     ];
     const heavy = Math.max(1, spec.mass / 1400);
-    vcs.mWheels.clear();
     positions.forEach(([x, y, z], i) => {
       const w = new P.WheelSettingsWV();
-      w.mPosition = new P.Vec3(x, y, z);
+      w.mPosition = this.physics.vec(x, y, z);
       w.mRadius = i < 2 ? frontR : s.wheelRadius;
       w.mWidth = s.wheelWidth;
       w.mSuspensionMinLength = 0.12;
@@ -178,12 +268,12 @@ export class Car implements Vehicle {
     ctrl.mTransmission.mShiftUpRPM = 5600;
     ctrl.mTransmission.mShiftDownRPM = 2000;
     ctrl.mDifferentials.clear();
-    const front = new P.VehicleDifferentialSettings();
-    front.mLeftWheel = 0; front.mRightWheel = 1; front.mEngineTorqueRatio = 0.4;
-    const rear = new P.VehicleDifferentialSettings();
-    rear.mLeftWheel = 2; rear.mRightWheel = 3; rear.mEngineTorqueRatio = 0.6;
-    ctrl.mDifferentials.push_back(front);
-    ctrl.mDifferentials.push_back(rear);
+    for (const [l, r, share] of [[0, 1, 0.4], [2, 3, 0.6]]) {
+      const d = new P.VehicleDifferentialSettings();
+      d.mLeftWheel = l; d.mRightWheel = r; d.mEngineTorqueRatio = share;
+      ctrl.mDifferentials.push_back(d); // (copied)
+      P.destroy(d);
+    }
     ctrl.mDifferentialLimitedSlipRatio = 1.6;
     vcs.mController = ctrl;
 
@@ -191,32 +281,71 @@ export class Car implements Vehicle {
     for (const [l, r] of [[0, 1], [2, 3]]) {
       const bar = new P.VehicleAntiRollBar();
       bar.mLeftWheel = l; bar.mRightWheel = r; bar.mStiffness = 2500 * Math.sqrt(Math.max(1, spec.mass / 1400));
-      vcs.mAntiRollBars.push_back(bar);
+      vcs.mAntiRollBars.push_back(bar); // (copied)
+      P.destroy(bar);
+    }
+  }
+
+  /**
+   * Two wheels in line and a single-cylinder engine driving the rear one. The front fork is raked
+   * back (its suspension runs along the steering axis), mounted so the loaded hub sits where the
+   * model's hub is. The lean controller balances it, even at a standstill, and leans it into
+   * turns; the motorcycle controller also limits the steering to what that lean can hold.
+   */
+  private twoWheelerWheels(vcs: InstanceType<J['VehicleConstraintSettings']>, wheelY: number, wheelZ: number) {
+    const P = this.physics.J;
+    const spec = this.spec;
+    const s = spec.shape;
+    const fr = s.frontRadius ?? s.wheelRadius;
+    const dy = -Math.cos(CASTER), dz = Math.sin(CASTER);
+    const hubY = wheelY - REST_LENGTH + (fr - s.wheelRadius);
+    const front = new P.WheelSettingsWV();
+    front.mPosition = this.physics.vec(0, hubY - dy * REST_LENGTH, wheelZ - dz * REST_LENGTH);
+    front.mSuspensionDirection = this.physics.vec(0, dy, dz);
+    front.mSteeringAxis = this.physics.vec(0, -dy, -dz);
+    front.mRadius = fr;
+    front.mMaxSteerAngle = spec.maxSteer;
+    front.mMaxBrakeTorque = 420;
+    front.mMaxHandBrakeTorque = 0;
+    front.mSuspensionSpring.mFrequency = 1.8;
+    const rear = new P.WheelSettingsWV();
+    rear.mPosition = this.physics.vec(0, wheelY, -wheelZ);
+    rear.mRadius = s.wheelRadius;
+    rear.mMaxSteerAngle = 0;
+    rear.mMaxBrakeTorque = 260;
+    rear.mMaxHandBrakeTorque = 600;
+    rear.mSuspensionSpring.mFrequency = 2.1;
+    for (const w of [front, rear]) {
+      w.mWidth = s.wheelWidth;
+      w.mSuspensionMinLength = 0.12;
+      w.mSuspensionMaxLength = 0.36;
+      w.mSuspensionSpring.mDamping = 0.6;
+      vcs.mWheels.push_back(w);
     }
 
-    this.constraint = new P.VehicleConstraint(this.body, vcs);
-    this.constraint.SetVehicleCollisionTester(new P.VehicleCollisionTesterCastCylinder(LAYER_MOVING, 0.05));
-    physics.system.AddConstraint(this.constraint);
-    this.stepListener = new P.VehicleConstraintStepListener(this.constraint);
-    physics.system.AddStepListener(this.stepListener);
-    this.controller = P.castObject(this.constraint.GetController(), P.WheeledVehicleController);
-
-    this.wheelRight = new P.Vec3(0, 1, 0);
-    this.wheelUp = new P.Vec3(1, 0, 0);
-
-    this.visual = buildCarModel(s, spec.color, spec.kind === 'police', spec.livery, spec.alt);
-    // Contact shadow: a soft occlusion pad where the car meets the road. Sun shadows alone leave
-    // cars looking pasted on, especially in shade, overcast weather and at night.
-    const pad = new THREE.Mesh(CONTACT_GEO, contactMaterial());
-    pad.scale.set(s.halfWidth * 2 + 0.75, 1, s.halfLength * 2 + 0.9);
-    pad.position.y = -s.halfHeight * 0.55 - 0.26 - s.wheelRadius + 0.04;
-    pad.renderOrder = 3;
-    this.visual.root.add(pad);
-    scene.add(this.visual.root);
-    this.syncFromPhysics();
-    this.prevPosition.copy(this.position);
-    this.prevQuaternion.copy(this.quaternion);
-    this.interpolate(1);
+    const ctrl = new P.MotorcycleControllerSettings();
+    ctrl.mEngine.mMaxTorque = spec.maxTorque;
+    ctrl.mEngine.mMinRPM = 1000;
+    ctrl.mEngine.mMaxRPM = 9000;
+    // A small single: a light flywheel and little friction (a car engine's defaults choke it).
+    ctrl.mEngine.mInertia = 0.05;
+    ctrl.mEngine.mAngularDamping = 0.01;
+    ctrl.mTransmission.mShiftUpRPM = 7500;
+    ctrl.mTransmission.mShiftDownRPM = 2500;
+    ctrl.mTransmission.mClutchStrength = 4;
+    ctrl.mDifferentials.clear();
+    const d = new P.VehicleDifferentialSettings();
+    d.mLeftWheel = -1; d.mRightWheel = 1; d.mDifferentialRatio = 4.8; // chain to the rear wheel
+    ctrl.mDifferentials.push_back(d);
+    P.destroy(d);
+    ctrl.mMaxLeanAngle = 0.7;
+    ctrl.mLeanSpringConstant = 5000;
+    ctrl.mLeanSpringDamping = 1000;
+    ctrl.mLeanSpringIntegrationCoefficient = 0;
+    ctrl.mLeanSpringIntegrationCoefficientDecay = 4;
+    ctrl.mLeanSmoothingFactor = 0.8;
+    vcs.mController = ctrl;
+    vcs.mAntiRollBars.clear();
   }
 
   get isPolice() {
@@ -244,13 +373,18 @@ export class Car implements Vehicle {
       else this.lastForwardSign = sign;
     }
 
-    // Soft limiter and a dead engine.
+    // Soft limiter and a dead engine (a two-wheeler only paddles backwards at walking pace).
     const absSpeed = Math.abs(this.speed);
-    const limit = forward < 0 ? 12 : this.spec.maxSpeed;
+    const limit = forward < 0 ? (this.twoWheeler ? 2.5 : 12) : this.spec.maxSpeed;
     if (absSpeed > limit) forward = 0;
     else forward *= clamp((limit - absSpeed) / 4, 0, 1);
-    if (dead) forward = 0;
-    if (!this.occupied && Math.abs(forward) < 0.01 && brake < 0.01) brake = 0.15; // parked cars creep less
+    if (dead || this.fallen) forward = 0;
+    if (Math.abs(forward) < 0.01 && brake < 0.01) {
+      // Parked vehicles have their brake on (light, so a hard shove still rolls them). A driver
+      // at a standstill holds the brake too: a scooter nudging the bumper can't roll the car away.
+      if (!this.occupied) brake = 0.15;
+      else if (absSpeed < 0.4 && this.handbrake < 0.01) brake = 0.25;
+    }
 
     // Speed-sensitive steering with smoothing: quick to turn in, quicker to self-centre.
     const steerLimit = lerp(1, 0.32, clamp(absSpeed / 40, 0, 1));
@@ -261,17 +395,16 @@ export class Car implements Vehicle {
     this.controller.SetDriverInput(forward, this.steerSmoothed, brake, this.handbrake);
     if (Math.abs(forward) > 0.01 || Math.abs(this.steerSmoothed) > 0.01 || brake > 0 || this.handbrake > 0) bi.ActivateBody(this.bodyId);
 
-    // Aero drag and downforce.
+    // Aero drag, and downforce on four wheels (it would pin a two-wheeler's light front down).
     const v = this.velocity;
     const sp = v.length();
     if (sp > 1) {
-      const drag = 0.38 * sp;
-      const up = this.physics.tmpVec2;
-      const rot = this.body.GetRotation();
-      const upAxis = rot.RotateAxisY();
-      const df = sp * sp * 1.6;
-      up.Set(-v.x * drag - upAxis.GetX() * df, -v.y * drag - upAxis.GetY() * df, -v.z * drag - upAxis.GetZ() * df);
-      bi.AddForce(this.bodyId, up, P.EActivation_Activate);
+      const drag = (this.twoWheeler ? 0.3 : 0.38) * sp;
+      const df = this.twoWheeler ? 0 : sp * sp * 1.6;
+      const f = this.physics.tmpVec2;
+      const upAxis = this.body.GetRotation().RotateAxisY();
+      f.Set(-v.x * drag - upAxis.GetX() * df, -v.y * drag - upAxis.GetY() * df, -v.z * drag - upAxis.GetZ() * df);
+      bi.AddForce(this.bodyId, f, P.EActivation_Activate);
     }
   }
 
@@ -283,14 +416,21 @@ export class Car implements Vehicle {
     this.syncFromPhysics();
     this.sanitizeVelocity();
     // Impact detection: an unexpected change in velocity beyond what gravity explains.
-    const dv = this.velocity.clone().sub(this.prevVelocity);
+    const dv = _dv.copy(this.velocity).sub(this.prevVelocity);
     dv.y += 9.81 * dt;
     this.impact = dt > 0 ? dv.length() : 0;
+    this.velocityBefore.copy(this.prevVelocity);
     this.prevVelocity.copy(this.velocity);
     if (this.impact > 6) this.health = Math.max(0, this.health - (this.impact - 6) * 3.5);
+    // A hard knock puts a two-wheeler down: the lean controller lets go and it falls or tumbles.
+    if (this.twoWheeler && this.impact >= RIDER_THROW_DV) this.startTumble(1.5);
+    if (this.tumbleTime > 0) this.tumbleTime -= dt;
+    // A tumbling car that comes to rest on its wheels gets its usual limits back. (Upside down,
+    // or a two-wheeler on its side, it stays down until someone rights it: see reset.)
+    else if (this.fallen && !this.twoWheeler && this.upY > 0.6 && this.velocity.lengthSq() < 4) this.recover();
 
     // Wheels.
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < this.wheelCount; i++) {
       const t = this.constraint.GetWheelLocalTransform(i, this.wheelRight, this.wheelUp);
       const p = t.GetTranslation();
       const q = t.GetQuaternion();
@@ -307,7 +447,8 @@ export class Car implements Vehicle {
     }
 
     for (const e of this.visual.extraWheels ?? []) e.rotation.x = this.wheelSpin * ((e.userData.k as number | undefined) ?? 1);
-    if (this.visual.people) this.visual.people.visible = this.occupied && !this.isPlayerCar;
+    // Riders show whoever is aboard (the player's own rider too, except from the rider's eyes).
+    if (this.visual.people) this.visual.people.visible = this.occupied && (!this.isPlayerCar || (this.twoWheeler && !this.hideRider));
 
     // Lights.
     this.visual.brakeLights.emissiveIntensity = this.brake > 0.1 && this.speed > 0.5 ? 3 : this.headlightsOn ? 1 : 0.2;
@@ -325,13 +466,15 @@ export class Car implements Vehicle {
    * Safety net against being launched: a solver push-out (a car spawned or a kinematic scooter
    * pressed into this one, a wedge against a kerb or wall corner) can hand a car a burst of upward
    * speed or spin it would never get from driving. Nothing in a flat city legitimately throws a
-   * car up faster than a hard bump, so cap the upward speed and the tumbling rate.
+   * car up faster than a hard bump, so cap the upward speed and the tumbling rate, except during
+   * a crash tumble, when the crash code has thrown it on purpose.
    */
   private sanitizeVelocity() {
-    const MAX_UP = 6, MAX_TUMBLE = 3.5;
+    const crashing = this.tumbleTime > 0;
+    const MAX_UP = crashing ? 16 : 6, MAX_TUMBLE = crashing ? 16 : this.fallen ? 8 : 3.5;
     const lv = this.body.GetLinearVelocity();
+    const vx = lv.GetX(), vy = lv.GetY(), vz = lv.GetZ();
     const av = this.body.GetAngularVelocity();
-    const vy = lv.GetY();
     const ax = av.GetX(), ay = av.GetY(), az = av.GetZ();
     // Roll/pitch part of the spin (yaw, a spin about the world up axis, is fine).
     const tumble = Math.hypot(ax, az);
@@ -339,17 +482,17 @@ export class Car implements Vehicle {
     const k = tumble > MAX_TUMBLE ? MAX_TUMBLE / tumble : 1;
     const bi = this.physics.bi;
     // (physics.vec reuses one scratch vector, so set the two separately.)
-    bi.SetLinearVelocity(this.bodyId, this.physics.vec(lv.GetX(), Math.min(vy, MAX_UP), lv.GetZ()));
+    bi.SetLinearVelocity(this.bodyId, this.physics.vec(vx, Math.min(vy, MAX_UP), vz));
     bi.SetAngularVelocity(this.bodyId, this.physics.vec(ax * k, ay, az * k));
     this.velocity.y = Math.min(vy, MAX_UP);
   }
 
   private syncFromPhysics() {
     const p = this.body.GetPosition();
-    const q = this.body.GetRotation();
-    const v = this.body.GetLinearVelocity();
     this.position.set(p.GetX(), p.GetY(), p.GetZ());
+    const q = this.body.GetRotation();
     this.quaternion.set(q.GetX(), q.GetY(), q.GetZ(), q.GetW());
+    const v = this.body.GetLinearVelocity();
     this.velocity.set(v.GetX(), v.GetY(), v.GetZ());
     this.forward.set(0, 0, 1).applyQuaternion(this.quaternion);
     this.speed = this.velocity.dot(this.forward);
@@ -361,8 +504,17 @@ export class Car implements Vehicle {
    */
   interpolate(alpha: number) {
     if (this.removed) return;
-    this.visual.root.position.lerpVectors(this.prevPosition, this.position, alpha);
-    this.visual.root.quaternion.slerpQuaternions(this.prevQuaternion, this.quaternion, alpha);
+    const root = this.visual.root;
+    root.position.lerpVectors(this.prevPosition, this.position, alpha);
+    root.quaternion.slerpQuaternions(this.prevQuaternion, this.quaternion, alpha);
+    const pad = this.pad;
+    if (pad) {
+      // Flat on the road under the machine, turned with it; gone once it is well off the ground.
+      const g = terrainHeight(root.position.x, root.position.z);
+      pad.visible = root.position.y - g < 2.2;
+      pad.position.set(root.position.x, g + 0.03, root.position.z);
+      pad.rotation.set(0, this.heading, 0);
+    }
   }
 
   /** Where the car is drawn this frame (interpolated). */
@@ -375,28 +527,57 @@ export class Car implements Vehicle {
   }
 
   get rpm() {
-    return this.controller.GetEngine().GetCurrentRPM();
+    return this.removed ? 0 : this.controller.GetEngine().GetCurrentRPM();
   }
   get gear() {
-    return this.controller.GetTransmission().GetCurrentGear();
+    return this.removed ? 0 : this.controller.GetTransmission().GetCurrentGear();
+  }
+
+  /** World-space height of the body's up axis: 1 upright, 0 on its side, -1 upside down. */
+  get upY() {
+    const q = this.quaternion;
+    return 1 - 2 * (q.x * q.x + q.z * q.z);
   }
 
   get upsideDown() {
-    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quaternion);
-    return up.y < 0.3;
+    return this.upY < 0.3;
+  }
+
+  /** Down after a crash (or still tumbling from one). */
+  get tumbling() {
+    return this.fallen;
+  }
+
+  /**
+   * A hard crash: for `seconds` the vehicle tumbles freely (no upright limit, and a two-wheeler's
+   * lean controller lets go), and it stays free to lie however it lands until it is reset.
+   */
+  startTumble(seconds: number) {
+    this.tumbleTime = Math.max(this.tumbleTime, seconds);
+    if (this.fallen || this.removed) return;
+    this.fallen = true;
+    this.constraint.SetMaxPitchRollAngle(Math.PI);
+    this.moto?.EnableLeanController(false);
+  }
+
+  private recover() {
+    this.fallen = false;
+    this.tumbleTime = 0;
+    this.constraint.SetMaxPitchRollAngle(this.maxPitchRoll);
+    this.moto?.EnableLeanController(true);
   }
 
   /** Put the car back on its wheels at its current spot (or a given one). */
   reset(pos?: THREE.Vector3, heading?: number) {
-    const P = this.physics.J;
-    const p = pos ?? this.position.clone().add(new THREE.Vector3(0, 1.5, 0));
+    const ph = this.physics;
+    const p = pos ?? _v.copy(this.position).setY(this.position.y + (this.twoWheeler ? 0.8 : 1.5));
     const h = heading ?? this.heading;
-    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), h);
-    this.physics.bi.SetPositionRotationAndVelocity(
-      this.bodyId, new P.RVec3(p.x, p.y, p.z), new P.Quat(q.x, q.y, q.z, q.w), new P.Vec3(0, 0, 0), new P.Vec3(0, 0, 0),
-    );
-    this.physics.bi.ActivateBody(this.bodyId);
+    ph.tmpVec2.Set(0, 0, 0);
+    ph.bi.SetPositionRotationAndVelocity(this.bodyId, ph.rvec(p.x, p.y, p.z), ph.quatY(h), ph.vec(0, 0, 0), ph.tmpVec2);
+    ph.bi.ActivateBody(this.bodyId);
+    this.recover();
     this.prevVelocity.set(0, 0, 0);
+    this.velocityBefore.set(0, 0, 0);
     this.syncFromPhysics();
     this.prevPosition.copy(this.position);
     this.prevQuaternion.copy(this.quaternion);
@@ -408,20 +589,59 @@ export class Car implements Vehicle {
     this.reset(pos, heading);
   }
 
+  /**
+   * Start out already moving at `v` (a street-traffic vehicle swapped for this one mid-stride):
+   * the wheels roll at road speed and no impact is felt for it.
+   */
+  setMotion(v: THREE.Vector3) {
+    this.physics.bi.SetLinearVelocity(this.bodyId, this.physics.vec(v.x, v.y, v.z));
+    this.velocity.copy(v);
+    this.prevVelocity.copy(v);
+    this.velocityBefore.copy(v);
+    this.speed = v.dot(this.forward);
+    const r = this.spec.shape.wheelRadius;
+    for (let i = 0; i < this.wheelCount; i++) this.constraint.GetWheel(i).SetAngularVelocity(this.speed / r);
+  }
+
   addImpulse(impulse: THREE.Vector3) {
     this.physics.bi.AddImpulse(this.bodyId, this.physics.vec(impulse.x, impulse.y, impulse.z));
+  }
+
+  /**
+   * Change the spin by `dw` (rad/s about world axes) with the angular impulse that takes for this
+   * body: its own inertia (a long bike pitches more slowly than it rolls) shapes the tumble.
+   */
+  addSpin(dw: THREE.Vector3) {
+    const mp = this.body.GetMotionProperties();
+    const d = mp.GetInverseInertiaDiagonal();
+    const ix = d.GetX(), iy = d.GetY(), iz = d.GetZ();
+    const r = mp.GetInertiaRotation();
+    _q.set(r.GetX(), r.GetY(), r.GetZ(), r.GetW());
+    const b = this.body.GetRotation();
+    // Inertia frame to world, and back.
+    _q2.set(b.GetX(), b.GetY(), b.GetZ(), b.GetW()).multiply(_q);
+    _q.copy(_q2).invert();
+    const L = _v.copy(dw).applyQuaternion(_q);
+    L.set(ix > 0 ? L.x / ix : 0, iy > 0 ? L.y / iy : 0, iz > 0 ? L.z / iz : 0).applyQuaternion(_q2);
+    this.physics.bi.AddAngularImpulse(this.bodyId, this.physics.vec(L.x, L.y, L.z));
   }
 
   dispose() {
     if (this.removed) return;
     this.removed = true;
     const P = this.physics.J;
+    this.physics.untagVehicle(this.body);
+    // The step listener goes before its constraint, or the next step calls into freed memory.
     this.physics.system.RemoveStepListener(this.stepListener);
+    P.destroy(this.stepListener);
+    // The physics system holds the only reference to the constraint: removing it frees it, with
+    // the wheels, controller and collision tester it owns.
     this.physics.system.RemoveConstraint(this.constraint);
     this.physics.bi.RemoveBody(this.bodyId);
     this.physics.bi.DestroyBody(this.bodyId);
     P.destroy(this.wheelRight);
     P.destroy(this.wheelUp);
     this.scene.remove(this.visual.root);
+    if (this.pad) this.scene.remove(this.pad);
   }
 }

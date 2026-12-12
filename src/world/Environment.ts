@@ -415,6 +415,24 @@ export class Environment {
     probeBox[6] = at.x + side(1, 0); probeBox[7] = y + 45; probeBox[8] = at.z + side(0, 1);
   }
 
+  /**
+   * The WebGL context was lost and has come back: every texture that was rendered rather than
+   * uploaded is blank. Re-make the sky environment and start the reflection probe from scratch
+   * (until its first new cycle ends, the sky stands in for it, as at start-up).
+   */
+  restoreContext() {
+    const pr = this.probe;
+    if (pr) {
+      pr.ready = false;
+      pr.face = 0;
+      pr.frame = 0;
+      pr.t = -1e9;
+      pr.at.set(1e9, 0, 0);
+    }
+    this.envTimer = 0;
+    this.refreshEnvMap();
+  }
+
   private refreshEnvMap() {
     // With a live probe running, the sky-only map is only a stand-in until the first cycle ends.
     if (this.probe?.ready) {

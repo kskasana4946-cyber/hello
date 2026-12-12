@@ -32,7 +32,9 @@ export interface CarShape {
   wheelZ?: number;
   wheelX?: number;
   /** Detailed street model this vehicle uses (see DetailCar). */
-  detail?: 'hatch' | 'auto' | 'erick' | 'truck' | 'bus' | 'tractor';
+  detail?: 'hatch' | 'auto' | 'erick' | 'truck' | 'bus' | 'tractor' | 'bike' | 'scooter';
+  /** A motorcycle or scooter: two wheels in line, balanced by leaning (see Car). */
+  twoWheeler?: boolean;
   /** Collision box centre along the body (long vehicles whose axles are off-centre). */
   boxZ?: number;
   /** Front axle half-track and wheel radius when they differ from the rear. */

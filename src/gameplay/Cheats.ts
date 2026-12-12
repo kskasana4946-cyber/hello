@@ -8,7 +8,7 @@ export interface CheatHost {
   clearWanted(): void;
   repairCar(): boolean;
   /** 'random' spawns a different vehicle every time. Returns the vehicle's name. */
-  spawnCar(kind: 'coupe' | 'police' | 'van' | 'sedan' | 'auto' | 'random'): string;
+  spawnCar(kind: 'coupe' | 'police' | 'van' | 'sedan' | 'auto' | 'bike' | 'scooter' | 'random'): string;
   setWeather(w: 'clear' | 'rain' | 'fog'): void;
   setHour(h: number): void;
   toggle(flag: CheatFlag): boolean;
@@ -32,6 +32,8 @@ export const CHEATS: CheatDef[] = [
   { code: 'GAADIBULAO', effect: 'Spawn a vehicle (different every time)', run: (h) => `${h.spawnCar('random')} delivered` },
   { code: 'AUTOWALA', effect: 'Spawn an auto-rickshaw', run: (h) => (h.spawnCar('auto'), 'Auto-rickshaw, ready to go') },
   { code: 'SIRENWALI', effect: 'Spawn a patrol car', run: (h) => (h.spawnCar('police'), 'Patrol car spawned') },
+  { code: 'DOPAHIYA', effect: 'Spawn a motorcycle', run: (h) => (h.spawnCar('bike'), 'Motorcycle, ready to ride') },
+  { code: 'SCOOTERLAO', effect: 'Spawn a scooter', run: (h) => (h.spawnCar('scooter'), 'Scooter, ready to ride') },
   { code: 'BAARISH', effect: 'Rain', run: (h) => (h.setWeather('rain'), 'Monsoon rain') },
   { code: 'AANDHI', effect: 'Dust storm / haze', run: (h) => (h.setWeather('fog'), 'Dust storm rolling in') },
   { code: 'SAAFMAUSAM', effect: 'Clear skies', run: (h) => (h.setWeather('clear'), 'Clear skies') },

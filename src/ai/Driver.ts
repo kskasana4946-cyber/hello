@@ -184,12 +184,13 @@ export class Driver {
     if (this.mode !== 'chase') {
       const look = 6 + Math.max(0, car.speed) * 0.9;
       for (const o of obstacles) {
-        const rel = o.position.clone().sub(pos);
-        const ahead = rel.dot(car.forward);
+        if (o === car) continue;
+        const rx = o.position.x - pos.x, ry = o.position.y - pos.y, rz = o.position.z - pos.z;
+        const ahead = rx * car.forward.x + ry * car.forward.y + rz * car.forward.z;
         if (ahead < 1 || ahead > look) continue;
         // Oncoming street traffic keeps to its own side of the road.
         if (o.dir && o.dir.x * car.forward.x + o.dir.z * car.forward.z < -0.3) continue;
-        const side = Math.abs(rel.x * car.forward.z - rel.z * car.forward.x);
+        const side = Math.abs(rx * car.forward.z - rz * car.forward.x);
         if (side < 2.4) {
           blocked = true;
           desiredSpeed = Math.min(desiredSpeed, Math.max(0, (ahead - 5) * 0.8));

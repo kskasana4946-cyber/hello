@@ -209,3 +209,11 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border-radius: 
 .cheat-pick button { text-align: left; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); color: #f4efe3; border-radius: 6px; padding: 5px 9px; font: 13px system-ui, sans-serif; cursor: pointer; }
 .cheat-pick button b { font-family: ui-monospace, monospace; color: #f2b544; margin-right: 8px; }
 .cheat-pick button.sel, .cheat-pick button:hover { background: rgba(242,181,68,.22); border-color: rgba(242,181,68,.6); }
+
+/* Lost WebGL context: the game is frozen until the browser gives the graphics back. */
+.ctx-lost { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; background: rgba(3, 10, 15, 0.78); }
+.ctx-card { background: rgba(9, 22, 31, 0.94); border: 1px solid rgba(242, 181, 68, 0.5); border-radius: 12px; padding: 24px 28px; max-width: min(460px, 90vw); color: var(--text); }
+.ctx-card h2 { margin: 0 0 10px; letter-spacing: 3px; text-transform: uppercase; }
+.ctx-card p { margin: 0 0 10px; line-height: 1.45; }
+.ctx-card .ctx-sub { opacity: 0.7; font-size: 14px; }
+.ctx-buttons { display: grid; gap: 8px; margin-top: 14px; }

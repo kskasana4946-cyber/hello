@@ -1,6 +1,6 @@
 // Bakes raw OpenStreetMap + satellite-derived footprint data for Bhiwadi into compact game data.
 // Usage: node tools/bhiwadi/bake.mjs   (after tools/bhiwadi/fetch.sh)
-// Output: src/world/data/bhiwadi.json
+// Output: public/data/bhiwadi.json (fetched by the game at startup, not bundled)
 //
 // Coordinates: metres, +X east, -Z north, origin at the Bhiwadi city node.
 // Data: (c) OpenStreetMap contributors (ODbL); Microsoft Global ML Building Footprints (ODbL);
@@ -12,7 +12,7 @@ import readline from 'node:readline';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const RAW = path.join(here, 'raw');
-const OUT = path.join(here, '../../src/world/data/bhiwadi.json');
+const OUT = path.join(here, '../../public/data/bhiwadi.json');
 
 const LAT0 = 28.2039, LON0 = 76.8374;
 const MX = 111320 * Math.cos((LAT0 * Math.PI) / 180), MZ = 110574;

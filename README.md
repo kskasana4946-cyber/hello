@@ -197,7 +197,7 @@ See [`docs/GDD.md`](docs/GDD.md) for the design, campaign outline and roadmap.
 src/
   core/        Game loop and orchestration, event bus, save system, math helpers
   physics/     Jolt setup, layers, queries
-  world/       Bhiwadi layout (data/bhiwadi.json), terrain, city builder, sky/weather/water, textures
+  world/       Bhiwadi layout, terrain, city builder, sky/weather/water, textures
   render/      Graphics settings and post-processing
   vehicles/    Jolt wheeled vehicle + procedural car models
   player/      CharacterVirtual controller, rigged glTF people with retargeted animation
@@ -211,13 +211,14 @@ src/
 tests/qa/      Browser smoke test (Playwright)
 tools/bhiwadi/ Map data download (fetch.sh) and bake (bake.mjs) scripts
 public/models/ Character models (glTF)
+public/data/   The baked map (bhiwadi.json), downloaded at startup rather than bundled
 ```
 
 ### Rebuilding the map data
 
 ```bash
 tools/bhiwadi/fetch.sh            # downloads OSM + footprints into tools/bhiwadi/raw/ (git-ignored)
-node tools/bhiwadi/bake.mjs       # writes src/world/data/bhiwadi.json
+node tools/bhiwadi/bake.mjs       # writes public/data/bhiwadi.json
 ```
 
 ## QA
@@ -231,7 +232,8 @@ npm run qa:ch2             # plays Chapter 2: stakeout, tailing the van, Teo, th
 npm run qa:ch3             # plays Chapter 3 through the real front doors of four interiors
 ```
 
-The test needs Playwright with Chromium available. Screenshots go to `tests/qa/out/`.
+Playwright is a dev dependency, so `npm install` brings it; on a fresh machine also run
+`npx playwright install chromium` once to download the browser. Screenshots go to `tests/qa/out/`.
 
 ## Credits
 

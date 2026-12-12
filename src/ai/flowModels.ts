@@ -221,7 +221,7 @@ const DARK = 0x16181b, BLACKPLASTIC = 0x202225, GLASS = 0x18242c;
 
 // ---- Two-wheelers ----------------------------------------------------------------------------
 
-/** Activa-style automatic scooter, one rider in a helmet. */
+/** Automatic scooter, one rider in a helmet. */
 export function scooterDetail() {
   const p: THREE.BufferGeometry[] = [];
   wheel(p, 0.26, 0.1, 0, 0.26, 0.6, { rim: 0x2a2c2e, rimR: 0.55 });
@@ -253,8 +253,8 @@ export function scooterDetail() {
   return merge(p);
 }
 
-/** Splendor-style commuter motorcycle with a pillion riding side-saddle. */
-export function motorcycleDetail() {
+/** Commuter motorcycle; with `pillion`, a passenger rides side-saddle behind the rider. */
+export function motorcycleDetail(pillion = true) {
   const p: THREE.BufferGeometry[] = [];
   wheel(p, 0.32, 0.09, 0, 0.32, 0.66, { spokes: true });
   wheel(p, 0.32, 0.1, 0, 0.32, -0.66, { spokes: true });
@@ -293,7 +293,7 @@ export function motorcycleDetail() {
   p.push(vp(box(0.14, 0.06, 0.04, 0, 0.82, -1.0), TAIL, 0, 0.75, M_GLASS));
   plate(p, 0, 0.66, -0.98, -1, false, 0.22, 0.12);
   seated(p, 0, 0.92, -0.2, 2, { helmet: 0x1b1d20, arms: 'bar', reach: 0.68 });
-  seated(p, 0, 0.96, -0.62, 3, { sari: true, side: true, arms: 'lap' });
+  if (pillion) seated(p, 0, 0.96, -0.62, 3, { sari: true, side: true, arms: 'lap' });
   return merge(p);
 }
 

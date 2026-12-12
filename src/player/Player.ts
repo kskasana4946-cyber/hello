@@ -53,6 +53,9 @@ export class Player {
   private desired = new THREE.Vector3();
   private facingQ = new THREE.Quaternion();
   private P: J;
+  /** For a moment after being thrown off a vehicle, Mara passes through it (see ignoreBody). */
+  private ignoreFilter: InstanceType<J['IgnoreSingleBodyFilter']> | null = null;
+  private ignoreTime = 0;
 
   constructor(private physics: Physics, scene: THREE.Scene, spawn: THREE.Vector3) {
     const P = (this.P = physics.J);
@@ -104,6 +107,13 @@ export class Player {
   damage(amount: number) {
     this.health = Math.max(0, this.health - amount);
     this.sinceDamage = 0;
+  }
+
+  /** Don't collide with one body for `seconds` (the bike she was just thrown from). */
+  ignoreBody(id: InstanceType<J['BodyID']>, seconds: number) {
+    if (this.ignoreFilter) this.P.destroy(this.ignoreFilter);
+    this.ignoreFilter = new this.P.IgnoreSingleBodyFilter(id);
+    this.ignoreTime = seconds;
   }
 
   /** Thrown by a car or a fall: brief uncontrollable tumble. */
@@ -203,8 +213,12 @@ export class Player {
     this.character.SetLinearVelocity(ph.vec(this.velocity.x, this.velocity.y, this.velocity.z));
     this.character.ExtendedUpdate(
       dt, ph.vec(0, ph.gravity.y, 0), this.updateSettings,
-      ph.bpFilterMoving, ph.objFilterMoving, ph.bodyFilter, ph.shapeFilter, ph.jolt.GetTempAllocator(),
+      ph.bpFilterMoving, ph.objFilterMoving, this.ignoreFilter ?? ph.bodyFilter, ph.shapeFilter, ph.jolt.GetTempAllocator(),
     );
+    if (this.ignoreFilter && (this.ignoreTime -= dt) <= 0) {
+      P.destroy(this.ignoreFilter);
+      this.ignoreFilter = null;
+    }
     const v = this.character.GetLinearVelocity();
     this.velocity.set(v.GetX(), v.GetY(), v.GetZ());
     const p = this.character.GetPosition();
