@@ -255,9 +255,15 @@ function atlas(a: THREE.Texture | null, b: THREE.Texture | null, fill: string, c
   tex.anisotropy = Math.max(4, src.anisotropy);
   tex.colorSpace = src.colorSpace;
   tex.onUpdate = () => {
-    // Uploaded: drop the canvas pixels (several MB per look). Keep the size for three's bookkeeping.
+    // Uploaded: drop the full canvas (several MB per look) but keep a quarter-size copy (1/16 the
+    // memory). It is never drawn from again unless the WebGL context is lost: then three uploads
+    // every texture afresh, and this copy is what it has (a little softer until the next reload).
+    const small = document.createElement('canvas');
+    small.width = Math.max(4, Math.round(canvas.width / 4));
+    small.height = Math.max(4, Math.round(canvas.height / 4));
+    small.getContext('2d')?.drawImage(canvas, 0, 0, small.width, small.height);
     canvas.width = canvas.height = 1;
-    tex.image = { width: w * 2, height: h } as unknown as HTMLCanvasElement;
+    tex.image = small;
     tex.onUpdate = null;
   };
   return tex;

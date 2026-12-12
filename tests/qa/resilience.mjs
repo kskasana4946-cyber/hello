@@ -75,7 +75,7 @@ try {
   await page.goto(`${BASE}/?qa=1`);
   await page.waitForFunction(() => window.__harborVale, null, { timeout: 180000 });
   await wait(1500);
-  await page.click('text=New game');
+  await page.click('.menus button:text-is("New game")');
   await page.waitForFunction(() => window.__harborVale.debugState().state === 'playing', null, { timeout: 60000 });
   await clearDialogue();
   await wait(1500);
@@ -140,11 +140,11 @@ try {
   check('inside the depot: every system is indoors', inside.current === 'depot' && inside.env && inside.rig && inside.player, JSON.stringify(inside));
   await page.evaluate(() => window.__harborVale.pause());
   await wait(500);
-  await page.click('text=Quit to title');
+  await page.click('.menus button:text-is("Quit to title")');
   await wait(1500);
   const title = await indoorState();
   check('quit to title from indoors: outdoor lighting, camera, player and ambience', title.state === 'title' && outdoors(title), JSON.stringify(title));
-  await page.click('text=New game');
+  await page.click('.menus button:text-is("New game")');
   await page.waitForFunction(() => window.__harborVale.debugState().state === 'playing', null, { timeout: 60000 });
   await clearDialogue();
   await wait(1000);
@@ -158,9 +158,9 @@ try {
   await wait(1500);
   await page.evaluate(() => window.__harborVale.pause());
   await wait(500);
-  await page.click('text=Quit to title');
+  await page.click('.menus button:text-is("Quit to title")');
   await wait(1500);
-  await page.click('text=Continue');
+  await page.click('.menus button:text-is("Continue")');
   await page.waitForFunction(() => window.__harborVale.debugState().state === 'playing', null, { timeout: 60000 });
   await clearDialogue();
   await wait(1000);

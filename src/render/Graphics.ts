@@ -342,9 +342,12 @@ export class Graphics {
   }
 
   resize() {
-    // Never 0 x 0 (a minimised window, a collapsed iframe): see buildChain.
-    const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
-    this.renderer.setPixelRatio(this.pixelRatio());
+    // Never 0 x 0 (a minimised window, a collapsed iframe): see buildChain. The floor is in device
+    // pixels: at a pixel ratio of 0.5 a 1 px wide window would still make a 0 px drawing buffer.
+    const pr = this.pixelRatio();
+    const min = Math.ceil(1 / pr);
+    const w = Math.max(min, window.innerWidth), h = Math.max(min, window.innerHeight);
+    this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
     if (this.composer) {
       this.composer.setPixelRatio(this.renderer.getPixelRatio());
