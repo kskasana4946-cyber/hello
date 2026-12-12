@@ -407,17 +407,48 @@ interface LocSpec {
 
 function makeLocation(id: string, s: LocSpec): Location {
   const allowed = s.classes ?? [0, 1, 2, 3, 4, 5, 6];
-  const nr = nearestRoad(s.near[0], s.near[1], (r) => allowed.includes(r.cls) && Math.hypot(r.b.x - r.a.x, r.b.z - r.a.z) > 12);
-  const r = nr.road;
-  const t = clamp(nr.t, 0.25, 0.75);
-  const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z, len = Math.hypot(dx, dz) || 1;
-  const ux = dx / len, uz = dz / len;
-  const px = r.a.x + dx * t, pz = r.a.z + dz * t;
-  // Pick the side of the road the requested point is on.
-  let nx = -uz, nz = ux;
-  if ((s.near[0] - px) * nx + (s.near[1] - pz) * nz < 0) { nx = -nx; nz = -nz; }
+  const usable = (q: RoadSegment) => allowed.includes(q.cls) && Math.hypot(q.b.x - q.a.x, q.b.z - q.a.z) > 12;
+  const nr = nearestRoad(s.near[0], s.near[1], usable);
   const setback = s.setback ?? 2.2;
-  const off = r.width / 2 + setback;
+  /** The lot beside segment `q` at `t`, on side `side` (+1: the normal (-uz, ux)). */
+  const frontage = (q: RoadSegment, t: number, side: number) => {
+    const dx = q.b.x - q.a.x, dz = q.b.z - q.a.z, len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len, uz = dz / len;
+    return { r: q, ux, uz, px: q.a.x + dx * t, pz: q.a.z + dz * t, nx: -uz * side, nz: ux * side, off: q.width / 2 + setback };
+  };
+  // A lot (up to 22 m wide, 10 m deep) must not reach into another road: on one carriageway of a
+  // divided road the requested side can be the other carriageway (the bus stand's canopy posts
+  // stood in its lane).
+  const blocked = (f: ReturnType<typeof frontage>) => {
+    for (const k of [0, 3, 6, 10]) for (const a of [-11, 0, 11]) {
+      const x = f.px + f.nx * (f.off + k) + f.ux * a, z = f.pz + f.nz * (f.off + k) + f.uz * a;
+      for (const o of roadsNear(x, z, 12)) if (o !== f.r && segDist(x, z, o).d < o.width / 2 + 0.3) return true;
+    }
+    return false;
+  };
+  let f = frontage(nr.road, clamp(nr.t, 0.25, 0.75), 1);
+  // Pick the side of the road the requested point is on.
+  if ((s.near[0] - f.px) * f.nx + (s.near[1] - f.pz) * f.nz < 0) f = frontage(f.r, clamp(nr.t, 0.25, 0.75), -1);
+  if (blocked(f)) {
+    const other = frontage(f.r, clamp(nr.t, 0.25, 0.75), f.nx === -f.uz ? -1 : 1);
+    if (!blocked(other)) f = other;
+    else {
+      // Both sides run into roads: the nearest clear frontage on a nearby road of the right class.
+      let best: ReturnType<typeof frontage> | null = null, bestD = Infinity;
+      for (const q of roadsNear(s.near[0], s.near[1], 160)) {
+        if (!usable(q)) continue;
+        for (const t of [0.3, 0.5, 0.7]) for (const side of [1, -1]) {
+          const c = frontage(q, t, side);
+          const d = Math.hypot(c.px + c.nx * c.off - s.near[0], c.pz + c.nz * c.off - s.near[1]);
+          if (d < bestD && !blocked(c)) { best = c; bestD = d; }
+        }
+      }
+      if (best) f = best;
+    }
+    console.info(`Location ${id}: lot moved clear of other roads`);
+  }
+  const { r, ux, uz, px, pz, off } = f;
+  const nx = f.nx, nz = f.nz;
   // Left-hand traffic: the near lane for a car travelling along +u is on its left.
   const laneSide = r.width / 4 + 0.4;
   const leftX = uz * -DRIVE_SIDE, leftZ = -ux * -DRIVE_SIDE; // left of travel along +u

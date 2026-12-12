@@ -564,7 +564,10 @@ export function buildStreetLife(scene: THREE.Scene, physics: Physics, uNight: { 
               }
             } else if (w.cls <= 3 && r() < 0.25) {
               const hp = fr.p(a + 4, o0 + 1.0, 0);
-              if (free(hp.x, hp.z, 1.5) && !nearLocation(hp.x, hp.z)) {
+              // Both posts clear of every road too (the board is 5 m wide: at a junction one leg
+              // stood in the side street).
+              const l0 = fr.p(a + 1.6, o0 + 1.0, 0), l1 = fr.p(a + 6.4, o0 + 1.0, 0);
+              if (free(hp.x, hp.z, 1.5) && free(l0.x, l0.z, 0.6) && free(l1.x, l1.z, 0.6) && !nearLocation(hp.x, hp.z)) {
                 hoardings.push({ m: mat4(hp.x, terrainHeight(hp.x, hp.z), hp.z, faceRoad), ad: Math.floor(r() * HOARDINGS) });
                 for (const sa of [-2.4, 2.4]) {
                   const pp = fr.p(a + 4 + sa, o0 + 1.0, 0);

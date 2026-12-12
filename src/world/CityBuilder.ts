@@ -1461,6 +1461,8 @@ function buildStreetLights(scene: THREE.Scene, physics: Physics, poleLamps: { x:
         if (!median && parallelTwin(x, z, wi, ux, uz, 4) !== null) continue; // overlaps a parallel road
         // Junction and crossing clearance, buildings, other poles.
         if (onOtherRoad(x, z, wi, side === 0 ? 6 : 3, ux, uz)) continue;
+        // A kerbside pole never stands in any carriageway (a service road alongside, a bend).
+        if (side !== 0 && onRoad(x, z, 0.5)) continue;
         if (insideBuilding(x, z, 0.6) || inAirfield(x, z, 4)) continue;
         if (tooClose(x, z)) continue;
         // Arms point back over the road: from the lamp toward the centreline (or both ways on a median).
@@ -1911,7 +1913,10 @@ function buildPowerLines(scene: THREE.Scene, physics: Physics) {
       for (; d < len; d += 32) {
         const off = w.width / 2 + 0.9;
         const x = a.x + ux * d + uz * off, z = a.z + uz * d - ux * off;
-        if (insideBuilding(x, z, 0.3)) { prev = null; continue; }
+        // Not in a building, and not in any carriageway: at a junction, or beside a main road this
+        // lane runs along, 0.9 m past our own kerb is the middle of the other road's lane (582 poles
+        // stood in traffic lanes, where flow traffic, which ignores statics, drove straight through).
+        if (insideBuilding(x, z, 0.3) || onRoad(x, z, 0.6)) { prev = null; continue; }
         const p = new THREE.Vector3(x, terrainHeight(x, z), z);
         poles.push(p);
         lampSpots.push({ x, z, rot: Math.atan2(-uz, ux), cls: w.cls, way: wi });

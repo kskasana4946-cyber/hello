@@ -235,6 +235,7 @@ npm run qa:ch3             # plays Chapter 3 through the real front doors of fou
 npm run qa:flight          # the planes on the apron, boarding one, the take-off roll down the runway
 npm run qa:crash           # vehicle masses, a car hitting a bike, a bike against a parked car, riders thrown
 npm run qa:resilience      # WebGL context lost and restored, zero-size window, quitting from indoors
+npm run qa:colliders       # no pole, post or wall stands in a road lane (cars stopping dead on "empty" road)
 ```
 
 Playwright is a dev dependency, so `npm install` brings it; on a fresh machine also run
