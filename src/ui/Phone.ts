@@ -17,6 +17,8 @@ export interface PhoneHost {
   save(): void;
   mapInfo(): { x: number; z: number; heading: number; objective: { x: number; z: number } | null };
   mapImage(): HTMLCanvasElement;
+  /** Open the full-screen map (closes the phone). */
+  openMap(): void;
   codes(): { code: string; effect: string }[];
   runCode(code: string): string;
 }
@@ -101,7 +103,7 @@ export class Phone {
         this.button('📋 Story', h.storyStatus(), () => this.go('missions'));
         this.button('📦 Courier jobs', h.jobStatus() ?? 'Deliveries for cash', () => this.go('jobs'));
         this.button('🚕 Call a taxi', '$25 to anywhere in the city', () => this.go('taxi'));
-        this.button('🗺 Map', 'Full city map', () => this.go('map'));
+        this.button('🗺 Map', 'Set a waypoint, get directions', () => h.openMap());
         this.button('✉ Messages', `${h.messages().length} message${h.messages().length === 1 ? '' : 's'}`, () => this.go('messages'));
         this.button('💾 Save game', 'Saves to this browser', () => { h.save(); this.close(); });
         this.button('🔑 Codes', 'Cheat codes', () => this.go('codes'));

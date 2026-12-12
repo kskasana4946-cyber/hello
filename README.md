@@ -84,7 +84,8 @@ machines or phones, pick **Settings → Graphics → Low or Medium**.
 | Phone | Tab or P | Back / View | 📱 |
 | Pause | Esc | Start | ❚❚ |
 | Dialogue choices | 1 2 3, or arrows + Enter | D-pad + A | Tap |
-| Mute | M | | |
+| Map: tap or click a place to set a waypoint, with turn-by-turn directions | M | | Tap the minimap |
+| Mute | K | | |
 | Cheat codes | ` (key left of 1) | | 📱 → Codes |
 | First-person view | V | | |
 | Physics debug view (colliders, contacts, telemetry) | F3 | | |

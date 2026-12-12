@@ -3,7 +3,7 @@ import { AREAS, BUILDINGS, ROAD_WAYS, WORLD_SIZE, buildingsNear, isIndustrial, r
 export interface Blip {
   x: number;
   z: number;
-  kind: 'objective' | 'police' | 'car' | 'job' | 'home' | 'poi';
+  kind: 'objective' | 'police' | 'car' | 'job' | 'home' | 'poi' | 'waypoint';
 }
 
 const MAP_RES = 2048; // overview image for the phone map
@@ -30,6 +30,8 @@ export class Minimap {
   private g: CanvasRenderingContext2D;
   private baseCanvas: HTMLCanvasElement | null = null;
   zoom = 1.35; // pixels per metre on screen
+  /** The navigator's route (world points), drawn over the streets. */
+  route: { x: number; z: number }[] | null = null;
   private size: number;
 
   constructor(size = 210) {
@@ -138,6 +140,17 @@ export class Minimap {
         g.stroke();
       }
     }
+    // The route, as a navigation app draws it: a dark casing under a bright line.
+    if (this.route && this.route.length > 1) {
+      g.lineJoin = 'round';
+      for (const [col, w] of [['rgba(10,40,90,0.9)', 7.5 / k + 2.5], ['#3d9bff', 4.5 / k + 1.5]] as const) {
+        g.strokeStyle = col;
+        g.lineWidth = w;
+        g.beginPath();
+        this.route.forEach((p, i) => (i ? g.lineTo(p.x, p.z) : g.moveTo(p.x, p.z)));
+        g.stroke();
+      }
+    }
     g.restore();
 
     // Blips (clamped to the edge when off-map).
@@ -155,6 +168,17 @@ export class Minimap {
       g.strokeStyle = '#0b1a24';
       g.lineWidth = 2;
       g.beginPath();
+      if (b.kind === 'waypoint') {
+        g.fillStyle = '#e0408a';
+        g.arc(half + sx, half + sy, 6.5, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+        g.fillStyle = '#ffffff';
+        g.beginPath();
+        g.arc(half + sx, half + sy, 2.4, 0, Math.PI * 2);
+        g.fill();
+        continue;
+      }
       if (b.kind === 'objective' || b.kind === 'job') {
         const d = clamped ? 6 : 8;
         g.moveTo(half + sx, half + sy - d); g.lineTo(half + sx + d, half + sy); g.lineTo(half + sx, half + sy + d); g.lineTo(half + sx - d, half + sy); g.closePath();

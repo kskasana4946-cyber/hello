@@ -35,6 +35,8 @@ import { Dialogue } from '../ui/Dialogue';
 import { HUD } from '../ui/HUD';
 import { Menus, type Settings } from '../ui/Menus';
 import { Phone, type PhoneHost } from '../ui/Phone';
+import { BigMap } from '../ui/BigMap';
+import { Navigator } from '../ai/Navigator';
 import { CAR_SPECS, Car, RIDER_THROW_DV, type CarKind } from '../vehicles/Car';
 import type { Vehicle } from '../vehicles/Vehicle';
 import { addCoveredCars } from '../world/CoveredCars';
@@ -120,6 +122,10 @@ export class Game implements StoryHost {
   readonly hud: HUD;
   readonly dialogue: Dialogue;
   readonly phone: Phone;
+  readonly bigMap: BigMap;
+  private nav!: Navigator;
+  /** The player's own map waypoint (cleared on arrival). */
+  waypoint: { x: number; z: number } | null = null;
   readonly menus: Menus;
   readonly markers: Markers;
   readonly interiors: Interiors;
@@ -301,7 +307,9 @@ export class Game implements StoryHost {
     const start = new THREE.Vector3(PLAYER_START.x, terrainHeight(PLAYER_START.x, PLAYER_START.z) + 0.1, PLAYER_START.z);
     this.player = new Player(physics, this.scene, start);
     this.player.visible = false;
-    this.vehicles = new VehicleManager(physics, this.scene, new RoadGraph());
+    const roadGraph = new RoadGraph();
+    this.vehicles = new VehicleManager(physics, this.scene, roadGraph);
+    this.nav = new Navigator(roadGraph);
     this.police = new PoliceForce(this.vehicles, physics);
     this.peds = new Pedestrians(physics, this.scene);
     this.flow = new StreetTraffic(physics, this.scene, worldUniforms.uNight);
@@ -317,10 +325,29 @@ export class Game implements StoryHost {
     this.dialogue = new Dialogue(uiRoot);
     this.dialogue.onSound = (k) => (k === 'choose' ? this.audio.confirm() : this.audio.ui());
     this.cheats = new CheatListener(this.cheatHost(), uiRoot);
-    this.cheats.enabled = () => this.state === 'playing' && !this.menus.open && !this.phone.open && !this.dialogue.active;
+    this.cheats.enabled = () => this.state === 'playing' && !this.menus.open && !this.phone.open && !this.bigMap.open && !this.dialogue.active;
     this.phone = new Phone(uiRoot, this.phoneHost());
     this.phone.onSound = () => this.audio.ui();
     this.phone.onClose = () => this.updatePointerPolicy();
+    this.bigMap = new BigMap(uiRoot, {
+      image: () => this.hud.minimap.base,
+      info: () => {
+        const p = this.playerPos();
+        const car = this.driving?.car;
+        return {
+          x: p.x, z: p.z, heading: car ? car.heading : this.player.facing,
+          objective: this.currentTarget(), waypoint: this.waypoint,
+          route: this.nav.route, remaining: this.nav.step?.remaining ?? null,
+        };
+      },
+      places: () => Object.values(LOCATIONS).filter((l) => l.name).map((l) => ({ name: l.name, x: l.x, z: l.z })),
+      setWaypoint: (p) => {
+        this.waypoint = p ? { x: p.x, z: p.z } : null;
+        this.audio.ui();
+      },
+    });
+    this.bigMap.onClose = () => this.updatePointerPolicy();
+    this.hud.onMapTap = () => this.openMap();
     this.menus = new Menus(uiRoot);
     this.menus.onSound = () => this.audio.ui();
     this.runner = new MissionRunner(this, this.runnerUI());
@@ -338,7 +365,7 @@ export class Game implements StoryHost {
     canvas.addEventListener('webglcontextrestored', () => this.onContextRestored(), false);
     window.addEventListener('resize', () => this.resize());
     document.addEventListener('pointerlockchange', () => {
-      if (!document.pointerLockElement && this.state === 'playing' && !this.expectingUnlock && !this.phone.open && !this.cheats.open && !this.dialogueNeedsPointer()) {
+      if (!document.pointerLockElement && this.state === 'playing' && !this.expectingUnlock && !this.phone.open && !this.bigMap.open && !this.cheats.open && !this.dialogueNeedsPointer()) {
         this.pause();
       }
       this.expectingUnlock = false;
@@ -428,7 +455,7 @@ export class Game implements StoryHost {
 
   /** Release the mouse whenever a UI wants clicks; recapture is on the next canvas click. */
   private updatePointerPolicy() {
-    const uiOpen = this.menus.open || this.phone.open || this.state !== 'playing';
+    const uiOpen = this.menus.open || this.phone.open || this.bigMap?.open || this.state !== 'playing';
     this.input.allowPointerLock = !uiOpen;
     if (uiOpen && document.pointerLockElement) {
       this.expectingUnlock = true;
@@ -488,7 +515,7 @@ export class Game implements StoryHost {
   /** Called with each frame's real duration while playing. */
   private govern(raw: number) {
     if (this.qa || this.settings.graphics.adaptive === false) return;
-    if (this.state !== 'playing' || document.hidden || this.menus.open || this.phone.open) { this.governor.settle(1); return; }
+    if (this.state !== 'playing' || document.hidden || this.menus.open || this.phone.open || this.bigMap.open) { this.governor.settle(1); return; }
     const before = this.governor.level;
     const level = this.governor.tick(raw, this.settings.graphics.fpsCap);
     if (level === null) return;
@@ -1192,6 +1219,7 @@ export class Game implements StoryHost {
         return { x: p.x, z: p.z, heading: 0, objective: t };
       },
       mapImage: () => this.hud.minimap.base,
+      openMap: () => { this.phone.close(); this.openMap(); },
     };
   }
 
@@ -1214,6 +1242,13 @@ export class Game implements StoryHost {
       this.fading = false;
     }, 700);
     return null;
+  }
+
+  /** The full-screen map (from the minimap, M, or the phone). */
+  private openMap() {
+    if (this.state !== 'playing' || this.dialogue.blocking || this.bigMap.open) return;
+    this.bigMap.show();
+    this.updatePointerPolicy();
   }
 
   private currentTarget(): { x: number; z: number } | null {
@@ -1396,19 +1431,20 @@ export class Game implements StoryHost {
     this.sessionTime += dt;
     this.save.stats.playSeconds += dt;
     const input = this.input;
-    if (input.pressed('pause') && !this.phone.open) {
+    if (input.pressed('pause') && !this.phone.open && !this.bigMap.open) {
       this.pause();
       return;
     }
-    if (input.pressed('phone') && !this.dialogue.blocking && !this.phone.open) {
+    if (input.pressed('map') && !this.phone.open && !this.bigMap.open) this.openMap();
+    if (input.pressed('phone') && !this.dialogue.blocking && !this.phone.open && !this.bigMap.open) {
       this.phone.show();
       this.updatePointerPolicy();
     } else this.phone.update(input);
     if (this.dialogue.active) this.dialogue.update(dt, input);
 
-    const locked = this.dialogue.blocking || this.phone.open || this.fading || this.runner.inConversation;
+    const locked = this.dialogue.blocking || this.phone.open || this.bigMap.open || this.fading || this.runner.inConversation;
     this.hud.root.classList.toggle('in-dialogue', this.dialogue.blocking);
-    this.touch.setContext(!this.phone.open, this.driving ? 'vehicle' : 'foot');
+    this.touch.setContext(!this.phone.open && !this.bigMap.open, this.driving ? 'vehicle' : 'foot');
 
     // Player control.
     let prompt: string | null = null;
@@ -1667,8 +1703,8 @@ export class Game implements StoryHost {
 
   private updateCamera(dt: number) {
     const input = this.input;
-    const lookX = this.phone.open || this.menus.open ? 0 : input.lookX;
-    const lookY = this.phone.open || this.menus.open ? 0 : input.lookY;
+    const lookX = this.phone.open || this.menus.open || this.bigMap.open ? 0 : input.lookX;
+    const lookY = this.phone.open || this.menus.open || this.bigMap.open ? 0 : input.lookY;
     if (input.pressed('pov') && !this.phone.open && !this.menus.open) {
       this.rig.firstPerson = !this.rig.firstPerson;
       this.toast(this.rig.firstPerson ? 'First-person view (V to switch back)' : 'Third-person view', 'info');
@@ -1751,8 +1787,20 @@ export class Game implements StoryHost {
       weather: this.env.weather,
       bust: this.police.bustProgress,
     });
-    const blips: { x: number; z: number; kind: 'objective' | 'police' | 'car' | 'job' | 'home' | 'poi' }[] = [];
+    const blips: { x: number; z: number; kind: 'objective' | 'police' | 'car' | 'job' | 'home' | 'poi' | 'waypoint' }[] = [];
     if (target) blips.push({ x: target.x, z: target.z, kind: this.runner.active ? 'objective' : 'job' });
+    // Directions: to the player's own waypoint if there is one, else to the objective.
+    const me = this.playerPos();
+    if (this.waypoint && Math.hypot(this.waypoint.x - me.x, this.waypoint.z - me.z) < 18) {
+      this.waypoint = null;
+      this.hud.toast('📍 You have arrived', 'good');
+    }
+    if (this.waypoint) blips.push({ x: this.waypoint.x, z: this.waypoint.z, kind: 'waypoint' });
+    const dest = this.interiors.current ? null : this.waypoint ?? target;
+    this.nav.update(dt, me.x, me.z, dest);
+    const far = dest && Math.hypot(dest.x - me.x, dest.z - me.z) > 35;
+    this.hud.setNav(far ? this.nav.step : null, this.waypoint ? 'Waypoint' : this.runner.active ? 'Objective' : 'Job');
+    this.hud.minimap.route = far ? this.nav.route : null;
     for (const u of this.police.units) blips.push({ x: u.car.position.x, z: u.car.position.z, kind: 'police' });
     const courier = this.storyCars.get('courier');
     if (courier && this.driving !== courier) blips.push({ x: courier.car.position.x, z: courier.car.position.z, kind: 'car' });

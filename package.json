@@ -14,7 +14,8 @@
     "qa:ch3": "node tests/qa/chapter3.mjs",
     "qa:crash": "node tests/qa/crash.mjs",
     "qa:resilience": "node tests/qa/resilience.mjs",
-    "qa:colliders": "node tests/qa/colliders.mjs"
+    "qa:colliders": "node tests/qa/colliders.mjs",
+    "qa:map": "node tests/qa/map.mjs"
   },
   "dependencies": {
     "jolt-physics": "1.1.2",

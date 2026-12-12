@@ -7,7 +7,7 @@ import { clamp } from '../core/math';
 export type Action =
   | 'jump' | 'sprint' | 'interact' | 'handbrake' | 'horn' | 'phone' | 'pause'
   | 'cameraReset' | 'flip' | 'confirm' | 'back' | 'up' | 'down' | 'left' | 'right'
-  | 'choice1' | 'choice2' | 'choice3' | 'mute' | 'lookBehind' | 'pov' | 'physicsDebug';
+  | 'choice1' | 'choice2' | 'choice3' | 'mute' | 'map' | 'lookBehind' | 'pov' | 'physicsDebug';
 
 export type Device = 'keyboard' | 'gamepad' | 'touch';
 
@@ -24,7 +24,8 @@ const KEY_BINDINGS: Record<string, Action[]> = {
   Backspace: ['back'],
   ArrowUp: ['up'], ArrowDown: ['down'], ArrowLeft: ['left'], ArrowRight: ['right'],
   Digit1: ['choice1'], Digit2: ['choice2'], Digit3: ['choice3'],
-  KeyM: ['mute'],
+  KeyM: ['map'],
+  KeyK: ['mute'],
   KeyQ: ['lookBehind'],
   KeyV: ['pov'],
   F3: ['physicsDebug'],

@@ -34,7 +34,8 @@ const CONTROLS_HTML = `
 <tr><td>Phone</td><td>Tab or P</td><td>Back / View</td><td>📱</td></tr>
 <tr><td>Pause</td><td>Esc</td><td>Start</td><td>❚❚</td></tr>
 <tr><td>Dialogue choice</td><td>1 2 3 or arrows + Enter</td><td>D-pad + A</td><td>Tap</td></tr>
-<tr><td>Mute</td><td>M</td><td></td><td></td></tr>
+<tr><td>Map (tap a place to set a waypoint)</td><td>M</td><td></td><td>Tap the minimap</td></tr>
+<tr><td>Mute</td><td>K</td><td></td><td></td></tr>
 <tr><td>Cheat codes</td><td>&#96; (key left of 1)</td><td></td><td>📱 → Codes</td></tr>
 </table>`;
 

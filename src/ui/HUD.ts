@@ -1,5 +1,6 @@
 import { formatMoney } from '../core/math';
 import { Minimap } from './Minimap';
+import { formatDistance, type NavStep } from '../ai/Navigator';
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, parent?: HTMLElement, html?: string) {
   const e = document.createElement(tag);
@@ -58,6 +59,14 @@ export class HUD {
   private lastStars = -1;
   private hintTimer = 0;
   private fpsEl: HTMLDivElement;
+  private navEl: HTMLDivElement;
+  private navArrow: HTMLDivElement;
+  private navDist: HTMLDivElement;
+  private navText: HTMLDivElement;
+  private navTotal: HTMLDivElement;
+  private navKey = '';
+  /** Tapping or clicking the minimap (opens the big map). */
+  onMapTap: (() => void) | null = null;
 
   setFpsVisible(on: boolean) {
     this.fpsEl.classList.toggle('hidden', !on);
@@ -89,6 +98,17 @@ export class HUD {
     const mapWrap = el('div', 'minimap', bl);
     this.minimap = new Minimap(200);
     mapWrap.appendChild(this.minimap.canvas);
+    mapWrap.title = 'Open the map (M)';
+    mapWrap.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
+    mapWrap.addEventListener('click', (e) => { e.stopPropagation(); this.onMapTap?.(); });
+
+    // Turn-by-turn directions (a waypoint, or the current objective).
+    this.navEl = el('div', 'nav hidden', this.root);
+    this.navArrow = el('div', 'nav-arrow', this.navEl);
+    const navBody = el('div', 'nav-body', this.navEl);
+    this.navDist = el('div', 'nav-dist', navBody);
+    this.navText = el('div', 'nav-text', navBody);
+    this.navTotal = el('div', 'nav-total', navBody);
     const bars = el('div', 'bars', bl);
     const hb = el('div', 'bar bar-health', bars, '<span class="bar-label">HP</span>');
     this.healthFill = el('div', 'bar-fill', hb);
@@ -138,6 +158,23 @@ export class HUD {
     this.hintEl.classList.toggle('hidden', !text);
     if (text) this.hintEl.textContent = text;
     this.hintTimer = seconds;
+  }
+
+  /** Directions card: the next manoeuvre, or hidden with null. `label` names the destination. */
+  setNav(step: NavStep | null, label = '') {
+    this.navEl.classList.toggle('hidden', !step);
+    if (!step) { this.navKey = ''; return; }
+    const key = step.arrow + step.text;
+    if (key !== this.navKey) {
+      this.navKey = key;
+      this.navArrow.innerHTML = NAV_ICON[step.arrow];
+      this.navText.textContent = step.text;
+      this.navEl.classList.remove('flash');
+      void this.navEl.offsetWidth;
+      this.navEl.classList.add('flash');
+    }
+    this.navDist.textContent = step.arrow === 'arrive' && step.dist < 30 ? 'Arriving' : formatDistance(step.dist);
+    this.navTotal.textContent = `${label ? label + ' · ' : ''}${formatDistance(step.remaining)}`;
   }
 
   setDistance(m: number | null) {
@@ -211,3 +248,18 @@ export class HUD {
     }
   }
 }
+
+/** Direction arrows (white, 40x40): straight, bears, turns, sharp turns, U-turn and the finish. */
+const turnPath = (deg: number) =>
+  `<svg viewBox="-20 -20 40 40" width="40" height="40"><path d="M0 17 V2 ${deg === 0 ? 'V-14' : `Q0 -6 ${(Math.sin((deg * Math.PI) / 180) * 13).toFixed(1)} ${(-Math.cos((deg * Math.PI) / 180) * 13 - 2).toFixed(1)}`}" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/><path d="M0 -9 L-7 -2 M0 -9 L7 -2" transform="${deg === 0 ? 'translate(0,-6)' : `translate(${(Math.sin((deg * Math.PI) / 180) * 13).toFixed(1)},${(-Math.cos((deg * Math.PI) / 180) * 13 - 2).toFixed(1)}) rotate(${deg}) translate(0,9)`}" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const NAV_ICON: Record<NavStep['arrow'], string> = {
+  straight: turnPath(0),
+  'slight-left': turnPath(-45),
+  left: turnPath(-90),
+  'sharp-left': turnPath(-135),
+  'slight-right': turnPath(45),
+  right: turnPath(90),
+  'sharp-right': turnPath(135),
+  uturn: '<svg viewBox="-20 -20 40 40" width="40" height="40"><path d="M6 17 V-4 A7 7 0 0 0 -8 -4 V8" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/><path d="M-15 1 L-8 8 L-1 1" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  arrive: '<svg viewBox="-20 -20 40 40" width="40" height="40"><path d="M0 18 C-3 8 -12 2 -12 -6 A12 12 0 0 1 12 -6 C12 2 3 8 0 18 Z" fill="#e0408a" stroke="#fff" stroke-width="3"/><circle cx="0" cy="-6" r="4.5" fill="#fff"/></svg>',
+};
