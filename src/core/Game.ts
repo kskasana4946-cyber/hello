@@ -1820,9 +1820,11 @@ export class Game implements StoryHost {
         this.particles.emit('dust', rear, Math.abs(car.speed) > 15 ? 2 : 1, 1.2, this._fx2.set(-fwd.x * 2, 0.6, -fwd.z * 2), 0.8);
       }
       if (car.health < 25) {
-        const hood = this._fx2.copy(car.position).addScaledVector(fwd, 1.4);
-        hood.y += 0.7;
-        this.particles.emit('smoke', hood, 1, 1.2, this._fx.set(0, 1.5, 0), 0.4);
+        // Out of the bonnet gaps: wisps at first, a thick dark column once it is nearly dead.
+        const hood = this._fx2.copy(car.position).addScaledVector(fwd, 1.3);
+        hood.y += 0.55;
+        const n = car.health < 8 ? 2 : 1;
+        this.particles.emit('engine', hood, n, 1.0, this._fx.set(-v.x * 0.15, 1.2, -v.z * 0.15), 0.35);
       }
     }
   }

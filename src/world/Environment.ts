@@ -8,8 +8,8 @@ import { worldUniforms, type CityHandles } from './CityBuilder';
 export type Weather = 'clear' | 'cloudy' | 'rain' | 'fog';
 
 const WEATHER_PROFILE: Record<Weather, { cloud: number; rain: number; fog: number }> = {
-  clear: { cloud: 0.22, rain: 0, fog: 0 },
-  cloudy: { cloud: 0.62, rain: 0, fog: 0.15 },
+  clear: { cloud: 0.18, rain: 0, fog: 0 },
+  cloudy: { cloud: 0.58, rain: 0, fog: 0.08 },
   rain: { cloud: 0.92, rain: 1, fog: 0.45 },
   fog: { cloud: 0.5, rain: 0, fog: 1 },
 };
@@ -122,7 +122,7 @@ export class Environment {
    * the year, so even a clear day is a pale, milky blue overhead, beige-grey at the horizon, and
    * far buildings fade out within a kilometre. 0 = clean air, 1 = a bad smog day.
    */
-  smog = 0.7;
+  smog = 0.3;
   /** Fog never extends past the draw distance. */
   maxFogFar = 1350;
   private zenith = new THREE.Color();
@@ -268,7 +268,7 @@ export class Environment {
 
   private pickWeather() {
     const r = Math.random();
-    this.weather = r < 0.45 ? 'clear' : r < 0.7 ? 'cloudy' : r < 0.88 ? 'rain' : 'fog';
+    this.weather = r < 0.6 ? 'clear' : r < 0.8 ? 'cloudy' : r < 0.93 ? 'rain' : 'fog';
   }
 
   // ---- Live reflections -------------------------------------------------------------------
@@ -309,7 +309,7 @@ export class Environment {
     if (level > 0) {
       // Reflections are mostly glossy and blurred, so small faces suffice; one face every few
       // frames keeps the extra cost to a fraction of a normal frame.
-      const size = level === 2 ? 128 : 64;
+      const size = level === 2 ? 256 : 96;
       const rt = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType, generateMipmaps: false });
       const rig = new THREE.CubeCamera(0.5, 260, rt);
       this.probe = { rt, rig, face: 0, frame: 0, every: level === 2 ? 2 : 4, out: null, ready: false, at: new THREE.Vector3(1e9, 0, 0), t: -1e9, hour: -1, wet: -1 };

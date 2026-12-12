@@ -19,7 +19,7 @@ export interface GradeParams {
   fringe: number;
 }
 
-export const DEFAULT_GRADE: GradeParams = { vignette: 0.28, saturation: 0.86, contrast: 1.08, warmth: 0.018, grain: 0.028, fringe: 0.0016 };
+export const DEFAULT_GRADE: GradeParams = { vignette: 0.2, saturation: 1.1, contrast: 1.1, warmth: 0.02, grain: 0.012, fringe: 0.0008 };
 
 const vertexShader = /* glsl */ `
   precision highp float;
@@ -71,9 +71,9 @@ const fragmentShader = /* glsl */ `
     #ifndef GRADE
       gl_FragColor = toOutput(texture2D(tDiffuse, vUv));
     #else
-      // A photographic finish: real street photos of a dusty North Indian town are lower in
-      // saturation than a game's raw colours, with a soft filmic curve, slightly lifted blacks,
-      // warm highlights, cool shadows, a touch of lens fringing toward the edges and fine grain.
+      // A rich, clean finish: vibrance (dull colours gain more than already vivid ones, so skin
+      // and painted signs don't clip), a filmic S-curve with true blacks, warm highlights, cool
+      // shadows, a trace of lens fringing toward the corners and very fine grain.
       vec2 d = vUv - 0.5;
       float r2 = dot(d, d);
       // Lateral chromatic aberration, growing toward the corners.
@@ -82,14 +82,14 @@ const fragmentShader = /* glsl */ `
       c.r = toOutput(texture2D(tDiffuse, vUv + off)).r;
       c.b = toOutput(texture2D(tDiffuse, vUv - off)).b;
       float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-      // Saturated colours lose more than greys (how film and phone cameras render bright paint).
+      // Vibrance: muted colours (sky, foliage, painted walls) lift; vivid ones barely move.
       float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-      c.rgb = mix(vec3(l), c.rgb, saturation - chroma * 0.18);
-      // Soft S-curve around mid grey, slightly lifted, warm blacks.
+      c.rgb = mix(vec3(l), c.rgb, saturation + (1.0 - chroma) * 0.12 - chroma * 0.08);
+      // S-curve around mid grey, with deep (barely lifted) blacks.
       vec3 x = clamp(c.rgb, 0.0, 1.0);
       vec3 s = x * x * (3.0 - 2.0 * x);
-      c.rgb = mix(x, s, contrast - 1.0 + 0.25);
-      c.rgb = c.rgb * 0.965 + vec3(0.022, 0.018, 0.012);
+      c.rgb = mix(x, s, contrast - 1.0 + 0.22);
+      c.rgb = c.rgb * 0.992 + vec3(0.005, 0.004, 0.003);
       // Split toning: cool shadows, warm highlights.
       float lt = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
       c.rgb += mix(vec3(-0.006, 0.0, 0.012), vec3(warmth, warmth * 0.45, -warmth * 0.8), smoothstep(0.2, 0.8, lt));

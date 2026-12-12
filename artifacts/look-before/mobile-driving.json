@@ -1,0 +1,94 @@
+{
+  "url": "http://localhost:5173/?qa=1",
+  "mode": "mobile",
+  "state": "driving",
+  "requestedState": "driving",
+  "appliedState": "driving",
+  "runId": "look-before",
+  "seed": null,
+  "screenshotPath": "artifacts/look-before/mobile-driving.png",
+  "gpu": {
+    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "vendor": "Google Inc. (Google)",
+    "softwareRendered": true
+  },
+  "result": {
+    "ok": true,
+    "reason": "nonblank",
+    "rect": {
+      "x": 0,
+      "y": 0,
+      "width": 390,
+      "height": 664
+    },
+    "drawingBuffer": {
+      "width": 780,
+      "height": 1328
+    },
+    "alphaPixels": 4111,
+    "variance": 252,
+    "colorBuckets": 315,
+    "metrics": {
+      "colorBuckets": 463,
+      "colorEntropyBits": 6.39,
+      "edgeDensity": 0.397,
+      "luminance": {
+        "mean": 70.9,
+        "p5": 16.8,
+        "p95": 175.1,
+        "contrast": 158.3
+      },
+      "dominantColorShare": 0.075,
+      "nonBackgroundShare": 0.925
+    },
+    "renderBudget": {
+      "tier": "mobile",
+      "note": "starting-point budget; adjust per game and document overrides",
+      "rows": [
+        {
+          "metric": "calls",
+          "actual": 379,
+          "limit": 150,
+          "ok": false
+        },
+        {
+          "metric": "triangles",
+          "actual": 2799315,
+          "limit": 300000,
+          "ok": false
+        },
+        {
+          "metric": "geometries",
+          "actual": 148,
+          "limit": 200,
+          "ok": true
+        },
+        {
+          "metric": "textures",
+          "actual": 102,
+          "limit": 40,
+          "ok": false
+        }
+      ],
+      "withinBudget": false
+    },
+    "diagnostics": {
+      "renderer": {
+        "calls": 379,
+        "triangles": 2799315,
+        "geometries": 148,
+        "textures": 102
+      },
+      "fps": 0.5,
+      "simMs": 11.58,
+      "renderMs": 160.26,
+      "pixelRatio": 2,
+      "preset": "high",
+      "state": "playing"
+    }
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "consoleErrorCount": 0,
+  "pageErrorCount": 0
+}

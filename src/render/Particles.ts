@@ -6,7 +6,7 @@ import { uploadRange } from './instanceUpload';
  * blended pool for smoke and dust. Particles are camera-facing points with per-particle colour,
  * size, alpha and age; nothing is allocated after start-up.
  */
-export type ParticleKind = 'spark' | 'smoke' | 'dust' | 'debris';
+export type ParticleKind = 'spark' | 'smoke' | 'dust' | 'debris' | 'engine';
 
 interface Spec {
   life: [number, number];
@@ -22,6 +22,8 @@ const SPECS: Record<ParticleKind, Spec> = {
   spark: { life: [0.25, 0.6], size: [0.09, 0.03], color: new THREE.Color(1.6, 1.1, 0.45), color2: new THREE.Color(1.0, 0.35, 0.08), gravity: -9.8, drag: 0.8, alpha: 1 },
   smoke: { life: [1.2, 2.4], size: [0.6, 2.6], color: new THREE.Color(0.78, 0.78, 0.8), color2: new THREE.Color(0.6, 0.6, 0.63), gravity: 0.6, drag: 1.6, alpha: 0.42 },
   dust: { life: [0.9, 1.8], size: [0.5, 2.2], color: new THREE.Color(0.72, 0.62, 0.47), color2: new THREE.Color(0.66, 0.58, 0.46), gravity: 0.15, drag: 2.2, alpha: 0.4 },
+  // A wrecked engine: dark, oily smoke that billows up and greys as it thins out.
+  engine: { life: [1.6, 3.2], size: [0.45, 2.6], color: new THREE.Color(0.07, 0.068, 0.066), color2: new THREE.Color(0.26, 0.255, 0.25), gravity: 1.1, drag: 1.3, alpha: 0.62 },
   debris: { life: [0.6, 1.2], size: [0.07, 0.07], color: new THREE.Color(0.25, 0.25, 0.27), color2: new THREE.Color(0.2, 0.2, 0.2), gravity: -9.8, drag: 0.3, alpha: 1 },
 };
 
@@ -29,8 +31,10 @@ const VERT = /* glsl */ `
 attribute float aSize;
 attribute float aAlpha;
 attribute vec3 aColor;
+attribute float aSeed;
 varying float vAlpha;
 varying vec3 vColor;
+varying float vSeed;
 uniform float uScale;
 #include <fog_pars_vertex>
 void main() {
@@ -39,20 +43,35 @@ void main() {
   gl_PointSize = aSize * uScale / max(0.1, -mvPosition.z);
   vAlpha = aAlpha;
   vColor = aColor;
+  vSeed = aSeed;
   #include <fog_vertex>
 }`;
 
 const FRAG = /* glsl */ `
 varying float vAlpha;
 varying vec3 vColor;
+varying float vSeed;
 uniform float uSoft;
 #include <fog_pars_fragment>
+float pn(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  vec2 k = vec2(127.1, 311.7);
+  float a = fract(sin(dot(i, k)) * 43758.5), b = fract(sin(dot(i + vec2(1, 0), k)) * 43758.5);
+  float c = fract(sin(dot(i + vec2(0, 1), k)) * 43758.5), d = fract(sin(dot(i + vec2(1, 1), k)) * 43758.5);
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 void main() {
   vec2 c = gl_PointCoord * 2.0 - 1.0;
-  float d = dot(c, c);
+  // Each puff turned its own way, with a cauliflower edge and a lit top (soft pool only).
+  float r = vSeed * 6.2832;
+  vec2 q = mat2(cos(r), -sin(r), sin(r), cos(r)) * c;
+  float n = pn(q * 2.6 + vSeed * 17.0) * 0.6 + pn(q * 5.3 - vSeed * 9.0) * 0.4;
+  float d = dot(c, c) * mix(1.0, 0.72 + n * 0.55, uSoft);
   if (d > 1.0) discard;
-  float a = vAlpha * mix(1.0 - d, pow(1.0 - d, 1.6) * (0.75 + 0.25 * sin(c.x * 5.0 + c.y * 3.0)), uSoft);
-  gl_FragColor = vec4(vColor, a);
+  float a = vAlpha * mix(1.0 - d, pow(1.0 - d, 1.4) * (0.7 + 0.45 * n), uSoft);
+  vec3 col = vColor * mix(1.0, 0.82 + 0.3 * (0.5 - c.y * 0.5) + 0.12 * n, uSoft);
+  gl_FragColor = vec4(col, a);
   #include <fog_fragment>
 }`;
 
@@ -63,6 +82,7 @@ class Pool {
   private col: Float32Array;
   private size: Float32Array;
   private alpha: Float32Array;
+  private seed: Float32Array;
   private age: Float32Array;
   private life: Float32Array;
   private kind: (ParticleKind | null)[];
@@ -76,6 +96,7 @@ class Pool {
     this.col = new Float32Array(capacity * 3);
     this.size = new Float32Array(capacity);
     this.alpha = new Float32Array(capacity);
+    this.seed = new Float32Array(capacity);
     this.age = new Float32Array(capacity);
     this.life = new Float32Array(capacity);
     this.kind = new Array(capacity).fill(null);
@@ -83,6 +104,7 @@ class Pool {
     g.setAttribute('aColor', new THREE.BufferAttribute(this.col, 3).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('aAlpha', new THREE.BufferAttribute(this.alpha, 1).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('aSeed', new THREE.BufferAttribute(this.seed, 1).setUsage(THREE.DynamicDrawUsage));
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
     const mat = new THREE.ShaderMaterial({
       vertexShader: VERT,
@@ -112,6 +134,7 @@ class Pool {
     this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
     this.vel[i * 3] = vx; this.vel[i * 3 + 1] = vy; this.vel[i * 3 + 2] = vz;
     this.age[i] = 0;
+    this.seed[i] = Math.random();
     this.life[i] = s.life[0] + Math.random() * (s.life[1] - s.life[0]);
   }
 
@@ -152,7 +175,7 @@ class Pool {
     // Only the slots that changed (live particles, and the ones that just ended) go to the GPU.
     const g = this.points.geometry;
     const a = g.attributes as Record<string, THREE.BufferAttribute>;
-    uploadRange(lo, hi - lo + 1, a.position, a.aColor, a.aSize, a.aAlpha);
+    uploadRange(lo, hi - lo + 1, a.position, a.aColor, a.aSize, a.aAlpha, a.aSeed);
   }
 }
 

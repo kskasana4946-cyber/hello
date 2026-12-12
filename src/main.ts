@@ -11,6 +11,36 @@ function progress(msg: string, f: number) {
   barEl.style.width = `${Math.round(f * 100)}%`;
 }
 
+/**
+ * QA hooks (?qa=1 or the dev server only). The threejs-qa-release canvas inspector's contract:
+ * named scenes (`setState` resolves once the scene has settled), a screenshot freeze, and renderer
+ * diagnostics. They exist from the first moment, since the city takes a while to load.
+ */
+const QA = new URLSearchParams(location.search).has('qa') || import.meta.env.DEV;
+let resolveGame: (g: Game) => void = () => {};
+const gameReady = new Promise<Game>((res) => { resolveGame = res; });
+if (QA) {
+  const w = window as unknown as Record<string, unknown>;
+  const frames = (n: number) => new Promise<void>((res) => {
+    const tick = () => (--n <= 0 ? res() : requestAnimationFrame(tick));
+    requestAnimationFrame(tick);
+  });
+  w.__THREE_GAME_TEST_HOOKS__ = {
+    async setState(name: string) {
+      const game = await gameReady;
+      const ack = game.debugScene(name);
+      // Let the world run a little: traffic and people stream in, the reflection probe shoots all
+      // six faces, shadows and the auto exposure settle.
+      await frames(14);
+      return ack;
+    },
+    async setPausedForScreenshot(paused: boolean) {
+      (await gameReady).qaFrozen = paused;
+    },
+  };
+  Object.defineProperty(w, '__THREE_GAME_DIAGNOSTICS__', { get: () => (w.__harborVale as Game | undefined)?.debugDiagnostics() ?? null, configurable: true });
+}
+
 async function boot() {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   const ui = document.getElementById('ui-root')!;
@@ -19,17 +49,10 @@ async function boot() {
     bootEl.classList.add('done');
     setTimeout(() => bootEl.remove(), 600);
     game.start();
-    if (new URLSearchParams(location.search).has('qa') || import.meta.env.DEV) {
+    if (QA) {
       (window as unknown as { __harborVale: Game; __THREE: typeof THREE }).__harborVale = game;
       (window as unknown as { __THREE: typeof THREE }).__THREE = THREE; // for QA profiling scripts
-      // The threejs-qa-release canvas inspector's contract: named scenes, a screenshot freeze, and
-      // renderer diagnostics.
-      const w = window as unknown as Record<string, unknown>;
-      w.__THREE_GAME_TEST_HOOKS__ = {
-        setState: (name: string) => game.debugScene(name),
-        setPausedForScreenshot: (paused: boolean) => { game.qaFrozen = paused; },
-      };
-      Object.defineProperty(w, '__THREE_GAME_DIAGNOSTICS__', { get: () => game.debugDiagnostics(), configurable: true });
+      resolveGame(game);
     }
   } catch (err) {
     console.error(err);

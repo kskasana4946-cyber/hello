@@ -1,0 +1,94 @@
+{
+  "url": "http://localhost:5173/?qa=1",
+  "mode": "desktop",
+  "state": "night",
+  "requestedState": "night",
+  "appliedState": "night",
+  "runId": "look-before",
+  "seed": null,
+  "screenshotPath": "artifacts/look-before/desktop-night.png",
+  "gpu": {
+    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "vendor": "Google Inc. (Google)",
+    "softwareRendered": true
+  },
+  "result": {
+    "ok": true,
+    "reason": "nonblank",
+    "rect": {
+      "x": 0,
+      "y": 0,
+      "width": 1280,
+      "height": 720
+    },
+    "drawingBuffer": {
+      "width": 1280,
+      "height": 720
+    },
+    "alphaPixels": 4096,
+    "variance": 252,
+    "colorBuckets": 196,
+    "metrics": {
+      "colorBuckets": 293,
+      "colorEntropyBits": 4.79,
+      "edgeDensity": 0.198,
+      "luminance": {
+        "mean": 35.6,
+        "p5": 7.1,
+        "p95": 164.1,
+        "contrast": 157.1
+      },
+      "dominantColorShare": 0.149,
+      "nonBackgroundShare": 0.851
+    },
+    "renderBudget": {
+      "tier": "desktop",
+      "note": "starting-point budget; adjust per game and document overrides",
+      "rows": [
+        {
+          "metric": "calls",
+          "actual": 1119,
+          "limit": 300,
+          "ok": false
+        },
+        {
+          "metric": "triangles",
+          "actual": 7375318,
+          "limit": 750000,
+          "ok": false
+        },
+        {
+          "metric": "geometries",
+          "actual": 192,
+          "limit": 300,
+          "ok": true
+        },
+        {
+          "metric": "textures",
+          "actual": 111,
+          "limit": 60,
+          "ok": false
+        }
+      ],
+      "withinBudget": false
+    },
+    "diagnostics": {
+      "renderer": {
+        "calls": 1119,
+        "triangles": 7375318,
+        "geometries": 192,
+        "textures": 111
+      },
+      "fps": 0.3,
+      "simMs": 13.38,
+      "renderMs": 189.05,
+      "pixelRatio": 1,
+      "preset": "ultra",
+      "state": "playing"
+    }
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "consoleErrorCount": 0,
+  "pageErrorCount": 0
+}
