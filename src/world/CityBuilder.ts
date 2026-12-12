@@ -14,7 +14,7 @@ import { makeGrassTexture, makeKerbTexture, makeRoadTexture, makeSignTexture, ty
 import { buildAirstrip } from './Airstrip';
 import { inAirfield } from './AirstripLayout';
 import { buildPlotWalls } from './PlotWalls';
-import { clearFootprints } from './footprints';
+import { addFootprint, clearFootprints } from './footprints';
 
 /** How many street lamps reflect in the wet roads at once. */
 export const LAMP_REFL = 12;
@@ -1119,9 +1119,15 @@ function buildBuildings(scene: THREE.Scene, physics: Physics) {
     let c = chunks.get(key);
     if (!c) chunks.set(key, (c = newChunk()));
     addBuildingGeometry(c, b, color, r * 97.3, details);
-    // Collider: the oriented bounding box.
+    // Collider: the oriented bounding box when the footprint (nearly) fills it, else the real
+    // outline. A box round an L-shaped or courtyard block covers the road beside it, and cars hit
+    // nothing visible there.
     const base = terrainHeight(b.obb.x, b.obb.z) - 0.3;
-    physics.addStaticBox(b.obb.x, base + (b.height + 0.3) / 2, b.obb.z, Math.max(0.3, b.obb.w / 2), (b.height + 0.3) / 2, Math.max(0.3, b.obb.d / 2), -b.obb.angle);
+    if (footprintFill(b) > 0.92 || !physics.addStaticPolygon(b.pts, base, base + b.height + 0.3)) {
+      physics.addStaticBox(b.obb.x, base + (b.height + 0.3) / 2, b.obb.z, Math.max(0.3, b.obb.w / 2), (b.height + 0.3) / 2, Math.max(0.3, b.obb.d / 2), -b.obb.angle);
+    } else {
+      addFootprint(b.obb.x, b.obb.z, Math.max(0.3, b.obb.w / 2), Math.max(0.3, b.obb.d / 2), -b.obb.angle);
+    }
     // Rooftop details: black water tanks and stair cabins.
     if (b.kind !== 'shed' && b.obb.w > 4 && b.obb.d > 4) {
       const top = base + b.height + 0.3;
@@ -2034,4 +2040,12 @@ export function buildCity(scene: THREE.Scene, physics: Physics) {
     roadMaterials, lampMaterial: lights.lampMat, lampPools: lights.pool, lighthouseBeam: new THREE.Object3D(), street, airfield,
     updateLampReflections: lampReflector(lights.heads),
   };
+}
+
+/** How much of its bounding box a building's footprint covers (1 for a rectangle). */
+function footprintFill(b: Building) {
+  const p = b.pts;
+  let a = 0;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) a += (p[j].x + p[i].x) * (p[j].z - p[i].z);
+  return Math.abs(a / 2) / Math.max(0.01, b.obb.w * b.obb.d);
 }

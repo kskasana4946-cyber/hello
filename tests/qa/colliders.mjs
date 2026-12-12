@@ -5,7 +5,8 @@
  * invisible to it, and it shows the player a clear lane right where their car stops dead ("crashing
  * into air"). This walks every static body in the physics world (sub-shapes of the tree-trunk
  * compounds too), keeps those standing at street level whose centre is inside a carriageway, and
- * fails if there are any. Each offender is also ray-tested against every mesh (culling ignored), to
+ * fails if there are any; and samples the road beside irregular buildings (inside the building's
+ * bounding box, outside its walls), which must be clear. Each offender is also ray-tested against every mesh (culling ignored), to
  * tell a misplaced prop from a collider with nothing drawn at all.
  *
  *   npm run dev              (in another terminal)
@@ -63,6 +64,8 @@ try {
       const gy = CL.terrainHeight(cx, cz);
       if (s.y1 < gy + 0.25 || s.y0 > gy + 2.2 || w > 40 || d > 40) return; // flush, overhead, or terrain
       if (!CL.onRoad(cx, cz, -INSIDE)) return;
+      // A piece of a building whose mapped outline overlaps the lane: a wall you can see, not air.
+      if (CL.insideBuilding(cx, cz, 0)) return;
       let road = null;
       for (const r of CL.roadsNear(cx, cz, 12)) {
         const dx = r.b.x - r.a.x, dz = r.b.z - r.a.z, L2 = dx * dx + dz * dz || 1;
@@ -116,6 +119,58 @@ try {
   check(`no static collider stands in a carriageway (centre ${INSIDE} m or more inside the kerb)`, res.found.length === 0, `${res.found.length} found`);
   const phantom = res.found.filter((f) => !f.drawn);
   check('no collider without anything drawn in it', phantom.length === 0, `${phantom.length} found`);
+  // Irregular buildings (L-shapes, courtyards, odd OSM outlines): the road beside one, inside its
+  // bounding box but outside its walls, must be clear. A box collider round the whole block made
+  // cars stop dead there on an empty road.
+  const gaps = await page.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').map((e) => e.name).filter((n) => /\/CityLayout\.ts/.test(n)).sort().pop();
+    const CL = await import(url ?? '/src/world/CityLayout.ts');
+    const G = window.__harborVale, ph = G.physics, T = window.__THREE;
+    const down = new T.Vector3(0, -1, 0), o = new T.Vector3();
+    const edgeDist = (pts, x, z) => {
+      let m = Infinity;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[j], b = pts[i], dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz || 1;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / L2));
+        m = Math.min(m, Math.hypot(x - a.x - dx * t, z - a.z - dz * t));
+      }
+      return m;
+    };
+    const inPoly = (pts, x, z) => {
+      let c = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[i], b = pts[j];
+        if ((a.z > z) !== (b.z > z) && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) c = !c;
+      }
+      return c;
+    };
+    let buildings = 0, samples = 0;
+    const blocked = [];
+    for (const b of CL.BUILDINGS) {
+      if (b.cleared || b.generated) continue;
+      const { x, z, w, d, angle } = b.obb;
+      if (w * d < 60) continue;
+      buildings++;
+      const ca = Math.cos(angle), sa = Math.sin(angle);
+      const step = Math.max(2, Math.sqrt(w * d) / 12);
+      for (let u = -w / 2 + 0.5; u < w / 2; u += step) {
+        for (let v = -d / 2 + 0.5; v < d / 2; v += step) {
+          const px = x + ca * u - sa * v, pz = z + sa * u + ca * v;
+          if (inPoly(b.pts, px, pz) || edgeDist(b.pts, px, pz) < 1 || !CL.onRoad(px, pz, -0.5) || CL.insideBuilding(px, pz, 0)) continue;
+          samples++;
+          const gy = CL.terrainHeight(px, pz);
+          o.set(px, gy + 1.6, pz);
+          const hit = ph.raycast(o, down, 1.2, true);
+          if (hit) blocked.push({ x: +px.toFixed(1), z: +pz.toFixed(1), building: [+x.toFixed(1), +z.toFixed(1)], hitAt: +hit.distance.toFixed(2) });
+        }
+      }
+    }
+    return { buildings, samples, blocked };
+  });
+  console.log(`   ${gaps.buildings} buildings, ${gaps.samples} road points inside a building's box but outside its walls`);
+  for (const f of gaps.blocked.slice(0, 10)) console.log(`   blocked: ${JSON.stringify(f)}`);
+  check('the gap check sampled road beside irregular buildings', gaps.samples > 50, `${gaps.samples} points`);
+  check('no invisible building collider over the road beside a building', gaps.blocked.length === 0, `${gaps.blocked.length} blocked`);
   check('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
 } catch (err) {
   console.error(err);

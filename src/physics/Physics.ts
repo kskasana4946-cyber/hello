@@ -1,6 +1,7 @@
 import initJolt from 'jolt-physics';
 import * as THREE from 'three';
 import { addFootprint } from '../world/footprints';
+import { convexPieces } from './convexPieces';
 
 export type JoltModule = Awaited<ReturnType<typeof initJolt>>;
 type J = JoltModule;
@@ -185,6 +186,57 @@ export class Physics {
     this.bi.AddBody(body.GetID(), J.EActivation_DontActivate);
     J.destroy(settings);
     return body;
+  }
+
+  /**
+   * A static prism following a footprint polygon from `y0` to `y1`: split into convex pieces, one
+   * convex hull each, in one static compound body. A box around an L-, U- or courtyard-shaped
+   * building claims the empty ground (often a road) inside its bounding box; this does not.
+   * Returns false when the outline cannot be split (self-crossing), so the caller can fall back.
+   */
+  addStaticPolygon(poly: { x: number; z: number }[], y0: number, y1: number, friction = 0.8): boolean {
+    const J = this.J;
+    const pieces = convexPieces(poly, 0.2);
+    if (!pieces.length) return false;
+    let cx = 0, cz = 0, n = 0;
+    for (const pc of pieces) for (const p of pc) { cx += p.x; cz += p.z; n++; }
+    cx /= n; cz /= n;
+    const cy = (y0 + y1) / 2, hy = (y1 - y0) / 2;
+    const compound = new J.StaticCompoundShapeSettings();
+    const ident = this.tmpQuat;
+    ident.Set(0, 0, 0, 1);
+    const hulls: InstanceType<JoltModule['ConvexHullShapeSettings']>[] = [];
+    let added = 0;
+    for (const pc of pieces) {
+      const hs = new J.ConvexHullShapeSettings();
+      hs.mMaxConvexRadius = 0.02;
+      for (const p of pc) {
+        hs.mPoints.push_back(this.vec(p.x - cx, -hy, p.z - cz));
+        hs.mPoints.push_back(this.vec(p.x - cx, hy, p.z - cz));
+      }
+      hulls.push(hs);
+      const res = hs.Create();
+      if (res.HasError()) continue;
+      compound.AddShapeShape(this.vec(0, 0, 0), ident, res.Get(), 0);
+      added++;
+    }
+    let ok = false;
+    if (added) {
+      const res = compound.Create();
+      if (!res.HasError()) {
+        ident.Set(0, 0, 0, 1);
+        const bcs = new J.BodyCreationSettings(res.Get(), this.rvec(cx, cy, cz), ident, J.EMotionType_Static, LAYER_NON_MOVING);
+        bcs.mFriction = friction;
+        const body = this.bi.CreateBody(bcs);
+        this.bi.AddBody(body.GetID(), J.EActivation_DontActivate);
+        J.destroy(bcs);
+        ok = true;
+      }
+    }
+    // The compound body holds its own references to the hulls.
+    J.destroy(compound);
+    for (const hs of hulls) J.destroy(hs);
+    return ok;
   }
 
   /**

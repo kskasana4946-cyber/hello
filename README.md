@@ -235,7 +235,8 @@ npm run qa:ch3             # plays Chapter 3 through the real front doors of fou
 npm run qa:flight          # the planes on the apron, boarding one, the take-off roll down the runway
 npm run qa:crash           # vehicle masses, a car hitting a bike, a bike against a parked car, riders thrown
 npm run qa:resilience      # WebGL context lost and restored, zero-size window, quitting from indoors
-npm run qa:colliders       # no pole, post or wall stands in a road lane (cars stopping dead on "empty" road)
+npm run qa:colliders       # no pole, post or wall in a road lane, and the road beside L-shaped or
+                           # courtyard buildings is clear (cars stopping dead on "empty" road)
 ```
 
 Playwright is a dev dependency, so `npm install` brings it; on a fresh machine also run
@@ -265,7 +266,9 @@ The story, characters, code and procedural art are original.
   interpolated between steps, so handling and crashes are identical at 30, 60 or 144 fps. Wheeled
   vehicles with suspension, differentials and anti-roll bars, a character controller, ragdolls,
   loose props (cones), and static colliders for buildings, poles and every tree trunk (trunks are
-  grouped into one static compound body per 200 m cell to keep the broad phase small).
+  grouped into one static compound body per 200 m cell to keep the broad phase small). A building
+  that fills its bounding box gets a box; an L-, U- or courtyard-shaped one gets its real outline,
+  split into convex pieces (one compound body), so the street beside it is not a hidden wall.
 - **Rendering:** three.js with PBR materials and **live reflections**: a cube-map probe over the
   player renders the real city one face per frame (every few frames on Low), is pre-filtered with
   PMREM and becomes the scene environment, so car paint, window glass, puddles and water reflect the
