@@ -22,6 +22,14 @@ async function boot() {
     if (new URLSearchParams(location.search).has('qa') || import.meta.env.DEV) {
       (window as unknown as { __harborVale: Game; __THREE: typeof THREE }).__harborVale = game;
       (window as unknown as { __THREE: typeof THREE }).__THREE = THREE; // for QA profiling scripts
+      // The threejs-qa-release canvas inspector's contract: named scenes, a screenshot freeze, and
+      // renderer diagnostics.
+      const w = window as unknown as Record<string, unknown>;
+      w.__THREE_GAME_TEST_HOOKS__ = {
+        setState: (name: string) => game.debugScene(name),
+        setPausedForScreenshot: (paused: boolean) => { game.qaFrozen = paused; },
+      };
+      Object.defineProperty(w, '__THREE_GAME_DIAGNOSTICS__', { get: () => game.debugDiagnostics(), configurable: true });
     }
   } catch (err) {
     console.error(err);

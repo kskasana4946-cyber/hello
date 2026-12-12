@@ -1238,6 +1238,7 @@ export class Game implements StoryHost {
       const now = performance.now();
       // No context, no frames: the world waits (rather than running on unseen) until it is back.
       if (this.contextLost) { this.lastTime = now; return; }
+      if (this.qaFrozen) { this.lastTime = now; this.frozenFrame(); return; }
       if (this.graphics.throttle(now)) return;
       const raw = (now - this.lastTime) / 1000;
       const dt = Math.min(0.05, raw);
@@ -1246,6 +1247,121 @@ export class Game implements StoryHost {
       this.frame(dt);
     };
     requestAnimationFrame(loop);
+  }
+
+  /** QA (canvas inspector): the world is held still, but frames keep being drawn. */
+  qaFrozen = false;
+
+  private frozenFrame() {
+    this.renderer.info.reset();
+    this.graphics.render();
+    this.frameCalls = this.renderer.info.render.calls;
+    this.frameTriangles = this.renderer.info.render.triangles;
+  }
+
+  /**
+   * QA: a named, repeatable scene for screenshots (the skills' canvas inspector drives this through
+   * window.__THREE_GAME_TEST_HOOKS__, see main.ts). Story stopped, clear weather.
+   *  - street:  on foot in the market at mid-morning (crowds, shops, traffic)
+   *  - driving: in the courier car on the market road, late afternoon
+   *  - night:   the same at 21:00 (street lights, headlights, lamp pools)
+   */
+  debugScene(name: string) {
+    if (name !== 'street' && name !== 'driving' && name !== 'night') throw new Error(`unknown state "${name}"`);
+    if (this.state !== 'playing') { this.menus.hide(); this.newGame(); }
+    this.runner.stop();
+    this.dialogue.cancel();
+    this.hud.setObjective(null);
+    this.hud.setHint(null);
+    this.env.setWeather('clear');
+    this.env.setHour(name === 'street' ? 10 : name === 'driving' ? 16.5 : 21);
+    const l = LOCATIONS.market;
+    if (name === 'street') {
+      if (this.driving) this.exitVehicle(true);
+      this.debugTeleport(l.x, l.z, l.heading ?? 0);
+    } else {
+      this.ensureCar('courier', 'courier', l.carX!, l.carZ!, l.heading ?? 0);
+      const m = this.storyCars.get('courier')!;
+      if (this.driving !== m) {
+        if (this.driving) this.exitVehicle(true);
+        this.enterVehicle(m);
+      }
+      this.debugTeleport(l.carX!, l.carZ!, l.heading ?? 0);
+    }
+    return { state: name };
+  }
+
+  /** QA: a driver for the player's own car (see debugAutopilot). */
+  private qaAutopilot: Driver | null = null;
+  /** QA: every hard hit the player's car took, with what was around it (see debugAutopilot). */
+  qaImpacts: Record<string, unknown>[] | null = null;
+
+  /**
+   * QA: drive the player's car along the roads to (x, z) at `cruise` m/s, recording each impact
+   * over 3 m/s with every body near the car. Wanders on once there. Null (x) stops it.
+   */
+  debugAutopilot(x: number | null, z = 0, cruise = 14) {
+    const car = this.driving?.car;
+    if (x === null || !(car instanceof Car)) { this.qaAutopilot = null; return false; }
+    this.qaAutopilot = new Driver(car, this.vehicles.graph, 'route');
+    this.qaAutopilot.startRoute(x, z, cruise);
+    this.qaImpacts ??= [];
+    return true;
+  }
+
+  private qaRecordImpact(car: Car) {
+    const ph = this.physics, J = ph.J;
+    const p = car.position;
+    const v = car.body.GetLinearVelocity();
+    const after = { x: v.GetX(), y: v.GetY(), z: v.GetZ() };
+    const before = car.velocityBefore;
+    const near: Record<string, unknown>[] = [];
+    const ids = new J.BodyIDVector();
+    ph.system.GetBodies(ids);
+    const lock = ph.system.GetBodyLockInterfaceNoLock();
+    const own = car.body.GetID().GetIndexAndSequenceNumber();
+    for (let i = 0; i < ids.size(); i++) {
+      const b = lock.TryGetBody(ids.at(i));
+      if (!J.getPointer(b) || b.GetID().GetIndexAndSequenceNumber() === own) continue;
+      const bb = b.GetWorldSpaceBounds();
+      const x0 = bb.mMin.GetX(), y0 = bb.mMin.GetY(), z0 = bb.mMin.GetZ();
+      const x1 = bb.mMax.GetX(), y1 = bb.mMax.GetY(), z1 = bb.mMax.GetZ();
+      if (x1 - x0 > 300 || z1 - z0 > 300) continue; // the ground, the world bounds
+      const dx = Math.max(x0 - p.x, 0, p.x - x1), dz = Math.max(z0 - p.z, 0, p.z - z1);
+      if (Math.hypot(dx, dz) > 3.5) continue;
+      const mt = b.GetMotionType();
+      const lv = b.GetLinearVelocity();
+      near.push({
+        id: b.GetID().GetIndexAndSequenceNumber() & 0x7fffff,
+        type: mt === J.EMotionType_Static ? 'static' : mt === J.EMotionType_Kinematic ? 'kinematic' : 'dynamic',
+        layer: b.GetObjectLayer(), sensor: b.IsSensor(), tag: b.GetUserData(), vehicle: !!ph.vehicleInfo(b),
+        gap: +Math.hypot(dx, dz).toFixed(2), size: [x1 - x0, y1 - y0, z1 - z0].map((n) => +n.toFixed(2)), y0: +y0.toFixed(2),
+        v: [lv.GetX(), lv.GetY(), lv.GetZ()].map((n) => +n.toFixed(1)),
+      });
+    }
+    J.destroy(ids);
+    const peds = this.peds.peds.filter((q) => q.position.distanceTo(p) < 5).map((q) => ({ state: q.state, full: !!q.full, d: +q.position.distanceTo(p).toFixed(2), body: !!q.body3 }));
+    const flows = this.flow.flows.filter((f) => f.pos.distanceTo(p) < 8).map((f) => ({ kind: f.kind, d: +f.pos.distanceTo(p).toFixed(2), body: !!f.body }));
+    this.qaImpacts!.push({
+      t: +this.sessionTime.toFixed(2), impact: +car.impact.toFixed(2), health: Math.round(car.health),
+      pos: [p.x, p.y, p.z].map((n) => +n.toFixed(2)), heading: +car.heading.toFixed(2),
+      before: [before.x, before.y, before.z].map((n) => +n.toFixed(2)), after: [after.x, after.y, after.z].map((n) => +n.toFixed(2)),
+      upY: +car.upY.toFixed(2), near, peds, flows,
+    });
+  }
+
+  /** QA: what the renderer and physics did last frame (the canvas inspector's diagnostics). */
+  debugDiagnostics() {
+    const mem = this.renderer.info.memory;
+    return {
+      renderer: { calls: this.frameCalls, triangles: this.frameTriangles, geometries: mem.geometries, textures: mem.textures },
+      fps: Math.round(this.fps * 10) / 10,
+      simMs: Math.round(this.simMs * 100) / 100,
+      renderMs: Math.round(this.renderMs * 100) / 100,
+      pixelRatio: this.renderer.getPixelRatio(),
+      preset: this.graphics.settings.preset,
+      state: this.state,
+    };
   }
 
   frame(dt: number) {
@@ -1399,6 +1515,9 @@ export class Game implements StoryHost {
     if (!this.driving) obstacleList.push(this.player);
     // (Each driver skips its own car in the list.)
     for (const m of this.vehicles.cars) if (m.driver) m.driver.update(dt, obstacleList);
+    // QA autopilot: drives the player's own car, blind (an empty obstacle list), like a player who
+    // trusts that a clear-looking road is clear.
+    if (this.qaAutopilot && this.driving?.car === this.qaAutopilot.car) this.qaAutopilot.update(dt, []);
 
     // Fixed-step physics: vehicles, cones and debris advance in exact 1/60 s steps (the same
     // handling, suspension and crash response at any frame rate); visuals interpolate between
@@ -1525,6 +1644,7 @@ export class Game implements StoryHost {
     const mine = this.driving?.car;
     this.crashes.resolve(mine instanceof Car ? mine : null);
     for (const m of this.vehicles.cars) m.car.postPhysics(PHYSICS_STEP);
+    if (this.qaImpacts && mine instanceof Car && mine.impact > 3) this.qaRecordImpact(mine);
     this.handleImpacts();
     if (this.crashes.ridersThrownByPlayer) this.wanted.add(25, 'Knocked a rider off', 'rider', 4);
   }

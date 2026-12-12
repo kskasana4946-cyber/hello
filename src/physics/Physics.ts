@@ -313,6 +313,12 @@ export class Physics {
 
   // ---- Vehicle contacts -----------------------------------------------------------------------
 
+  /** The road-vehicle info a body was tagged with, if any. */
+  vehicleInfo(body: InstanceType<J['Body']>) {
+    const t = body.GetUserData();
+    return t ? this.vehicles.get(t) : undefined;
+  }
+
   /** Mark a body as a road vehicle, so contacts with other vehicles are reported (see vehicleContacts). */
   tagVehicle(body: InstanceType<J['Body']>, info: VehicleBodyInfo) {
     this.vehicles.set(this.tagOf(body), info);

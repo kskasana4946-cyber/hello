@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "runId": "look-before",
+  "captures": [
+    { "mode": "desktop", "state": "street", "report": "artifacts/look-before/desktop-street.json" },
+    { "mode": "desktop", "state": "driving", "report": "artifacts/look-before/desktop-driving.json" },
+    { "mode": "desktop", "state": "night", "report": "artifacts/look-before/desktop-night.json" },
+    { "mode": "mobile", "state": "driving", "report": "artifacts/look-before/mobile-driving.json" }
+  ]
+}

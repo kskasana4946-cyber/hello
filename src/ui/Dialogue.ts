@@ -107,6 +107,14 @@ export class Dialogue {
     this.next();
   }
 
+  /** QA: drop whatever is being said, with no callback (the caller has stopped the story). */
+  cancel() {
+    this.queue = [];
+    this.line = null;
+    this.onDone = null;
+    this.root.classList.add('hidden');
+  }
+
   advance() {
     if (!this.line) return;
     if (this.shown < this.line.text.length) {
