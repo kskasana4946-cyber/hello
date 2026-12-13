@@ -585,6 +585,8 @@ def boolean_many(target, cutters):
         md.solver = 'EXACT'
     except TypeError:
         pass
+    md.use_self = True
+    md.use_hole_tolerant = True
     try:
         md.material_mode = 'TRANSFER'
     except Exception:
@@ -1073,7 +1075,7 @@ def bucket(name, x, y, z, scale=1.0, recline=18.0):
     for sx in (-1, 1):
         add('Bolster', (0.075, 0.48, 0.13), (sx * 0.20, 0.0, 0.16), 'leather', rot=tilt @ rot_euler(0, sx * -12, 0), bev=0.03)
         add('SeamC', (0.006, 0.46, 0.004), (sx * 0.162, -0.01, 0.176), 'stitch', rot=tilt, bev=0.0)
-    hinge = Matrix.Translation(Vector((0, 0.24, 0.12)) * S) @ rot_euler(recline, 0, 0).to_4x4()
+    hinge = Matrix.Translation(Vector((0, 0.24, 0.12)) * S) @ rot_euler(-recline, 0, 0).to_4x4()
     add('Back', (0.32, 0.08, 0.56), (0, 0.04, 0.33), 'alcantara', pivot=hinge)
     for sx in (-1, 1):
         add('Wing', (0.08, 0.15, 0.50), (sx * 0.20, 0.0, 0.30), 'leather', rot=rot_euler(0, 0, sx * 14), bev=0.035, pivot=hinge)
@@ -1185,7 +1187,7 @@ def wheel_meshes(name, side, parent, width=0.275):
             (0.370, -hw + 0.04), (0.370, -0.035), (0.362, -0.028), (0.362, -0.012), (0.370, -0.005),
             (0.370, 0.005), (0.362, 0.012), (0.362, 0.028), (0.370, 0.035), (0.370, hw - 0.04), (0.364, hw - 0.02),
             (0.352, hw - 0.006), (0.33, hw + 0.004), (0.29, hw), (0.256, hw - 0.02)]
-    segs = 44
+    segs = 40
     vs, fs = [], []
     npf = len(prof)
     for s_ in range(segs):
