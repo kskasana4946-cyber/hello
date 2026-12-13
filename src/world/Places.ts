@@ -402,6 +402,8 @@ function propMaterial() {
 
 /** What was placed, for the record (and QA). */
 export const placeStats = { pois: 0, placed: 0, boards: 0, fallbacks: 0, colliders: 0 };
+/** Every prop placed: the place, the prop and where it stands (front facing (sin rot, cos rot)). */
+export const placedProps: { name: string; kind: string; prop: PropKind; x: number; z: number; rot: number }[] = [];
 
 /** POIs worth placing: inside the map, one per name and kind (the data can list a place twice). */
 function uniquePois() {
@@ -430,6 +432,7 @@ export function buildPlaces(scene: THREE.Scene, physics: Physics): void {
     if (!s) continue;
     if (s.prop !== poiStyle(poi.kind).prop) placeStats.fallbacks++;
     placed.push(s);
+    placedProps.push({ name: poi.name, kind: poi.kind, prop: s.prop, x: s.x, z: s.z, rot: s.rot });
     const p = kit.get(s.prop)!;
     // Colliders for the solid parts (they record their own footprints), a footprint for the rest.
     const c = Math.cos(s.rot), sn = Math.sin(s.rot);

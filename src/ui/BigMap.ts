@@ -344,6 +344,7 @@ export class BigMap {
     };
     const label = (text: string, x: number, y: number, fill: string, halo: string) => {
       g.lineWidth = 3;
+      g.lineJoin = 'round'; // mitred joins put spikes on the halo of letters like M and A
       g.strokeStyle = halo;
       g.strokeText(text, x, y);
       g.fillStyle = fill;
@@ -364,8 +365,10 @@ export class BigMap {
         g.beginPath();
         g.arc(s.x, s.y, 4, 0, Math.PI * 2);
         g.fill();
-        label(p.name, s.x, s.y - 6, '#fff6df', 'rgba(11,26,36,0.85)');
         const tw = g.measureText(p.name).width;
+        // Two story places at one spot (the depot and its parking) would print over each other.
+        if (!free(s.x - tw / 2 - 2, s.y - 22, s.x + tw / 2 + 2, s.y - 4)) continue;
+        label(p.name, s.x, s.y - 6, '#fff6df', 'rgba(11,26,36,0.85)');
         take(s.x - tw / 2 - 2, s.y - 22, s.x + tw / 2 + 2, s.y + 5);
       }
     }
