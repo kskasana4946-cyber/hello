@@ -260,6 +260,9 @@ function placeOne(poi: Poi): Placed | null {
   if (!kit) return null;
   const style = poiStyle(poi.kind);
   if (!style.prop) return null;
+  // A place with no name gets nothing in the street (a blank board says nothing), except a water
+  // tower, which is a landmark in itself.
+  if (!poi.name.trim() && style.prop !== 'water_tower') return null;
   const want = kit.get(style.prop);
   if (want && style.prop === 'water_tower') {
     // Water towers stand where they are (inside compounds), seen from afar; face the nearest road.
@@ -421,7 +424,8 @@ function uniquePois() {
 }
 
 export function buildPlaces(scene: THREE.Scene, physics: Physics): void {
-  if (!kit || new URLSearchParams(location.search).get('places') === '0') return;
+  // ?places=0 leaves them out (to measure what they cost).
+  if (!kit || (typeof location !== 'undefined' && new URLSearchParams(location.search).get('places') === '0')) return;
   const t0 = performance.now();
   const pois = uniquePois();
   // The important places get first pick of the roadside.

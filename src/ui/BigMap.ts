@@ -190,7 +190,7 @@ export class BigMap {
     }
     const half = WORLD_SIZE / 2;
     if (best) {
-      this.picked = { name: best.name, x: best.x, z: best.z };
+      this.picked = { name: best.name.trim() || 'Waypoint', x: best.x, z: best.z };
       this.host.setWaypoint({ x: best.x, z: best.z });
     } else if (Math.abs(w.x) < half && Math.abs(w.z) < half) this.host.setWaypoint(w);
   }
@@ -309,7 +309,10 @@ export class BigMap {
 
   private places(): MapPoi[] {
     if (!this.poiList) {
-      this.poiList = POIS.filter((p) => p.name).map((p) => ({
+      // Unnamed places show as icons only, and not at all when the icon says nothing on its own
+      // (the many unnamed factories in the industrial areas would only be clutter).
+      const quiet = new Set(['factory', 'office', 'shop', 'place', 'city', 'landfill', 'waste']);
+      this.poiList = POIS.filter((p) => p.name.trim() || !quiet.has(p.kind)).map((p) => ({
         name: p.name, x: p.x, z: p.z, style: poiStyle(p.kind), area: p.kind === 'city' ? 'city' as const : p.kind === 'place' ? 'place' as const : null,
       }));
       // Most important first (stable within a rank), so they win the space for their labels.
@@ -405,7 +408,7 @@ export class BigMap {
       take(s.x - r, s.y - r, s.x + r, s.y + r);
       this.icon(s.x, s.y, r, st);
       this.shown.push({ sx: s.x, sy: s.y, p });
-      if (sc < NAME_AT[st.rank]) continue;
+      if (sc < NAME_AT[st.rank] || !p.name.trim()) continue;
       g.font = LABEL_FONT;
       const tw = g.measureText(p.name).width;
       // Right of the icon, or left of it if that side is taken.
