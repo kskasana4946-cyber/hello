@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { autoDetail, busDetail, detailParts, erickDetail, hatchDetail, motorcycleDetail, scooterDetail, tractorDetail, truckDetail, type DetailParts } from '../ai/flowModels';
 import type { CarShape, CarVisual } from './CarModel';
+import { glbDetailParts } from './glbDetail';
 import { worldUniforms } from '../world/CityBuilder';
 
 /**
@@ -59,7 +60,10 @@ export const isDetailKind = (k: string): k is DetailKind => k in BUILDERS;
 function prepare(kind: DetailKind): Prepared {
   const hit = cache.get(kind);
   if (hit) return hit;
-  const parts = detailParts(BUILDERS[kind]);
+  const glb = glbDetailParts(kind);
+  // A Blender model without riders borrows the procedural model's riders.
+  if (glb && !glb.people) glb.people = detailParts(BUILDERS[kind]).people;
+  const parts = glb ?? detailParts(BUILDERS[kind]);
   const W = parts.wheels;
   if (W.length === 2) return prepareTwoWheeler(kind, parts);
   // Group wheels into axles by z.

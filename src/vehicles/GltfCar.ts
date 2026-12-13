@@ -5,6 +5,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { CarShape, CarVisual } from './CarModel';
 import { vehicleMaterial } from './DetailCar';
 import { bakeChannels, type Channel } from './vehicleBake';
+import { loadDetailModels } from './glbDetail';
 
 /**
  * Real 3D vehicle models (glTF). The sports coupe uses "Car Concept" from the Khronos glTF
@@ -92,15 +93,25 @@ function prepare(scene: THREE.Object3D): CarTemplate {
 /** Loads the real car models (call during the loading screen). Failures fall back to procedural cars. */
 export async function loadCarModels(onProgress?: (f: number) => void) {
   const base = import.meta.env.BASE_URL ?? '/';
-  try {
-    const gltf = await getLoader().loadAsync(`${base}models/CarConcept.glb`, (e) => {
-      if (e.total) onProgress?.(e.loaded / e.total);
-    });
-    templates.set('coupe', prepare(gltf.scene));
-  } catch (err) {
-    console.warn('Car model failed to load; using procedural cars.', err);
-  }
+  const detail = loadDetailModels();
+  // Blender-made cars (public/models/cars/<cabin>.glb); the coupe falls back to Car Concept.
+  const files: [string, string][] = [...CAR_GLBS.map((c): [string, string] => [c, `cars/${c}.glb`])];
+  if (!CAR_GLBS.includes('coupe')) files.push(['coupe', 'CarConcept.glb']);
+  let done = 0;
+  await Promise.all(files.map(async ([cabin, file]) => {
+    try {
+      const gltf = await getLoader().loadAsync(`${base}models/${file}`);
+      templates.set(cabin, prepare(gltf.scene));
+    } catch (err) {
+      console.warn(`Car model ${file} failed to load; using the procedural car.`, err);
+    }
+    onProgress?.(++done / files.length);
+  }));
+  await detail;
 }
+
+/** Cabins with a Blender-made model in public/models/cars/. */
+export const CAR_GLBS: string[] = [];
 
 export function hasGltfCar(cabin: CarShape['cabin']) {
   return templates.has(cabin);
