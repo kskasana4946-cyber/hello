@@ -21,7 +21,7 @@ Parts (origin and nominal size; the game scales X, sometimes Y, per instance):
   balcony        3.0 m wide, 1.2 m deep slab (origin: slab bottom, centre), parapet + MS railing
   chajja         1.0 m wide concrete sunshade with drip lip, origin on the wall at its mid-height
   window_grille  projecting MS grille cage for a 1 x 1 m opening, origin at the opening's centre
-  shutter_box    rolling-shutter housing + guide channels, 1.0 m wide, origin at the top of opening
+  shutter_box    rolling-shutter housing, 1.0 m wide, origin at the top of opening
   awning         corrugated fibre/tin awning, 1.0 m wide, origin where it meets the wall
   clothes        washing on a line and over the rail, in the balcony's frame
   dth_dish       satellite TV dish on a wall arm, origin at the mount
@@ -330,9 +330,7 @@ def shutter_box():
     p = Part()
     prof = [(0.0, 0.0), (0.19, 0.0), (0.25, 0.05), (0.27, 0.13), (0.24, 0.21), (0.16, 0.26), (0.0, 0.27)]
     p.extrude_x(prof, -0.5, 0.5, PAINT_SHUTTER, skip_edges=(6,))
-    # Guide channels down both sides of the opening.
-    for x0, x1 in ((-0.5, -0.46), (0.46, 0.5)):
-        p.box(x0, x1, -2.6, 0.0, 0.0, 0.06, PAINT_SHUTTER, skip="zyY")
+    # (No guide channels: they would make the part tall, and the game culls and casts by size.)
     return p
 
 
