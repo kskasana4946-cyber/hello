@@ -768,26 +768,26 @@ def build_steering(parent):
 def wheel_mb():
     """One wheel in hub space (axle along X, outer face +X)."""
     mb = L.MB()
-    tread_x = [0.080, 0.060, 0.042, 0.040, 0.026, 0.024, 0.0, -0.024, -0.026, -0.040, -0.042, -0.060, -0.080]
-    tread_r = [0.3585, 0.360, 0.360, 0.351, 0.351, 0.360, 0.360, 0.360, 0.351, 0.351, 0.360, 0.360, 0.3585]
+    tread_x = [0.080, 0.060, 0.042, 0.040, 0.026, 0.024, -0.024, -0.026, -0.040, -0.042, -0.060, -0.080]
+    tread_r = [0.3585, 0.360, 0.360, 0.351, 0.351, 0.360, 0.360, 0.351, 0.351, 0.360, 0.360, 0.3585]
     prof = [(0.100, 0.236), (0.108, 0.262), (0.1135, 0.29), (0.112, 0.317), (0.106, 0.338), (0.095, 0.352)]
     prof += list(zip(tread_x, tread_r))
-    prof += [(-0.095, 0.352), (-0.110, 0.32), (-0.1135, 0.29), (-0.100, 0.238)]
-    blocks = {6, 7, 16, 17, 5, 18}  # shoulder/outer rib vertices that dip in the lateral grooves
+    prof += [(-0.095, 0.352), (-0.1125, 0.30), (-0.100, 0.238)]
+    blocks = {5, 6, 7, 15, 16, 17}  # shoulder/outer rib vertices that dip in the lateral grooves
 
     def radial(i, j, r):
         if j in blocks and i % 3 == 2:
             return r - 0.0065
-        if j in (9, 10, 11, 12) and i % 3 == 0:  # offset centre-rib sipes
+        if j in (11, 12) and i % 3 == 0:  # offset centre-rib sipes
             return r - 0.003
         return r
-    L.revolve(mb, [(x, r) for x, r in prof], M['tire'], axis=(1, 0, 0), seg=48, radial=radial)
+    L.revolve(mb, [(x, r) for x, r in prof], M['tire'], axis=(1, 0, 0), seg=42, radial=radial)
     # rim barrel and lip
     L.revolve(mb, [(0.098, 0.241), (0.106, 0.236), (0.104, 0.226), (0.092, 0.220), (0.06, 0.214), (-0.095, 0.214),
-                   (-0.100, 0.232)], M['alloy'], axis=(1, 0, 0), seg=40)
+                   (-0.100, 0.232)], M['alloy'], axis=(1, 0, 0), seg=32)
     # hub face, centre cap, lug nuts
-    L.revolve(mb, [(0.064, 0.074), (0.074, 0.066), (0.078, 0.045), (0.079, 0.032), (0.084, 0.028), (0.086, 0.0)],
-              [M['alloy'], M['alloy'], M['alloy'], M['chrome'], M['chrome']], axis=(1, 0, 0), seg=24)
+    L.revolve(mb, [(0.064, 0.074), (0.076, 0.058), (0.079, 0.032), (0.084, 0.028), (0.086, 0.0)],
+              [M['alloy'], M['alloy'], M['chrome'], M['chrome']], axis=(1, 0, 0), seg=20)
     for k in range(5):
         a = 2 * math.pi * k / 5 + math.pi / 5
         c = np.array([0.079, 0.052 * math.cos(a), 0.052 * math.sin(a)])
@@ -811,8 +811,8 @@ def wheel_mb():
             mb.grid(np.array(sec), M['alloy'], wrap_j=True)
     # brake disc + hat, caliper (rear-top)
     L.revolve(mb, [(0.002, 0.108), (0.002, 0.172), (-0.024, 0.172), (-0.024, 0.108), (0.002, 0.108)], M['disc'],
-              axis=(1, 0, 0), seg=40)
-    L.revolve(mb, [(0.03, 0.06), (0.012, 0.075), (0.004, 0.108)], M['disc'], axis=(1, 0, 0), seg=24)
+              axis=(1, 0, 0), seg=32)
+    L.revolve(mb, [(0.03, 0.06), (0.012, 0.075), (0.004, 0.108)], M['disc'], axis=(1, 0, 0), seg=20)
     sec = []
     for a in np.radians(np.linspace(25, 75, 5)):
         d = np.array([0, math.cos(a), math.sin(a)])
