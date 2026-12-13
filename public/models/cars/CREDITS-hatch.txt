@@ -1,0 +1,4 @@
+hatch.glb — courier hatchback (original design, no real make or model).
+Authored procedurally by tools/blender/cars/hatch.py (+ carlib_hatch.py) in Blender; regenerate with
+  /opt/blender-venv/bin/python tools/blender/cars/hatch.py
+Released under the same licence as this repository.
