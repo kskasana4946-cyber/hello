@@ -152,7 +152,7 @@ export async function loadCarModels(onProgress?: (f: number) => void) {
 let policeKit: THREE.Object3D | null = null;
 
 /** Cabins with a Blender-made model in public/models/cars/. */
-export const CAR_GLBS: string[] = ['hatch', 'sedan'];
+export const CAR_GLBS: string[] = ['hatch', 'sedan', 'coupe'];
 
 export function hasGltfCar(cabin: CarShape['cabin']) {
   return templates.has(cabin);

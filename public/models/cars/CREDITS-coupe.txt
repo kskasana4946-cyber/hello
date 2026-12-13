@@ -1,0 +1,4 @@
+coupe.glb  (GT sports coupe)
+  Original design, modelled procedurally in Blender by tools/blender/cars/coupe.py
+  (helpers in tools/blender/cars/carlib_coupe.py). No third-party assets, no textures.
+  Part of this project; same licence as the game.
