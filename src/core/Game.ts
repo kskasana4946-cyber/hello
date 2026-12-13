@@ -1762,6 +1762,9 @@ export class Game implements StoryHost {
       else if (d === 'tractor') local.set(0, s.halfHeight * 1.4, -s.halfLength * 0.05);
       else local.set(-s.halfWidth * 0.4, s.halfHeight * 0.75, -s.halfLength * 0.1);
     }
+    // A real model knows where its driver's eyes are.
+    const eye = (car.visual as { eye?: THREE.Vector3 }).eye;
+    if (!(car instanceof Plane) && eye) local.copy(eye);
     const root = car.visual.root;
     return local.applyQuaternion(root.quaternion).add(root.position);
   }

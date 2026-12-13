@@ -474,6 +474,9 @@ export class Car implements Vehicle {
       }
     }
 
+    const sw = this.visual.steeringWheel;
+    // About 1.4 turns lock to lock; turning right is clockwise from the driver's seat.
+    if (sw) sw.obj.quaternion.setFromAxisAngle(sw.axis, -this.steerSmoothed * 2.4);
     for (const e of this.visual.extraWheels ?? []) e.rotation.x = this.wheelSpin * ((e.userData.k as number | undefined) ?? 1);
     // Riders show whoever is aboard (the player's own rider too, except from the rider's eyes).
     if (this.visual.people) this.visual.people.visible = this.occupied && (!this.isPlayerCar || (this.twoWheeler && !this.hideRider));

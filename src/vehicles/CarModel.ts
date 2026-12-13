@@ -19,6 +19,10 @@ export interface CarVisual {
   extraWheels?: THREE.Object3D[];
   /** Driver and passengers, shown while someone else is driving. */
   people?: THREE.Object3D;
+  /** The driver's eye in root space (first-person view), when the model knows it. */
+  eye?: THREE.Vector3;
+  /** Steering wheel: turned about `axis` (root space, pointing at the driver) with the steering. */
+  steeringWheel?: { obj: THREE.Object3D; axis: THREE.Vector3 };
 }
 
 export interface CarShape {
@@ -110,10 +114,9 @@ const sstep = (a: number, b: number, x: number) => {
  */
 export function buildCarModel(shape: CarShape, color: number, police = false, livery?: string, alt?: [number, number]): CarVisual {
   if (shape.detail) return buildDetailCar(shape, color, alt?.[0] ?? 0xf1c40f, alt?.[1] ?? 0xdedad0);
-  if (!police && !livery) {
-    const real = buildGltfCar(shape, color);
-    if (real) return real;
-  }
+  // Real models take the company livery and police kit too (on the anchors the model provides).
+  const real = buildGltfCar(shape, color, police, livery);
+  if (real) return real;
   const root = new THREE.Group();
   const { halfWidth: hw, halfHeight: hh, halfLength: hl } = shape;
   const bodyMat = new THREE.MeshPhysicalMaterial({ color, roughness: 0.34, metalness: 0.4, clearcoat: 1, clearcoatRoughness: 0.08, envMapIntensity: 1.1 });
