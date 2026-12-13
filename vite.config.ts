@@ -1,7 +1,8 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  server: { host: true, port: 5173 },
+  // Agent worktrees and raw map downloads are not part of the app: don't watch them.
+  server: { host: true, port: 5173, watch: { ignored: ['**/.claude/**', '**/tools/**', '**/artifacts/**'] } },
   preview: { host: true, port: 4173 },
   build: {
     target: 'es2022',
