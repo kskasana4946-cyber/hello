@@ -67,7 +67,7 @@ export const POI_STYLE: Record<string, PoiStyle> = {
   atm: S('ATM', '#14699b', '₹', 2, 'atm', true),
   post_office: S('POST OFFICE', '#b42318', '✉', 1, 'shop', true),
   hotel: S('HOTEL', '#5b2a86', 'H', 1, 'shop'),
-  park: S('PARK', '#2f7a2f', '♣', 1, 'shop'),
+  park: S('', '#2f7a2f', '♣', 1, 'shop'), // parks, grounds, the stadium: the name says it
   water_tower: S('', '#5d7486', 'W', 1, 'water_tower'),
   factory: S('WORKS', '#4b5563', '▪', 2, 'shop'),
   office: S('OFFICE', '#3f4f63', '▪', 2, 'shop'),
