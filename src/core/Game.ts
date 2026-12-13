@@ -20,6 +20,9 @@ import { randomPersona } from '../player/Persona';
 import { CROWD, crowdReady, crowdSettled, eachTemplate, loadHumanAssets, type CrowdId } from '../player/HumanAssets';
 import { stolesOf } from '../player/Cloth';
 import { loadCarModels } from '../vehicles/GltfCar';
+import { loadFacadeKit } from '../world/FacadeKit';
+import { loadHeroBuildings } from '../world/HeroBuildings';
+import { loadPlaceAssets } from '../world/Places';
 import { loadPBR } from '../world/pbr';
 import { chapter1Spots } from '../story/chapters/chapter01';
 import { chapter2Spots } from '../story/chapters/chapter02';
@@ -197,6 +200,7 @@ export class Game implements StoryHost {
     progress('Loading vehicles…', 0.3);
     await loadCarModels((f) => progress('Loading vehicles…', 0.3 + f * 0.05));
     await loadPBR((f) => progress('Loading materials…', 0.35 + f * 0.05));
+    await Promise.all([loadFacadeKit(), loadHeroBuildings(), loadPlaceAssets()]);
     progress('Building the city…', 0.35);
     await new Promise((r) => setTimeout(r, 0));
     const game = new Game(canvas, uiRoot, physics, progress);

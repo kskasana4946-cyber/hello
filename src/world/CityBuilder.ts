@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { buildPlaces } from './Places';
 import { pbr, pbrUniforms, pbrDecl, PBR_GLSL, chainShader } from './pbr';
 import { chunkInstances } from './chunkInstances';
 import { collapseGroups } from '../render/meshUtils';
@@ -2029,6 +2030,7 @@ export function buildCity(scene: THREE.Scene, physics: Physics) {
   buildScrub(scene);
   buildWeeds(scene);
   // Last of the ground clutter: walled plots go where nothing else stands (see footprints).
+  buildPlaces(scene, physics);
   const plots = buildPlotWalls(scene, physics);
   console.info(`Plot walls: ${plots.plots} plots, ${plots.pieces} wall pieces`);
   clearFootprints();
