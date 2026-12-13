@@ -8,10 +8,10 @@ import { bakeChannels, type Channel } from './vehicleBake';
 import { loadDetailModels } from './glbDetail';
 
 /**
- * Real 3D vehicle models (glTF). The sports coupe uses "Car Concept" from the Khronos glTF
- * Sample Assets (© 2024 Darmstadt Graphics Group GmbH, CC BY 4.0, based on a public-domain
- * model by Unity Fan). The body is merged per material once at load time to keep draw calls low;
- * wheels stay separate so they can follow the physics wheels.
+ * Real 3D vehicle models (glTF), authored in Blender by the scripts in tools/blender/cars/:
+ * exteriors with full interiors. The body is merged per material once at load time to keep draw
+ * calls low; wheels stay separate so they can follow the physics wheels, and the steering wheel
+ * turns with the steering.
  */
 
 const WHEEL_NAMES = ['WheelFrontL', 'WheelFrontR', 'WheelRearL', 'WheelRearR'] as const;
@@ -128,9 +128,8 @@ function prepare(scene: THREE.Object3D): CarTemplate {
 export async function loadCarModels(onProgress?: (f: number) => void) {
   const base = import.meta.env.BASE_URL ?? '/';
   const detail = loadDetailModels();
-  // Blender-made cars (public/models/cars/<cabin>.glb); the coupe falls back to Car Concept.
-  const files: [string, string][] = [...CAR_GLBS.map((c): [string, string] => [c, `cars/${c}.glb`])];
-  if (!CAR_GLBS.includes('coupe')) files.push(['coupe', 'CarConcept.glb']);
+  // Blender-made cars (public/models/cars/<cabin>.glb); other cabins use the procedural model.
+  const files: [string, string][] = CAR_GLBS.map((c): [string, string] => [c, `cars/${c}.glb`]);
   let done = 0;
   await Promise.all(files.map(async ([cabin, file]) => {
     try {
