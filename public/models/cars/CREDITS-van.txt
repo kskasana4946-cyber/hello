@@ -1,0 +1,4 @@
+van.glb - cab-forward high-roof cargo van (sliding side door, twin rear doors, RHD cab, cargo bay with
+shelving, tie-down rails and parcels). Original design made procedurally for Harbor Vale by
+tools/blender/cars/van.py (+ carlib_van.py); no textures or third-party assets. Regenerate with:
+  /opt/blender-venv/bin/python tools/blender/cars/van.py [--render]
