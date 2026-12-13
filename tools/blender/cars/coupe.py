@@ -361,6 +361,10 @@ def classify_body(ob):
     me = ob.data
     bm = bmesh.new()
     bm.from_mesh(me)
+    # clean straight boundaries for the carbon lower parts
+    bisect(bm, lambda f: centroid(f).y > 1.75 and f.material_index == mi('paint'), (0, 0, 0.40), (0, 0, 1))
+    bisect(bm, lambda f: centroid(f).y < -1.95 and f.material_index == mi('paint'), (0, 0, 0.235), (0, 0, 1))
+    bisect(bm, lambda f: abs(centroid(f).y) < 1.1 and f.material_index == mi('paint'), (0, 0, 0.225), (0, 0, 1))
     for f in bm.faces:
         if f.material_index != mi('paint'):
             continue
@@ -371,7 +375,7 @@ def classify_body(ob):
             f.material_index = mi('carbon')         # side sills
         elif c.y < -2.05 and c.z < 0.235:
             f.material_index = mi('carbon')         # front lip
-        elif c.y > 1.8 and c.z < 0.40 and abs(c.x) < 0.98:
+        elif c.y > 1.75 and c.z < 0.40:
             f.material_index = mi('carbon')         # diffuser surround
         elif -0.985 < c.y < Y_COWL - 0.004 and n.z > 0.5 and abs(c.x) < 0.78:
             f.material_index = mi('matte')          # cowl / wiper well
@@ -1168,7 +1172,7 @@ hub_rot = Matrix((RIGHT, UP, COL)).transposed()
 bx('SteeringHub', (0.13, 0.10, 0.05), wp(0, 0.005, 0.0), 'leather', rot=hub_rot, bevel=0.02, segs=3, parent=sw)
 bx('SteeringBadge', (0.035, 0.02, 0.004), wp(0, 0.005, 0.027), 'chrome', rot=hub_rot, bevel=0.002, parent=sw)
 for su in (-1, 1):
-    bx('Paddle', (0.06, 0.10, 0.006), wp(su * 0.13, 0.03, -0.045), 'alu', rot=hub_rot, bevel=0.003, parent=sw)
+    bx('Paddle', (0.035, 0.06, 0.005), wp(su * 0.15, 0.02, -0.05), 'alu', rot=hub_rot, bevel=0.003, parent=sw)
 # column + shroud (static)
 i_add(L.tube('SteeringColumn', [HUB - COL * 0.03, HUB - COL * 0.33], 0.03, M['dash'], segs=10))
 i_add(bx('ColumnShroud', (0.12, 0.10, 0.18), HUB - COL * 0.18 - UP * 0.02, 'dash', rot=hub_rot, bevel=0.03))
