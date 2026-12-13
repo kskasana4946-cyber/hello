@@ -371,11 +371,16 @@ def build_body():
     by_mat = {}
     for c, k in kinds.items():
         if k:
-            by_mat.setdefault(k, []).append(c)
+            # Paint is split along the shoulder and belt lines so the normals break there: crisp creases.
+            key = k
+            if k == 'Paint 1' and -1.97 < ys[c[0]] < 1.89:
+                jh = jhalf_cell(c[1])
+                key = (k, 0 if jh < J_K4 else (1 if jh < J_K5 else 2))
+            by_mat.setdefault(key, []).append(c)
     ref_v, ref_f = [], []
     for mat, cells in by_mat.items():
         m = cells_mesh(cells, G)
-        B.add(mat, m)
+        B.add(mat if isinstance(mat, str) else mat[0], m)
         o = len(ref_v)
         ref_v += m[0]
         ref_f += [tuple(i + o for i in f) for f in m[1]]
@@ -551,6 +556,8 @@ def build_exterior(P):
     for zz, hw in ((0.625, 0.31), (0.65, 0.325), (0.675, 0.34)):
         B.add('Chrome', P.ribbon(F_FRONT, [(-hw, zz), (hw, zz)], 0.006, lift=0.007, step=0.03))
     badge(P, F_FRONT, 0.0, 0.652)
+    B.add('Chrome', P.ribbon(F_FRONT, [(-0.392, 0.712), (-0.30, 0.713), (0.30, 0.713), (0.392, 0.712)], 0.011,
+                             lift=0.0065, step=0.02))
     LI = [(-0.56, 0.50), (0.56, 0.50), (0.575, 0.49), (0.49, 0.335), (-0.49, 0.335), (-0.575, 0.49)]
     B.add('Trim Black', P.patch(F_FRONT, LI, offset=0.003, res=0.025, rim=0.010))
     for zz in (0.375, 0.415, 0.455):
@@ -1082,7 +1089,7 @@ def render(views):
     sun.rotation_euler = (math.radians(50), 0, math.radians(35))
     sc.collection.objects.link(sun)
     area = bpy.data.objects.new('Area', bpy.data.lights.new('Area', 'AREA'))
-    area.data.energy = 900
+    area.data.energy = float(os.environ.get('HATCH_AREA', 0))
     area.data.size = 6
     area.location = (0, 0, 6)
     sc.collection.objects.link(area)
