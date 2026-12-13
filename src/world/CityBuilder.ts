@@ -4,6 +4,7 @@ import { buildLitter } from './Litter';
 import { buildRealLandmarks } from './RealLandmarks';
 import { pbr, pbrUniforms, pbrDecl, PBR_GLSL, chainShader } from './pbr';
 import { chunkInstances } from './chunkInstances';
+import { facadeKitLoaded, facadeKitMaterial, facadePart, type FacadePart } from './FacadeKit';
 import { collapseGroups } from '../render/meshUtils';
 import { buildStreetLife, type StreetLifeHandles } from './StreetLife';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -908,7 +909,12 @@ function fhJs(x: number, y: number, z: number) {
   return fr((px + py) * pz);
 }
 
-/** Facade props collected while building walls: AC units under windows, tower balconies. */
+/**
+ * Facade props collected while building walls (the parts are in FacadeKit / the Blender kit):
+ * AC units under windows, balconies, chajjas, grille cages, shutter boxes, awnings, washing,
+ * dishes and downpipes. Colours, where a list has them, are the instance colours of the part's
+ * painted surfaces.
+ */
 interface FacadeDetails {
   ac: THREE.Matrix4[];
   balcony: THREE.Matrix4[];
@@ -917,7 +923,27 @@ interface FacadeDetails {
   /** Projecting concrete sunshades (chajjas) over windows, and their colours. */
   chajja: THREE.Matrix4[];
   chajjaCol: THREE.Color[];
+  /** Projecting MS grille cages over windows, in the building's grille paint (as the shader's). */
+  grille: THREE.Matrix4[];
+  grilleCol: THREE.Color[];
+  /** Rolling-shutter housings over shop fronts and garage doors, in the shutter's colour. */
+  shutterBox: THREE.Matrix4[];
+  shutterCol: THREE.Color[];
+  /** Fibreglass or tin awnings over open shop fronts and over some houses' windows. */
+  awning: THREE.Matrix4[];
+  awningCol: THREE.Color[];
+  /** Washing hung out on balconies (in the balcony's frame). */
+  clothes: THREE.Matrix4[];
+  /** DTH dishes on balcony rails and beside upper windows. */
+  dish: THREE.Matrix4[];
+  /** Rainwater downpipes down street faces, and their colours. */
+  pipe: THREE.Matrix4[];
+  pipeCol: THREE.Color[];
 }
+const newFacadeDetails = (): FacadeDetails => ({
+  ac: [], balcony: [], balcCol: [], chajja: [], chajjaCol: [], grille: [], grilleCol: [], shutterBox: [], shutterCol: [],
+  awning: [], awningCol: [], clothes: [], dish: [], pipe: [], pipeCol: [],
+});
 const BAY_W = [3.3, 3.0, 2.7, 6.0, 3.6];
 
 /**
@@ -1039,16 +1065,75 @@ function addBuildingGeometry(c: Chunk, b: Building, color: THREE.Color, seed: nu
 const _q = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
 const _paint = new THREE.Color();
+const _at = new THREE.Vector3();
+const _sc = new THREE.Vector3();
+const lin = (r: number, g: number, b: number) => new THREE.Color(r, g, b);
+/** The facade shader's grille paints (linear), picked by fh(seed, 2, 9). */
+const GRILLE_COL = [lin(0.08, 0.2, 0.12), lin(0.08, 0.13, 0.25), lin(0.22, 0.12, 0.07), lin(0.06, 0.06, 0.06)];
+/** The shader's shop sign colours; a painted shutter is the sign's colour * 0.75 + 0.08. */
+const SIGN_COL = [lin(0.85, 0.15, 0.12), lin(0.1, 0.35, 0.75), lin(0.95, 0.75, 0.1), lin(0.1, 0.55, 0.3), lin(0.92, 0.92, 0.9)];
+const SHUTTER_GREY = lin(0.55, 0.57, 0.58);
+/** The shader's house door colours (a garage shutter is grey or the door colour * 1.6). */
+const DOOR_COL = [lin(0.26, 0.15, 0.08), lin(0.1, 0.22, 0.16), lin(0.12, 0.16, 0.3), lin(0.45, 0.12, 0.08)];
+const GARAGE_GREY = lin(0.5, 0.52, 0.53);
+/** Green and blue fibreglass, a faded white sheet, galvanised tin, an orange tarp. */
+const AWNING_COL = [lin(0.1, 0.32, 0.16), lin(0.06, 0.2, 0.45), lin(0.55, 0.55, 0.5), lin(0.36, 0.37, 0.37), lin(0.6, 0.2, 0.05), lin(0.12, 0.36, 0.3)];
+/** Grey and black PVC, an old off-white pipe. */
+const PIPE_COL = [lin(0.3, 0.31, 0.32), lin(0.035, 0.035, 0.035), lin(0.6, 0.58, 0.52)];
+/** The kit's balcony is 3 m wide. */
+const BALCONY_W = 3;
+
 function addFacadeDetails(d: FacadeDetails, kind: number, seed: number, base: number, height: number, p0: Vec2, ux: number, uz: number, nx: number, nz: number, u0: number, u1: number, paint: THREE.Color, street = true, proj = 0) {
   const { g0, floors, floorH, bayW, wr } = facadePlan(kind, seed, height + 0.3);
+  const s = Math.fround(seed);
   // Sunshades are cast with the slab: the wall colour, a touch lighter and greyer.
   const shade = _paint.copy(paint).lerp(new THREE.Color(0.62, 0.6, 0.56), 0.25).clone();
   // A street-facing house wall often has balconies on the upper floors (one in a few bays).
   const balconyWall = (kind === 0 || kind === 1 || kind === 4) && fhJs(Math.floor(u0), 11, seed) < 0.45;
   _q.setFromAxisAngle(_up, Math.atan2(nx, nz));
+  /** Adds a part `along` metres along the wall from p0, at height y, `out` metres in front of it. */
+  const at = (list: THREE.Matrix4[], along: number, y: number, out: number, sx = 1, sy = 1, sz = 1) =>
+    list.push(new THREE.Matrix4().compose(_at.set(p0.x + ux * along + nx * out, y, p0.z + uz * along + nz * out), _q, _sc.set(sx, sy, sz)));
+  // Choices made once for the whole front, as an owner or a builder makes them.
+  const winW = (wr[1] - wr[0]) * bayW, winH = (wr[3] - wr[2]) * floorH;
+  const caged = kind !== 2 && fhJs(s, 61, 7) < 0.5;
+  const gk = fhJs(s, 2, 9);
+  const grilleCol = GRILLE_COL[gk < 0.3 ? 0 : gk < 0.55 ? 1 : gk < 0.8 ? 2 : 3];
+  const awnHouse = kind === 0 && fhJs(s, 63, 5) < 0.2;
+  const awnCol = AWNING_COL[Math.floor(fhJs(s, 64, 2) * AWNING_COL.length)];
+  /** Washing on some balconies and a dish clamped to the rail of a few (balcony frame: along, floor y, out). */
+  const balconyExtras = (along: number, y: number, out: number, sx: number, h: number) => {
+    if (h < 0.35 && d.clothes.length < 12000) at(d.clothes, along, y, 0.62 + out, sx);
+    if (h > 0.86 && d.dish.length < 6000) at(d.dish, along + (h > 0.93 ? 1.2 : -1.2) * sx, y + 0.95, 1.18 + out);
+  };
+  // A rainwater downpipe at one end of a street wall.
+  if (street && kind !== 2 && !proj && u1 - u0 > 5 && fhJs(Math.floor(u0), 23, s) < 0.6 && d.pipe.length < 12000) {
+    at(d.pipe, fhJs(Math.floor(u0), 24, s) < 0.5 ? u1 - u0 - 0.3 : 0.3, base, 0, 1, height + 0.3, 1);
+    const pk = fhJs(Math.floor(u0), 25, s);
+    d.pipeCol.push(pk < 0.35 ? PIPE_COL[0] : pk < 0.6 ? PIPE_COL[1] : pk < 0.8 ? PIPE_COL[2] : shade);
+  }
   for (let bay = Math.ceil(u0 / bayW); (bay + 1) * bayW <= u1; bay++) {
     const uc = (bay + 0.5) * bayW;
     const along = uc - u0;
+    if (street && kind === 4 && d.shutterBox.length < 12000) {
+      // Shop fronts: the rolling shutter's box over every opening (open shops have it rolled up
+      // inside), in the shutter's colour as the shader paints it; an awning over some open ones.
+      const sc = fhJs(Math.floor(bay / 2), 9, s);
+      const sign = SIGN_COL[sc < 0.2 ? 0 : sc < 0.4 ? 1 : sc < 0.6 ? 2 : sc < 0.8 ? 3 : 4];
+      at(d.shutterBox, along, base + 2.6, 0, bayW * 0.88 + 0.04);
+      d.shutterCol.push(fhJs(bay, 4, s) < 0.3 ? sign.clone().multiplyScalar(0.75).addScalar(0.08) : SHUTTER_GREY);
+      const ak = fhJs(bay, 6, s);
+      if (fhJs(bay, 3, s) < 0.45 && ak < 0.6 && d.awning.length < 10000) {
+        at(d.awning, along, base + 2.58, 0, bayW * 0.96, 1, 1.5);
+        d.awningCol.push(AWNING_COL[Math.floor(ak * 10) % AWNING_COL.length]);
+      }
+    }
+    if (kind === 0 && street && doorBay(bay, seed) && fhJs(bay, 77, seed) >= 0.5 && d.shutterBox.length < 12000) {
+      // A garage's rolling shutter (see the shader's door bays).
+      const dc = fhJs(s, 31, 7);
+      at(d.shutterBox, along, base + g0 + 2.5, 0, Math.min(2.7, bayW - 0.5) + 0.06);
+      d.shutterCol.push(dc < 0.5 ? GARAGE_GREY : DOOR_COL[dc < 0.6 ? 1 : dc < 0.8 ? 2 : 3].clone().multiplyScalar(1.6));
+    }
     for (let lv = 0; lv < floors; lv++) {
       if (kind === 4 && lv === 0) continue; // shop fronts
       if (kind === 0 && street && lv === 0 && doorBay(bay, seed)) continue; // doors
@@ -1058,35 +1143,51 @@ function addFacadeDetails(d: FacadeDetails, kind: number, seed: number, base: nu
       const yWin = base + g0 + lv * floorH;
       const out = lv >= 1 ? proj : 0; // upper storeys of a projecting house stand proud
       const pick = fhJs(bay, lv, seed + 5.3);
+      let cage = false;
       if (kind === 2) {
         // Towers: balconies on alternating bays.
         if (bay % 2 === 0 && lv > 0 && d.balcony.length < 14000) {
-          const x = p0.x + ux * along + nx * (0.62 + out), z = p0.z + uz * along + nz * (0.62 + out);
-          d.balcony.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin, z), _q, new THREE.Vector3(bayW * 0.92, 1, 1)));
+          const sx = (bayW * 0.92) / BALCONY_W;
+          at(d.balcony, along, yWin, 0.62 + out, sx);
           d.balcCol.push(shade);
+          balconyExtras(along, yWin, out, sx, fhJs(bay, lv + 80, s));
         }
         if (pick < 0.12 && d.ac.length < 16000) {
           const off = (pick < 0.06 ? 0.32 : -0.32) * bayW;
-          const x = p0.x + ux * (along + off) + nx * (0.18 + out), z = p0.z + uz * (along + off) + nz * (0.18 + out);
-          d.ac.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + 0.25, z), _q, new THREE.Vector3(1, 1, 1)));
+          at(d.ac, along + off, yWin + 0.25, 0.18 + out);
         }
       } else {
         const balc = balconyWall && lv > 0 && fhJs(bay, lv + 40, seed) < 0.35 && d.balcony.length < 24000;
         if (balc) {
-          const x = p0.x + ux * along + nx * (0.62 + out), z = p0.z + uz * along + nz * (0.62 + out);
-          d.balcony.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin, z), _q, new THREE.Vector3(bayW * 0.92, 1, 1)));
+          const sx = (bayW * 0.92) / BALCONY_W;
+          at(d.balcony, along, yWin, 0.62 + out, sx);
           d.balcCol.push(shade);
-        } else if (d.chajja.length < 70000) {
-          // Chajja: a thin slab over the window, sticking out ~45 cm.
-          const x = p0.x + ux * along + nx * (0.22 + out), z = p0.z + uz * along + nz * (0.22 + out);
-          d.chajja.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + (wr[3] + 0.08) * floorH - 0.02, z), _q, new THREE.Vector3(bayW * (wr[1] - wr[0] + 0.12), 1, 1)));
-          d.chajjaCol.push(shade);
+          balconyExtras(along, yWin, out, sx, fhJs(bay, lv + 80, s));
+        } else {
+          // A projecting grille cage on the windows of many houses, nearly all on the lower floors.
+          cage = caged && fhJs(bay, lv + 60, s) < (lv === 0 ? 0.9 : lv === 1 ? 0.7 : 0.4) && d.grille.length < 30000;
+          if (cage) {
+            at(d.grille, along, yWin + (wr[2] + wr[3]) * 0.5 * floorH, out, winW + 0.12, winH + 0.12, 1);
+            d.grilleCol.push(grilleCol);
+          }
+          if (awnHouse && d.awning.length < 10000) {
+            // Some owners fit fibreglass awnings instead of casting chajjas.
+            at(d.awning, along, yWin + (wr[3] + 0.1) * floorH, out, winW + 0.4);
+            d.awningCol.push(awnCol);
+          } else if (d.chajja.length < 70000) {
+            // Chajja: a thin slab over the window, sticking out ~45 cm, with a drip lip.
+            at(d.chajja, along, yWin + (wr[3] + 0.08) * floorH - 0.02, 0.0 + out, bayW * (wr[1] - wr[0] + 0.12));
+            d.chajjaCol.push(shade);
+          }
+          // Now and then a dish on the wall beside an upper window.
+          if (lv >= 1 && fhJs(bay, lv + 70, s) < 0.035 && d.dish.length < 6000) at(d.dish, along + winW / 2 + 0.4, yWin + wr[3] * floorH - 0.25, out);
         }
       }
       if (kind !== 2 && pick < 0.16 && d.ac.length < 16000) {
-        // Split-AC outdoor unit under the window, or a window unit set into its lower half.
-        const x = p0.x + ux * along + nx * (0.18 + out), z = p0.z + uz * along + nz * (0.18 + out);
-        d.ac.push(new THREE.Matrix4().compose(new THREE.Vector3(x, yWin + (pick < 0.09 ? 0.2 : wr[2] * floorH + 0.04), z), _q, new THREE.Vector3(1, 1, 1)));
+        // Split-AC outdoor unit under the window, or one hung in front of its lower half (under a
+        // grille cage it has to go below the sill).
+        const low = pick < 0.09 || cage;
+        at(d.ac, along, yWin + (low ? 0.2 : wr[2] * floorH + 0.04), 0.18 + out);
       }
     }
   }
@@ -1111,7 +1212,7 @@ function buildBuildings(scene: THREE.Scene, physics: Physics) {
   const color = new THREE.Color();
   const tanks: THREE.Matrix4[] = [];
   const stairs: THREE.Matrix4[] = [];
-  const details: FacadeDetails = { ac: [], balcony: [], balcCol: [], chajja: [], chajjaCol: [] };
+  const details = newFacadeDetails();
   const m4 = new THREE.Matrix4();
   for (const b of BUILDINGS) {
     if (b.cleared || b.generated) continue;
@@ -1174,6 +1275,38 @@ function buildBuildings(scene: THREE.Scene, physics: Physics) {
 }
 
 function buildFacadeDetails(scene: THREE.Scene, d: FacadeDetails) {
+  if (!facadeKitLoaded()) {
+    buildFacadeBoxes(scene, d);
+    return;
+  }
+  // One shared vertex-coloured material: each part is one draw per instance cell.
+  const mat = facadeKitMaterial();
+  const add = (part: FacadePart, list: THREE.Matrix4[], cols?: THREE.Color[], shadow = true) => {
+    const kit = facadePart(part);
+    if (!kit || !list.length) return;
+    const m = new THREE.InstancedMesh(kit.geometry, mat, list.length);
+    list.forEach((x, i) => m.setMatrixAt(i, x));
+    cols?.forEach((c, i) => m.setColorAt(i, c));
+    // The far version for cells whose instances are a few pixels big (see chunkInstances).
+    if (kit.lite) m.userData.lite = kit.lite;
+    m.name = `facade-${part}`;
+    m.castShadow = shadow;
+    m.receiveShadow = true;
+    scene.add(m);
+  };
+  add('ac', d.ac);
+  add('balcony', d.balcony, d.balcCol);
+  add('chajja', d.chajja, d.chajjaCol);
+  add('grille', d.grille, d.grilleCol);
+  add('shutterBox', d.shutterBox, d.shutterCol);
+  add('awning', d.awning, d.awningCol);
+  add('clothes', d.clothes);
+  add('dish', d.dish);
+  add('pipe', d.pipe, d.pipeCol, false);
+}
+
+/** Without the Blender kit (it failed to load): plain boxes for the AC units, balconies and chajjas. */
+function buildFacadeBoxes(scene: THREE.Scene, d: FacadeDetails) {
   // AC unit: body with a fan-grille front (+Z faces out from the wall).
   const acGeo = new THREE.BoxGeometry(0.82, 0.55, 0.3);
   const grille = (() => {
@@ -1197,23 +1330,22 @@ function buildFacadeDetails(scene: THREE.Scene, d: FacadeDetails) {
   d.ac.forEach((m, i) => ac.setMatrixAt(i, m));
   ac.castShadow = true;
   ac.receiveShadow = true;
-  // Balcony: slab with a solid parapet and a steel rail.
-  const slab = new THREE.BoxGeometry(1, 0.16, 1.2).translate(0, 0.08, 0);
-  const wall = new THREE.BoxGeometry(1, 0.85, 0.1).translate(0, 0.58, 0.56);
-  const rail = new THREE.BoxGeometry(1, 0.05, 0.06).translate(0, 1.08, 0.56);
+  // Balcony (the kit's 3 m width): slab with a solid parapet and a steel rail.
+  const slab = new THREE.BoxGeometry(BALCONY_W, 0.16, 1.2).translate(0, 0.08, 0);
+  const wall = new THREE.BoxGeometry(BALCONY_W, 0.85, 0.1).translate(0, 0.58, 0.56);
+  const rail = new THREE.BoxGeometry(BALCONY_W, 0.05, 0.06).translate(0, 1.08, 0.56);
   const balGeo = mergeGeometries([slab, wall, rail])!;
   const bal = new THREE.InstancedMesh(balGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 }), d.balcony.length);
   d.balcony.forEach((m, i) => { bal.setMatrixAt(i, m); bal.setColorAt(i, d.balcCol[i]); });
-  // Chajjas: 8 cm slab, 45 cm deep, with a drip edge (a lighter band) at the front.
+  // Chajjas: 8 cm slab, 45 cm deep.
   const chGeo = new THREE.BoxGeometry(1, 0.08, 0.45).translate(0, 0, 0.225);
   const ch = new THREE.InstancedMesh(chGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 }), d.chajja.length);
   d.chajja.forEach((m, i) => { ch.setMatrixAt(i, m); ch.setColorAt(i, d.chajjaCol[i]); });
   ch.castShadow = true;
   ch.receiveShadow = true;
-  scene.add(ch);
   bal.castShadow = true;
   bal.receiveShadow = true;
-  scene.add(ac, bal);
+  scene.add(ch, ac, bal);
 }
 
 // ---------------------------------------------------------------------------------------------
