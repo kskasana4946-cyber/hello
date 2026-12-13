@@ -139,6 +139,10 @@ class Part:
         self.bm.free()
         for p in me.polygons:
             p.use_smooth = False
+        col = me.color_attributes.get('Col')
+        if col is not None:
+            me.color_attributes.active_color = col
+            me.color_attributes.render_color_index = me.color_attributes.find('Col')
         ob = bpy.data.objects.new(self.name, me)
         bpy.context.scene.collection.objects.link(ob)
         me.materials.append(MATERIAL)
@@ -566,9 +570,18 @@ def slim(path):
     comp = {5120: 'b', 5121: 'B', 5122: 'h', 5123: 'H', 5125: 'I', 5126: 'f'}
     width = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
     keep = set()
+    def spread(i):
+        """How much a colour accessor varies (a placeholder layer is all white)."""
+        acc = gj['accessors'][i]
+        bv = gj['bufferViews'][acc['bufferView']]
+        n = min(acc['count'], 400) * width[acc['type']]
+        vals = struct.unpack_from('<%d%s' % (n, comp[acc['componentType']]), binary, bv.get('byteOffset', 0) + acc.get('byteOffset', 0))
+        return max(vals) - min(vals)
     for mesh in gj['meshes']:
         for prim in mesh['primitives']:
-            prim['attributes'] = {k: v for k, v in prim['attributes'].items() if k in ('POSITION', 'COLOR_0')}
+            at = prim['attributes']
+            cols = sorted((k for k in at if k.startswith('COLOR_')), key=lambda k: -spread(at[k]))
+            prim['attributes'] = {'POSITION': at['POSITION'], **({'COLOR_0': at[cols[0]]} if cols else {})}
             keep.update(prim['attributes'].values())
             if 'indices' in prim:
                 keep.add(prim['indices'])
@@ -580,11 +593,12 @@ def slim(path):
         bv = gj['bufferViews'][acc['bufferView']]
         n = acc['count'] * width[acc['type']]
         vals = struct.unpack_from('<%d%s' % (n, comp[acc['componentType']]), binary, bv.get('byteOffset', 0) + acc.get('byteOffset', 0))
-        if i in colour_acc and acc['componentType'] == 5126:
+        if i in colour_acc and acc['componentType'] in (5126, 5123):
             k = width[acc['type']]
+            unit = 1.0 if acc['componentType'] == 5126 else 65535.0
             rgba = []
             for v in range(acc['count']):
-                c = list(vals[v * k:v * k + k]) + [1.0] * (4 - k)
+                c = [x / unit for x in vals[v * k:v * k + k]] + [1.0] * (4 - k)
                 rgba += [max(0, min(255, round(x * 255))) for x in c[:4]]
             raw = struct.pack('<%dB' % len(rgba), *rgba)
             acc = dict(acc, componentType=5121, normalized=True, type='VEC4')

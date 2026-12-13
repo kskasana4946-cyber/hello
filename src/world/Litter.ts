@@ -172,7 +172,7 @@ export function buildLitter(scene: THREE.Scene, physics: Physics): void {
 
   // ---- 1. Gutters and verges along every road ------------------------------------------------
   // Chance of a strip of litter per ~11 m of kerb, by road class (trunk ... track).
-  const VERGE = [0.5, 0.48, 0.42, 0.4, 0.34, 0.22, 0.26, 0.1];
+  const VERGE = [0.42, 0.4, 0.36, 0.34, 0.28, 0.18, 0.22, 0.08];
   for (const w of ROAD_WAYS) {
     if (w.cls > 7) continue;
     for (let i = 0; i < w.pts.length - 1; i++) {
@@ -267,15 +267,18 @@ export function buildLitter(scene: THREE.Scene, physics: Physics): void {
         const rot = r() * Math.PI * 2;
         if (isIndustrial(px, pz)) {
           // Outside the factory walls: scrap, drums, slag, and the odd heap of packaging waste.
-          if (r() > 0.2) continue;
-          const off = w.width / 2 + 2.5 + r() * 3;
-          const x = px + nx * off, z = pz + nz * off;
+          if (r() > 0.3) continue;
           const k = r();
           const face = Math.atan2(-nx, -nz) + (r() - 0.5) * 0.6;
-          if (k < 0.5) placeSolid('scrap', x, z, face, 0.85 + r() * 0.3);
-          else if (k < 0.75) placeSolid('rubble', x, z, rot, 0.8 + r() * 0.4, new THREE.Color(0.5, 0.5, 0.53)); // slag and ash
-          else if (k < 0.9) placeSolid(pick(HEAPS), x, z, rot, 0.8 + r() * 0.3);
-          else placeFlat('burnt', x, z, rot);
+          const s = 0.8 + r() * 0.35;
+          // The verge between road and factory wall is narrow: try a few distances out.
+          for (const extra of [2.6, 4.2, 6.5]) {
+            const x = px + nx * (w.width / 2 + extra), z = pz + nz * (w.width / 2 + extra);
+            if (k < 0.55 ? placeSolid('scrap', x, z, face, s)
+              : k < 0.8 ? placeSolid('rubble', x, z, rot, s, new THREE.Color(0.5, 0.5, 0.53)) // slag and ash
+                : k < 0.92 ? placeSolid(pick(HEAPS), x, z, rot, s)
+                  : placeFlat('burnt', x, z, rot)) break;
+          }
           continue;
         }
         // A plot with no house on it: open ground a few metres in from the road.
