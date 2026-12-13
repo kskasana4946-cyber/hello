@@ -1,6 +1,7 @@
 // Bakes raw OpenStreetMap + satellite-derived footprint data for Bhiwadi into compact game data.
 // Usage: node tools/bhiwadi/bake.mjs   (after tools/bhiwadi/fetch.sh)
 // Output: public/data/bhiwadi.json (fetched by the game at startup, not bundled)
+// Then: node tools/bhiwadi/bake-places.mjs adds every named place and the land use (see that file).
 //
 // Coordinates: metres, +X east, -Z north, origin at the Bhiwadi city node.
 // Data: (c) OpenStreetMap contributors (ODbL); Microsoft Global ML Building Footprints (ODbL);
