@@ -605,10 +605,10 @@ def build_exterior(P):
     xb = side_x(ys_m, zs_m)
     L('Trim Black', rbox((0.05, 0.10, 0.06), 0.012, 2, center=(xb + 0.02, ys_m, zs_m + 0.02)))
     L('Trim Black', rbox((0.07, 0.05, 0.03), 0.01, 2, center=(xb + 0.06, ys_m + 0.01, zs_m + 0.035)))
-    hc = V((xb + 0.14, ys_m + 0.015, zs_m + 0.06))
-    L('Paint 1', rbox((0.175, 0.085, 0.115), 0.035, 3, center=hc))
-    L('Chrome', rbox((0.15, 0.006, 0.09), 0.01, 1, center=hc + V((0.0, 0.043, 0.0))))
-    L('Gloss Black', rbox((0.168, 0.012, 0.108), 0.03, 2, center=hc + V((0.0, 0.037, 0.0))))
+    hc = V((xb + 0.125, ys_m + 0.015, zs_m + 0.06))
+    L('Paint 1', rbox((0.165, 0.085, 0.112), 0.035, 3, center=hc))
+    L('Chrome', rbox((0.14, 0.006, 0.088), 0.01, 1, center=hc + V((0.0, 0.043, 0.0))))
+    L('Gloss Black', rbox((0.158, 0.012, 0.105), 0.03, 2, center=hc + V((0.0, 0.037, 0.0))))
     L('Signallight', rbox((0.10, 0.012, 0.008), 0.003, 1, center=hc + V((0.02, -0.034, -0.05))))
     for (yh, key) in ((-0.30, True), (0.64, False)):
         zh = 0.925
@@ -672,7 +672,7 @@ def wheel_parts():
         ring = []
         for (x, r) in prof:
             if r >= 0.3395 and k % 2 == 1 and abs(x) < 0.07:
-                r -= 0.0055
+                r -= 0.004
             ring.append(V((x, r * c, r * s)))
         rings.append(ring)
     add('Tire', loft(rings, close_u=True, close_v=False))
@@ -683,13 +683,13 @@ def wheel_parts():
     # ten spokes in five pairs
     for p in range(5):
         for sgn in (-1, 1):
-            phi = 2 * math.pi * p / 5 + sgn * math.radians(8)
+            phi = 2 * math.pi * p / 5 + sgn * math.radians(7)
             radial = V((0, math.cos(phi), math.sin(phi)))
             tang = V((0, -math.sin(phi), math.cos(phi)))
             srings = []
             for k in range(5):
                 r = 0.058 + (0.192 - 0.058) * k / 4
-                w = 0.0165 - 0.0055 * k / 4
+                w = 0.023 - 0.008 * k / 4
                 xf_ = 0.050 + 0.026 * (k / 4) ** 0.8
                 c = radial * r + tang * (-sgn * 0.010 * (1 - k / 4))
                 sec = [(-w, xf_ - 0.013), (-w * 0.85, xf_), (0, xf_ + 0.004), (w * 0.85, xf_), (w, xf_ - 0.013),
@@ -764,39 +764,37 @@ def build_interior():
         pb = V((b[0], yat(b[1]), b[1]))
         B.add('Panel Gap', tube([pa, pb], 0.002, 4, cap=False))
     # instrument binnacle
-    bprof = [(-0.565, 0.985), (-0.525, 1.033), (-0.465, 1.042), (-0.428, 1.022), (-0.418, 0.990), (-0.432, 0.985)]
-    bx = [-0.545, -0.52, -0.45, -0.36, -0.27, -0.20, -0.175]
+    bprof = [(-0.575, 0.985), (-0.545, 1.058), (-0.48, 1.080), (-0.432, 1.068), (-0.418, 1.050), (-0.428, 1.044)]
+    bx = [-0.55, -0.53, -0.45, -0.36, -0.27, -0.19, -0.17]
     brings = []
     for x in bx:
-        k = 1.0 if -0.53 < x < -0.19 else 0.6
+        k = 1.0 if -0.535 < x < -0.185 else 0.55
         brings.append([V((x, y, 0.985 + (z - 0.985) * k)) for (y, z) in bprof])
     B.add('Dash', loft(brings, close_v=False, cap0=True, cap1=True))
     # cluster face (tilted towards the driver) with two dials and a centre display
-    fn = V((0, 0.95, 0.31)).normalized()
-    fu = V((0, -0.31, 0.95)).normalized()
-    fc = V((-0.36, -0.505, 0.962))
-    fM = frame_matrix(fc, V((1, 0, 0)), fu)
-    B.add('Screen', xf(rbox((0.36, 0.11, 0.01), 0.008, 1), fM @ Matrix.Rotation(math.radians(90), 4, 'X')))
-    for dx in (-0.088, 0.088):
-        c = fc + V((dx, 0, 0)) + fn * 0.007
-        B.add('Chrome', torus(c, fn, 0.045, 0.0035, 28, 4))
+    fn = V((0, 0.94, 0.34)).normalized()
+    fu = V((0, -0.34, 0.94)).normalized()
+    fc = V((-0.36, -0.468, 1.010))
+    fM = frame_matrix(fc, V((1, 0, 0)), fu)      # local Z points away from the driver
+    B.add('Screen', xf(rbox((0.34, 0.095, 0.012), 0.008, 1, center=(0, 0, 0.006)), fM))
+    for dx in (-0.085, 0.085):
+        c = fc + V((dx, 0, 0)) + fn * 0.002
+        B.add('Chrome', torus(c, fn, 0.040, 0.0032, 28, 4))
         for k in range(11):
             a = math.radians(225 - 27 * k)
-            tp = c + V((math.cos(a) * 0.036, 0, 0)) + fu * (math.sin(a) * 0.036)
-            tq = c + V((math.cos(a) * 0.041, 0, 0)) + fu * (math.sin(a) * 0.041)
+            tp = c + V((math.cos(a) * 0.030, 0, 0)) + fu * (math.sin(a) * 0.030)
+            tq = c + V((math.cos(a) * 0.035, 0, 0)) + fu * (math.sin(a) * 0.035)
             B.add('Headliner', tube([tp, tq], 0.0016, 4, cap=False))
         a = math.radians(200)
-        B.add('Reflector Red', tube([c + fn * 0.003, c + fn * 0.003 + V((math.cos(a) * 0.034, 0, 0)) + fu * (math.sin(a) * 0.034)],
+        B.add('Reflector Red', tube([c + fn * 0.003, c + fn * 0.003 + V((math.cos(a) * 0.029, 0, 0)) + fu * (math.sin(a) * 0.029)],
                                     0.0018, 4))
         B.add('Dash', disc(c + fn * 0.004, fn, 0.008, 10))
-    B.add('Gloss Black', xf(rbox((0.07, 0.05, 0.004), 0.004, 1), fM @ Matrix.Rotation(math.radians(90), 4, 'X')
-                            @ Matrix.Translation((0, 0, 0.004))))
+    B.add('Gloss Black', xf(rbox((0.06, 0.05, 0.004), 0.004, 1, center=(0, 0, -0.002)), fM))
     # infotainment tablet
-    tM = frame_matrix(V((0.0, -0.548, 1.062)), V((1, 0, 0)), V((0, 0.2, 1)))
-    B.add('Gloss Black', xf(rbox((0.235, 0.02, 0.145), 0.01, 2), tM @ Matrix.Rotation(math.radians(90), 4, 'X')
-                            @ Matrix.Rotation(math.radians(-90), 4, 'X')))
-    B.add('Screen', xf(rbox((0.21, 0.004, 0.12), 0.003, 1, center=(0, 0.011, 0)), tM @ Matrix.Rotation(math.radians(90), 4, 'X')
-                       @ Matrix.Rotation(math.radians(-90), 4, 'X')))
+    tM = frame_matrix(V((0.0, -0.548, 1.072)), V((1, 0, 0)), V((0, 0.22, 1)))
+    B.add('Gloss Black', xf(rbox((0.235, 0.145, 0.02), 0.01, 2), tM))
+    B.add('Screen', xf(rbox((0.21, 0.12, 0.004), 0.003, 1, center=(0, 0, -0.011)), tM))
+    B.add('Dash', rbox((0.07, 0.035, 0.03), 0.01, 1, center=(0, -0.552, 0.995)))
     # air vents
     for vx in (-0.085, 0.085):
         B.add('Gloss Black', rbox((0.13, 0.02, 0.05), 0.012, 2, center=(vx, -0.436, 0.905)))
@@ -808,14 +806,14 @@ def build_interior():
         B.add('Gloss Black', disc(c + V((0, 0.002, 0)), V((0, 1, 0)), 0.033, 16))
         B.add('Trim Black', rbox((0.06, 0.01, 0.006), 0.0, 0, center=(vx, -0.43, 0.905)))
     # centre stack and console
-    sM = frame_matrix(V((0, -0.545, 0.64)), V((1, 0, 0)), V((0, 0.33, 0.94)))
-    B.add('Dash', xf(rbox((0.26, 0.15, 0.50), 0.03, 2), sM @ Matrix.Rotation(math.radians(0), 4, 'X')
-                     @ Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))))
+    sM = frame_matrix(V((0, -0.535, 0.65)), V((1, 0, 0)), V((0, -0.34, 0.94)))   # local -Z faces the cabin
+    B.add('Dash', xf(rbox((0.26, 0.50, 0.15), 0.03, 2), sM))
+    nd = (sM.to_3x3() @ V((0, 0, -1))).normalized()
     for k, kx in enumerate((-0.075, 0.0, 0.075)):
-        p = V((kx, -0.505, 0.60))
-        B.add('Accent Silver', cyl(p, p + V((0, 0.025, -0.008)), 0.022 if k != 1 else 0.016, 14))
-    B.add('Gloss Black', rbox((0.20, 0.012, 0.045), 0.006, 1, center=(0, -0.49, 0.68)))
-    B.add('Reflector Red', rbox((0.03, 0.012, 0.018), 0.004, 1, center=(0, -0.483, 0.68)))
+        p = sM @ V((kx, -0.03, -0.074))
+        B.add('Accent Silver', cyl(p, p + nd * 0.022, 0.022 if k != 1 else 0.016, 14))
+    B.add('Gloss Black', xf(rbox((0.20, 0.045, 0.012), 0.006, 1, center=(0, 0.06, -0.078)), sM))
+    B.add('Reflector Red', xf(rbox((0.03, 0.018, 0.012), 0.004, 1, center=(0, 0.06, -0.085)), sM))
     B.add('Dash', rbox((0.21, 0.82, 0.15), 0.03, 2, center=(0, -0.18, 0.37)))
     for cyy in (-0.07, 0.03):
         B.add('Gloss Black', disc(V((0, cyy, 0.4455)), V((0, 0, 1)), 0.036, 16))
