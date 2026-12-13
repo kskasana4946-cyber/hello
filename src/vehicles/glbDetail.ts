@@ -17,7 +17,7 @@ import { bakeChannels, type Channel, type Part } from './vehicleBake';
  *    Textures and vertex colours are ignored.
  *  - an optional node "People" holds the seated riders (shown while it is driven).
  */
-export const GLB_DETAIL_KINDS: string[] = [];
+export const GLB_DETAIL_KINDS: string[] = ['auto'];
 
 const parts = new Map<string, DetailParts>();
 

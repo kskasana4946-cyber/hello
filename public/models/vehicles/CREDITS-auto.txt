@@ -1,0 +1,3 @@
+auto.glb - Indian three-wheeler auto-rickshaw (original design).
+Made procedurally in Blender by tools/blender/vehicles/auto.py for this project; no third-party assets,
+textures or fonts beyond Blender's built-in font (number plate characters).
