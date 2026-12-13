@@ -476,11 +476,12 @@ def plate_at(cx, y, cz, d):
     plate.add(orient_to(box2((cx - 0.25, y - 0.004, cz - 0.06), (cx + 0.25, y + 0.004, cz + 0.06)), (0, d, 0)))
     gloss.add(box2((cx - 0.255, y - d * 0.006, cz - 0.065), (cx + 0.255, y - d * 0.002, cz + 0.065)))
     text = "RJ40GA2731"
-    cw, ch, t = 0.034, 0.075, 0.008
-    x = cx - 0.22
+    cw, ch, t = 0.027, 0.072, 0.007
+    x = cx - 0.205
+    txt = Part()
     for i, c in enumerate(text):
         if i in (2, 4, 6):
-            x += 0.018
+            x += 0.016
         segs = {"a": (0, 1, 1, 1), "b": (1, 0.5, 1, 1), "c": (1, 0, 1, 0.5), "d": (0, 0, 1, 0), "e": (0, 0, 0, 0.5),
                 "f": (0, 0.5, 0, 1), "g": (0, 0.5, 1, 0.5), "h": (0.4, 0.5, 1, 0)}
         for s_ in SEG[c]:
@@ -491,10 +492,11 @@ def plate_at(cx, y, cz, d):
             sx = abs(dv.x) + t
             sz = abs(dv.z) + t
             if s_ == "h":
-                gloss.add(L.sweep([p0, p1], L.rect_prof(t, 0.002), ups=[(0, d, 0)] * 2))
+                txt.add(L.sweep([p0, p1], L.rect_prof(t, 0.002), ups=[(0, d, 0)] * 2))
             else:
-                gloss.add(box(mid, (sx, 0.002, sz)))
-        x += cw + 0.012
+                txt.add(box(mid, (sx, 0.002, sz)))
+        x += cw + 0.011
+    gloss.add(L.mirror_x((txt.v, txt.f)) if d > 0 else (txt.v, txt.f))
 
 
 plate_at(0, -2.536, 0.495, -1)
@@ -528,8 +530,12 @@ EYE = Vector((-0.42, -1.42, 1.55))
 rubber.add(box2((-0.555, -2.28, 0.47), (0.555, -0.93, 0.50)))
 for s in (1, -1):
     rubber.add(box2((min(s * 0.555, s * 0.955), -1.445, 0.47), (max(s * 0.555, s * 0.955), -0.93, 0.50)))
-    igrey.add(rbox((s * 0.755, -1.90, 0.655), (0.40, 0.89, 0.41), 0.04, 2))
-    igrey.add(rbox((s * 0.755, 1.90, 0.68), (0.40, 0.91, 0.36), 0.04, 2))
+    for yc in (-1.9, 1.9):  # wheel humps inside the cab / cargo bay (sit over the arch liners)
+        tr = 0.47
+        ta = math.asin((0.50 - 0.38) / tr)
+        igrey.add(L.lathe([(tr, s * 0.545), (tr, s * 0.958)], 24, ta, math.pi - ta, closed=False), T(0, yc, 0.38))
+        igrey.add(([(s * 0.545, yc + tr * math.cos(ta + (math.pi - 2 * ta) * i / 24),
+                     0.38 + tr * math.sin(ta + (math.pi - 2 * ta) * i / 24)) for i in range(25)], [tuple(range(25))]))
     cargo.add(box2((min(s * 0.555, s * 0.955), -0.93, 0.50), (max(s * 0.555, s * 0.955), 1.445, 0.58)))
     cargo.add(box2((min(s * 0.555, s * 0.955), 2.355, 0.50), (max(s * 0.555, s * 0.955), 2.40, 0.58)))
 cargo.add(box2((-0.555, -0.93, 0.50), (0.555, 2.40, 0.58)))
@@ -714,7 +720,8 @@ glass.add(orient_to(L.disc_rings(L.offset_poly(win, 0.01), lambda x, z: (x, YB +
 for s in (1, -1):
     xin = side_x(0.6, 1.0) - 0.025
     xa, xb = sorted((s * (xin - 0.014), s * xin))
-    cargo.add(box2((xa, -0.90, 0.58), (xb, 2.38, 1.30)))
+    cargo.add(box2((xa, -0.90, 0.58), (xb, 1.40, 1.30)))
+    cargo.add(box2((xa, 1.40, 0.87), (xb, 2.38, 1.30)))
     for y in (0.1, 1.1):
         xa, xb = sorted((s * (xin - 0.016), s * (xin - 0.013)))
         rubber.add(box2((xa, y - 0.004, 0.58), (xb, y + 0.004, 1.30)))
