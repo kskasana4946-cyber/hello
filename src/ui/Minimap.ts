@@ -1,4 +1,6 @@
-import { AREAS, BUILDINGS, ROAD_WAYS, WORLD_SIZE, buildingsNear, isIndustrial, roadsNear } from '../world/CityLayout';
+import { AREAS, BUILDINGS, POIS, ROAD_WAYS, WORLD_SIZE, buildingsNear, isIndustrial, roadsNear } from '../world/CityLayout';
+import { poiStyle, type PoiStyle } from '../world/Places';
+import { drawGlyph } from './BigMap';
 
 export interface Blip {
   x: number;
@@ -33,6 +35,8 @@ export class Minimap {
   /** The navigator's route (world points), drawn over the streets. */
   route: { x: number; z: number }[] | null = null;
   private size: number;
+  /** Real places worth an icon on the minimap (fuel, hospitals, ATMs, bus stops, temples...). */
+  private poiIcons: { x: number; z: number; style: PoiStyle }[] | null = null;
 
   constructor(size = 210) {
     this.size = size;
@@ -153,8 +157,29 @@ export class Minimap {
     }
     g.restore();
 
-    // Blips (clamped to the edge when off-map).
+    // Real places near the player: small icons, upright, never crowding each other.
     const cos = Math.cos(rot), sin = Math.sin(rot);
+    this.poiIcons ??= POIS.map((p) => ({ x: p.x, z: p.z, style: poiStyle(p.kind) })).filter((p) => p.style.mini);
+    const drawn: number[] = [];
+    for (const p of this.poiIcons) {
+      const dx = (p.x - px) * k, dz = (p.z - pz) * k;
+      const sx = dx * cos - dz * sin, sy = dx * sin + dz * cos;
+      if (Math.hypot(sx, sy) > half - 14) continue;
+      let near = false;
+      for (let i = 0; i < drawn.length && !near; i += 2) near = Math.abs(drawn[i] - sx) < 11 && Math.abs(drawn[i + 1] - sy) < 11;
+      if (near) continue;
+      drawn.push(sx, sy);
+      g.fillStyle = p.style.color;
+      g.strokeStyle = 'rgba(11,26,36,0.9)';
+      g.lineWidth = 1.2;
+      g.beginPath();
+      g.arc(half + sx, half + sy, 5.5, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      drawGlyph(g, half + sx, half + sy, 5.5, p.style);
+    }
+
+    // Blips (clamped to the edge when off-map).
     for (const b of blips) {
       const dx = (b.x - px) * k, dz = (b.z - pz) * k;
       let sx = dx * cos - dz * sin, sy = dx * sin + dz * cos;
