@@ -1342,7 +1342,8 @@ function buildFacadeDetails(scene: THREE.Scene, d: FacadeDetails) {
     buildFacadeBoxes(scene, d);
     return;
   }
-  // One shared vertex-coloured material: each part is one draw per instance cell.
+  // One shared vertex-coloured material: each part is one draw per instance cell. Parts that hug
+  // the wall or are small skip the shadow map (fewer draws there).
   const mat = facadeKitMaterial();
   const add = (part: FacadePart, list: THREE.Matrix4[], cols?: THREE.Color[], shadow = true) => {
     const kit = facadePart(part);
@@ -1361,10 +1362,10 @@ function buildFacadeDetails(scene: THREE.Scene, d: FacadeDetails) {
   add('balcony', d.balcony, d.balcCol);
   add('chajja', d.chajja, d.chajjaCol);
   add('grille', d.grille, d.grilleCol);
-  add('shutterBox', d.shutterBox, d.shutterCol);
+  add('shutterBox', d.shutterBox, d.shutterCol, false);
   add('awning', d.awning, d.awningCol);
-  add('clothes', d.clothes);
-  add('dish', d.dish);
+  add('clothes', d.clothes, undefined, false);
+  add('dish', d.dish, undefined, false);
   add('pipe', d.pipe, d.pipeCol, false);
 }
 
