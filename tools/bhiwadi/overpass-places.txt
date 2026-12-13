@@ -1,0 +1,24 @@
+[out:json][timeout:150];
+// Named places and land use for Bhiwadi (fetch.sh → raw/places.json, read by bake-places.mjs).
+// Every named feature, every unnamed point of interest, and every land-use polygon in the bbox.
+// `out geom` gives ways and relation members with their coordinates; POIs use the centroid.
+(
+  nwr["name"](28.186,76.817,28.222,76.858);
+  nwr["amenity"](28.186,76.817,28.222,76.858);
+  nwr["shop"](28.186,76.817,28.222,76.858);
+  nwr["office"](28.186,76.817,28.222,76.858);
+  nwr["craft"](28.186,76.817,28.222,76.858);
+  nwr["tourism"](28.186,76.817,28.222,76.858);
+  nwr["leisure"](28.186,76.817,28.222,76.858);
+  nwr["healthcare"](28.186,76.817,28.222,76.858);
+  nwr["religion"](28.186,76.817,28.222,76.858);
+  nwr["public_transport"](28.186,76.817,28.222,76.858);
+  nwr["highway"="bus_stop"](28.186,76.817,28.222,76.858);
+  nwr["man_made"~"^(water_tower|works|wastewater_plant)$"](28.186,76.817,28.222,76.858);
+  nwr["landuse"](28.186,76.817,28.222,76.858);
+  nwr["natural"](28.186,76.817,28.222,76.858);
+  nwr["place"](28.186,76.817,28.222,76.858);
+  nwr["power"~"^(substation|plant|generator)$"](28.186,76.817,28.222,76.858);
+  nwr["building"~"^(temple|mosque|church|school|college|hospital|hotel|commercial|retail|office|industrial|warehouse|train_station|public|civic|government)$"](28.186,76.817,28.222,76.858);
+);
+out geom;

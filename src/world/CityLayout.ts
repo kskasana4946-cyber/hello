@@ -70,11 +70,24 @@ export interface Building {
   generated?: boolean;
 }
 
-export type AreaKind = 'industrial' | 'residential' | 'retail' | 'park' | 'pitch' | 'water' | 'scree' | 'farmland' | 'wood' | 'lot';
-const AREA_KINDS: AreaKind[] = ['industrial', 'residential', 'retail', 'park', 'pitch', 'water', 'scree', 'farmland', 'wood', 'lot'];
+export type AreaKind =
+  | 'industrial' | 'residential' | 'retail' | 'park' | 'pitch' | 'water' | 'scree' | 'farmland' | 'wood' | 'lot'
+  | 'commercial' | 'grass' | 'scrub' | 'playground' | 'cemetery' | 'landfill' | 'construction' | 'brownfield';
+/** Index = kind number in bhiwadi.json areas (append-only, mirrors tools/bhiwadi/bake-places.mjs). */
+const AREA_KINDS: AreaKind[] = [
+  'industrial', 'residential', 'retail', 'park', 'pitch', 'water', 'scree', 'farmland', 'wood', 'lot',
+  'commercial', 'grass', 'scrub', 'playground', 'cemetery', 'landfill', 'construction', 'brownfield',
+];
 
 export interface Area { kind: AreaKind; pts: Vec2[]; minX: number; maxX: number; minZ: number; maxZ: number }
 
+/**
+ * A real place (tools/bhiwadi/bake-places.mjs). `name` is '' for unnamed features. `kind` is one of: shop, restaurant,
+ * cafe, fastfood, temple, mosque, gurudwara, church, school, college, hospital, clinic, pharmacy, bank, atm, fuel,
+ * bus_stop, bus_station, police, fire_station, post_office, hotel, mall, market, factory, office, park, cinema, gym,
+ * water_tower, landfill, waste, toilets, place (locality names), city. (The first 19 entries are the original
+ * places and keep their original kinds; 'CHC Bhiwadi', a community health centre, has kind 'place'.)
+ */
 export interface Poi { name: string; kind: string; x: number; z: number }
 
 export interface Location {
@@ -160,7 +173,8 @@ function decode(data: CityData) {
   for (const [k, flat] of data.areas) {
     const pts = pairs(flat);
     AREAS.push({
-      kind: AREA_KINDS[k] ?? 'lot',
+      // A kind newer than this build reads as plain open ground (residential is not drawn) rather than a yard.
+      kind: AREA_KINDS[k] ?? 'residential',
       pts,
       minX: Math.min(...pts.map((p) => p.x)),
       maxX: Math.max(...pts.map((p) => p.x)),

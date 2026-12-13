@@ -1,0 +1,10 @@
+{
+  "note": "Real Bhiwadi places that OpenStreetMap has no feature for, added only where the location is known with reasonable confidence. Each entry: name, kind (game taxonomy), lat, lon, source. Locality labels are approximate by nature: they sit on a mapped feature whose OSM address names that locality. Research log: Wikimedia Commons geosearch over the bbox (2026-12-13) found 2 geotagged files, a plant photo and a factory at 28.19644,76.85763 (outside the 1950 m play square), so nothing was added from it; Commons Category:Bhiwadi files carry no usable coordinates (Ashiana Aangan, St. Xavier's School, ESIC Hospital ceremonies; the ESIC Hospital is already in OSM). Web search found only town-level coordinates (no coordinates for the bus stand, Bhagat Singh Colony, Kamal Chowk, malls or temples), and GeoNames/Wikimapia/Google are not reachable, so none of those were added.",
+  "places": [
+    { "name": "Vasundhara Nagar", "kind": "place", "lat": 28.2073303, "lon": 76.8298504, "source": "OSM node 7691664995 (Star Hospital) addr:full 'Keshav Marg, Vasundhara Nagar, Bhiwadi'" },
+    { "name": "Milakpur", "kind": "place", "lat": 28.1912432, "lon": 76.820124, "source": "OSM node 7691665022 (Balaji Multispeciality Hospital) addr:full 'Khanpur Road, Milakpur, Bhiwadi'" },
+    { "name": "Sector 6", "kind": "place", "lat": 28.2006813, "lon": 76.8385427, "source": "OSM node 7691665043 (Soni Hospital) addr:full 'Sector 6, Bhiwadi'" },
+    { "name": "Rajasthan Housing Board", "kind": "place", "lat": 28.21376, "lon": 76.83665, "source": "Midpoint of OSM nodes 7040548608 (Saroj Nursing Home, addr '1/46 Raj. Housing Board') and 7042869528 (Om Hospital, addr '2/72, Rajasthan Housing Board')" },
+    { "name": "RIICO Shopping Complex", "kind": "market", "lat": 28.2130496, "lon": 76.8389844, "source": "OSM node 7040475088 (City Nursing Home) addr:full 'C-1 Riccoshopping Complex Near Housing Board Bhiwadi'; node 7036785521 (Gulati Children Hospital, 'H 129, Shopping Complex') is 60 m away" }
+  ]
+}
