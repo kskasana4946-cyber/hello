@@ -79,6 +79,15 @@ def simplify_ring(ring, tol):
     return out if len(out) >= 3 else []
 
 
+def chaikin(ring):
+    """One corner-cutting pass: rounds the 10 m pixel staircase into natural-looking outlines."""
+    out = []
+    for i in range(len(ring)):
+        (x1, z1), (x2, z2) = ring[i], ring[(i + 1) % len(ring)]
+        out += [(0.75 * x1 + 0.25 * x2, 0.75 * z1 + 0.25 * z2), (0.25 * x1 + 0.75 * x2, 0.25 * z1 + 0.75 * z2)]
+    return out
+
+
 def clip(poly, lim):
     """Sutherland-Hodgman clip of a polygon to the square [-lim, lim]^2."""
     def edge(pts, inside, cut):
@@ -139,11 +148,11 @@ def main():
     for geom, val in features.shapes(lab, mask=lab > 0, transform=tf, connectivity=8):
         name = NAME[int(val)]
         rings = [[proj(lon, lat) for lon, lat in r[:-1]] for r in geom['coordinates']]
-        outer = simplify_ring(rings[0], 4.0)
-        if len(outer) < 3 or abs(ring_area(outer)) < 2500:
+        outer = chaikin(simplify_ring(rings[0], 5.0))
+        if len(outer) < 6 or abs(ring_area(outer)) < 2500:
             continue
-        holes = [simplify_ring(r, 4.0) for r in rings[1:]]
-        holes = [h for h in holes if len(h) >= 3 and abs(ring_area(h)) >= 2500]
+        holes = [chaikin(simplify_ring(r, 5.0)) for r in rings[1:]]
+        holes = [h for h in holes if len(h) >= 6 and abs(ring_area(h)) >= 2500]
         if ring_area(outer) < 0:
             outer.reverse()
         for h in holes:

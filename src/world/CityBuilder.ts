@@ -11,11 +11,11 @@ import { rng, smoothstep } from '../core/math';
 import type { Physics } from '../physics/Physics';
 import {
   AREAS, BUILDINGS, LOCATIONS, PLAY_HALF, ROAD_WAYS, WORLD_LIMIT, insideBuilding, locPoint, onOtherRoad, onRoad, parallelTwin, terrainHeight,
-  type Building, type Location, type RoadWay, type Vec2,
+  type AreaKind, type Building, type Location, type RoadWay, type Vec2,
 } from './CityLayout';
-import { makeGrassTexture, makeKerbTexture, makeRoadTexture, makeSignTexture, type RoadTextureKind } from './textures';
+import { makeGrassTexture, makeKerbTexture, makeRoadTexture, makeSignTexture, makeSoilTexture, type RoadTextureKind } from './textures';
 import { buildAirstrip } from './Airstrip';
-import { inAirfield } from './AirstripLayout';
+import { STRIP, inAirfield, stripLocal, stripPoint } from './AirstripLayout';
 import { buildPlotWalls } from './PlotWalls';
 import { addFootprint, clearFootprints } from './footprints';
 
@@ -334,28 +334,91 @@ function buildRoads(scene: THREE.Scene): THREE.MeshStandardMaterial[] {
 // Land use patches (parks, industrial yards, pitches)
 // ---------------------------------------------------------------------------------------------
 
+/** Area kind -> [look, texture ('grass' | 'soil' | none), tint, layer]. Kinds not listed are not drawn. */
+const AREA_LOOK: Partial<Record<AreaKind, [string, 'grass' | 'soil' | null, number, number]>> = {
+  // Broad satellite land cover first...
+  farmland: ['farmland', 'soil', 0xc2cb92, 0],
+  scrub: ['scrub', 'soil', 0xcdc19a, 0],
+  wood: ['wood', 'soil', 0x92a878, 0],
+  grass: ['grass', 'soil', 0xd4e0a6, 1], // open grassland around Bhiwadi is dry for most of the year
+  brownfield: ['bare', 'soil', 0xffffff, 1],
+  // ...then specific places on top.
+  construction: ['bare', 'soil', 0xffffff, 2],
+  landfill: ['landfill', 'soil', 0x9d978c, 2],
+  park: ['park', 'grass', 0xffffff, 2],
+  pitch: ['park', 'grass', 0xffffff, 2],
+  playground: ['park', 'grass', 0xffffff, 2],
+  cemetery: ['cemetery', 'grass', 0xd9d2b4, 2],
+  lot: ['yard', null, 0x8f8a80, 2],
+};
+
+/** The parts of a ground patch outside the airfield (the airstrip draws its own grass and paving). */
+function outsideAirfield(pts: Vec2[]): Vec2[][] {
+  type P = [number, number];
+  const half = (poly: P[], f: (q: P) => number): P[] => {
+    const out: P[] = [];
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[(i + poly.length - 1) % poly.length], b = poly[i], fa = f(a), fb = f(b);
+      if (fb >= 0 !== fa >= 0) { const t = fa / (fa - fb); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+      if (fb >= 0) out.push(b);
+    }
+    return out;
+  };
+  let pieces: P[][] = [pts.map((p) => { const l = stripLocal(p.x, p.z); return [l.along, l.across] as P; })];
+  for (const r of [STRIP.cleared, STRIP.apron, STRIP.access, STRIP.taxiway]) {
+    const a0 = r.a0 - 2, a1 = r.a1 + 2, c0 = r.c0 - 2, c1 = r.c1 + 2;
+    pieces = pieces.flatMap((poly) => {
+      if (poly.every((q) => q[0] < a0) || poly.every((q) => q[0] > a1) || poly.every((q) => q[1] < c0) || poly.every((q) => q[1] > c1)) return [poly];
+      // The outside of the rectangle in four convex parts: both sides, then both ends between them.
+      const mid = half(half(poly, (q) => q[1] - c0), (q) => c1 - q[1]);
+      return [half(poly, (q) => q[1] - c1), half(poly, (q) => c0 - q[1]), half(mid, (q) => a0 - q[0]), half(mid, (q) => q[0] - a1)].filter((q) => q.length >= 3);
+    });
+  }
+  return pieces.map((poly) => poly.map(([a, c]) => stripPoint(a, c)));
+}
+
 function buildAreas(scene: THREE.Scene) {
-  const grass = new THREE.MeshStandardMaterial({ map: makeGrassTexture(), roughness: 1, polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -0.5 });
-  const yard = new THREE.MeshStandardMaterial({ color: 0x8f8a80, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -0.5 });
+  // Land use from OpenStreetMap and satellite land cover (tools/bhiwadi/bake-places.mjs), one merged
+  // mesh per look. The patches do not write depth and are drawn in layers (renderOrder): broad cover
+  // first, specific places (parks, yards, tips) last, so overlaps never z-fight; anything that writes
+  // depth on or above the ground (roads, kerbs, buildings, weeds) still shows over them.
+  const tex = { grass: makeGrassTexture(), soil: makeSoilTexture() };
+  const looks = new Map<string, { mat: THREE.MeshStandardMaterial; layer: number; scale: number; pos: number[]; uv: number[] }>();
   for (const a of AREAS) {
-    const mat = a.kind === 'park' || a.kind === 'pitch' ? grass : a.kind === 'lot' ? yard : null;
-    if (!mat) continue;
-    const contour = a.pts.map((p) => new THREE.Vector2(p.x, p.z));
-    const tris = THREE.ShapeUtils.triangulateShape(contour, []);
-    const pos: number[] = [], uv: number[] = [];
-    for (const t of tris) {
-      for (const i of [t[0], t[2], t[1]]) {
-        const p = a.pts[i];
-        pos.push(p.x, terrainHeight(p.x, p.z) + 0.012, p.z);
-        uv.push(p.x / 6, p.z / 6);
+    const spec = AREA_LOOK[a.kind];
+    if (!spec) continue;
+    const [name, map, color, layer] = spec;
+    let look = looks.get(name);
+    if (!look) {
+      const mat = new THREE.MeshStandardMaterial({
+        map: map ? tex[map] : null, color, roughness: map ? 1 : 0.95, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -0.5, polygonOffsetUnits: -0.5,
+      });
+      look = { mat, layer, scale: map === 'soil' ? 9 : 6, pos: [], uv: [] };
+      looks.set(name, look);
+    }
+    for (const piece of outsideAirfield(a.pts)) {
+      const tris = THREE.ShapeUtils.triangulateShape(piece.map((p) => new THREE.Vector2(p.x, p.z)), []);
+      for (const t of tris) {
+        const [p0, p1, p2] = [piece[t[0]], piece[t[2]], piece[t[1]]];
+        // Face up (+Y) whatever the ring's winding.
+        const up = (p1.z - p0.z) * (p2.x - p0.x) - (p1.x - p0.x) * (p2.z - p0.z) >= 0;
+        for (const p of up ? [p0, p1, p2] : [p0, p2, p1]) {
+          look.pos.push(p.x, terrainHeight(p.x, p.z) + 0.012, p.z);
+          look.uv.push(p.x / look.scale, p.z / look.scale);
+        }
       }
     }
+  }
+  for (const look of looks.values()) {
+    if (!look.pos.length) continue;
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-    g.computeVertexNormals();
-    const m = new THREE.Mesh(g, mat);
+    g.setAttribute('position', new THREE.Float32BufferAttribute(look.pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(look.uv, 2));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(new Float32Array(look.pos.length).map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+    const m = new THREE.Mesh(g, look.mat);
     m.receiveShadow = true;
+    m.renderOrder = 1 + look.layer * 0.1;
     scene.add(m);
   }
 }

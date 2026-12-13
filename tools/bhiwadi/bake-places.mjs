@@ -192,11 +192,16 @@ function waterIsClear(p) {
   }
   return true;
 }
-let waterDropped = 0;
+// A flat land-cover sheet must not span a pond (the ground dips 2.6 m there), so patches touching water are left out.
+const allWater = () => [...baseWater, ...newAreas.filter(([k]) => k === KI.water).map(([, f]) => pairs(f))];
+const touchesWater = (p) => allWater().some((w) => w.some(([x, z]) => inPoly(x, z, p)) || p.some(([x, z]) => inPoly(x, z, w)));
+let waterDropped = 0, nearWater = 0;
 for (const [kindName, flat] of landcover) {
   if (KI[kindName] === undefined) continue;
   const p = pairs(flat);
-  if (kindName === 'water' && !waterIsClear(p)) { waterDropped++; continue; }
+  if (kindName === 'water') {
+    if (!waterIsClear(p)) { waterDropped++; continue; }
+  } else if (touchesWater(p)) { nearWater++; continue; }
   pushArea(kindName, p, 'landcover', Math.round);
 }
 
@@ -304,6 +309,6 @@ fs.writeFileSync(OUT, JSON.stringify(out));
 
 const tally = (rows, f) => rows.reduce((m, r) => ((m[f(r)] = (m[f(r)] || 0) + 1), m), {});
 console.log('areas', out.areas.length, '(base', base.areas.length, ') by kind', tally(out.areas, (a) => AREA_KINDS[a[0]]));
-console.log('new areas from OSM', counts.osm, 'from land cover', counts.landcover, 'land-cover ponds dropped', waterDropped);
+console.log('new areas from OSM', counts.osm, 'from land cover', counts.landcover, 'land-cover ponds dropped', waterDropped, 'patches touching water dropped', nearWater);
 console.log('pois', pois.length, '(base', base.pois.length, ') by kind', tally(pois, (p) => p[1]), 'named', pois.filter((p) => p[0]).length);
 console.log(`wrote ${OUT} (${(fs.statSync(OUT).size / 1024).toFixed(0)} KB)`);
