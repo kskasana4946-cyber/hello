@@ -4,10 +4,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>UroCare — Prescription review & patient education</title>
+  <meta name="claude:search" content="A demo urology clinic app with fake patients. A doctor reviews prescription drafts, sees drug interaction, kidney, age and allergy warnings, and approves a printable English and Hindi prescription. Patients see a bilingual surgery explainer, a understanding quiz, a pre-visit form and a recovery check-in. Teal and white clinical design.">
 </head>
 <body>
   <div id="app"></div>
-  <div id="print" aria-hidden="true"></div>
+  <div id="pbar"><b>Print preview</b><span>If the print window does not open, this viewer blocks printing: press Ctrl+P / ⌘P, or host the site on its own.</span><button data-p="print">Print</button><button data-p="close">Close</button></div>
+  <div id="print"></div>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

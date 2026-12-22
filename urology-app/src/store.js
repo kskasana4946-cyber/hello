@@ -7,7 +7,7 @@ export let state = load();
 function load() {
   try { return JSON.parse(localStorage.getItem(KEY)) || fresh(); } catch { return fresh(); }
 }
-export const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+export const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch {} };
 export function reset() { state = fresh(); save(); }
 
 /** Append-only audit trail. */

@@ -17,17 +17,18 @@ const sevBadge = (s) => `<span class="badge ${s}">${s}</span>`;
 // ---------- routing ----------
 const routes = { '': dashboard, patient: review, explain, intake, checkin, audit: auditView };
 function render() {
-  const [, view = '', id] = location.hash.split('/');
+  const [view, id] = route();
   const isPatientView = ['explain', 'intake', 'checkin'].includes(view);
   document.body.classList.toggle('patient-mode', isPatientView);
   app.innerHTML = shell((routes[view] || dashboard)(id), view, isPatientView);
   window.scrollTo(0, 0);
 }
 addEventListener('hashchange', render);
+function route() { const [v = '', i] = location.hash.slice(1).split('-'); return [v, i]; }
 
 function shell(body, view, isPatientView) {
   if (isPatientView) return `<header class="top"><div class="brand">Uro<span>Care</span></div>${langToggle()}</header><main class="narrow">${body}</main>${footer()}`;
-  const nav = [['', 'Patients'], ['audit', 'Audit log']].map(([h, t]) => `<a href="#/${h}" class="${view === h ? 'on' : ''}">${t}</a>`).join('');
+  const nav = [['', 'Patients'], ['audit', 'Audit log']].map(([h, t]) => `<a href="#${h}" class="${view === h ? 'on' : ''}">${t}</a>`).join('');
   return `<header class="top"><div class="brand">Uro<span>Care</span> <small>Clinician</small></div><nav>${nav}</nav><div class="who">${esc(state.doctor)}</div></header><main>${body}</main>${footer()}`;
 }
 const footer = () => `<footer>Prototype with fake patients and sample drug data. Not for clinical use. Hindi text is a draft pending professional review. <button class="link" data-act="reset">Reset demo</button></footer>`;
@@ -39,7 +40,7 @@ function dashboard() {
     const ch = diff(p), rx = state.rx[p.id], ci = (state.checkins[p.id] || []).at(-1), flags = ci ? redFlags(ci) : [];
     const gaps = (state.teach[p.id]?.missed || []);
     const status = rx?.approved?.length ? `<span class="pill ok">Rx v${rx.approved.length} approved</span>` : rx?.items ? '<span class="pill warn">Draft pending</span>' : '<span class="pill">No Rx</span>';
-    return `<a class="card pcard ${flags.length ? 'alert' : ''}" href="#/patient/${p.id}">
+    return `<a class="card pcard ${flags.length ? 'alert' : ''}" href="#patient-${p.id}">
       <div class="row"><b>${esc(p.name)}</b>${status}</div>
       <div class="muted">${p.age}${p.sex} · ${esc(p.condition)} · planned ${esc(p.procedure)} · eGFR ${p.egfr}</div>
       ${flags.length ? `<div class="flag">⚠ Recovery red flag: ${esc(flags.join(', '))}</div>` : ''}
@@ -64,7 +65,7 @@ function review(id) {
   const intake = state.intake[p.id], released = state.released[p.id], teach = state.teach[p.id];
   const cis = state.checkins[p.id] || [];
   const opts = Object.keys(DRUGS).filter((d) => !r.items.some((i) => i.drug === d)).map((d) => `<option value="${d}">${DRUGS[d].name} (${DRUGS[d].cls})</option>`).join('');
-  return `<a href="#/" class="back">← Patients</a>
+  return `<a href="#" class="back">← Patients</a>
   <div class="head"><h1>${esc(p.name)}</h1><div class="muted">${p.age}${p.sex} · ${esc(p.condition)} · eGFR ${p.egfr} · Allergies: ${esc(p.allergies.join(', ') || 'none')}</div></div>
   <div class="cols">
    <div>
@@ -91,7 +92,7 @@ function review(id) {
      <button data-act="release" class="${released ? '' : 'primary'}">${released ? 'Released ✓ — withdraw' : 'Release to patient'}</button>
      ${teach ? `<p class="small">Teach-back: ${teach.score}/${teach.total} correct${teach.missed.length ? ` · <b>Re-explain:</b> ${esc(teach.missed.join('; '))}` : ''}</p>` : ''}</section>
     <section class="card"><h2>Patient links</h2><p class="small">Open these as the patient would:</p>
-     <a class="btn" href="#/intake/${p.id}">Pre-visit form</a> <a class="btn" href="#/explain/${p.id}">Explainer</a> <a class="btn" href="#/checkin/${p.id}">Recovery check-in</a></section>
+     <a class="btn" href="#intake-${p.id}">Pre-visit form</a> <a class="btn" href="#explain-${p.id}">Explainer</a> <a class="btn" href="#checkin-${p.id}">Recovery check-in</a></section>
     <section class="card"><h2>Recovery check-ins</h2>${cis.slice().reverse().map((c) => { const f = redFlags(c); return `<div class="ver ${f.length ? 'bad' : ''}">${fmt(c.t)} · pain ${c.pain}/10 ${f.length ? `· <b>⚠ ${esc(f.join(', '))}</b>` : '· no red flags'}</div>`; }).join('') || '<p class="muted">None</p>'}</section>
    </div>
   </div>`;
@@ -160,17 +161,23 @@ function printRx(p, ver) {
    <div class="pbox"><b>${both(T_('call'))}:</b><ul>${pr.call.en.map((_, i) => `<li>${both({ en: pr.call.en[i], hi: pr.call.hi[i] })}</li>`).join('')}</ul></div>` : ''}
   <div class="sig"><div>Approved electronically by <b>${esc(ver.by)}</b></div><div class="line">Signature / हस्ताक्षर</div></div>`;
   audit('Printed', p.id, `Rx v${ver.v}`);
-  setTimeout(() => window.print(), 50);
+  document.body.classList.add('preview');
+  try { window.print(); } catch {}
 }
+document.getElementById('pbar').addEventListener('click', (e) => {
+  const a = e.target.dataset.p;
+  if (a === 'print') try { window.print(); } catch {}
+  if (a === 'close') document.body.classList.remove('preview');
+});
 const T_ = (k) => ({ en: T.en[k], hi: T.hi[k] });
 
 // ---------- events ----------
 app.addEventListener('click', (e) => {
   const b = e.target.closest('[data-act]'); if (!b) return;
-  const [, , id] = location.hash.split('/'), p = patient(id), r = p && state.rx[p.id];
+  const [, id] = route(), p = patient(id), r = p && state.rx[p.id];
   switch (b.dataset.act) {
     case 'lang': lang = b.dataset.v; localStorage.setItem('uro-lang', lang); break;
-    case 'reset': if (!confirm('Reset all demo data?')) return; reset(); location.hash = '#/'; break;
+    case 'reset': if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Click again to erase all demo data'; return; } reset(); location.hash = ''; break;
     case 'add': { const d = document.getElementById('add').value; if (!d) return; r.items.push(rxItem(d)); audit('Drug added to draft', p.id, d); break; }
     case 'rm': audit('Drug removed from draft', p.id, r.items[b.dataset.i].drug); r.items.splice(b.dataset.i, 1); break;
     case 'approve': {
@@ -189,7 +196,7 @@ app.addEventListener('click', (e) => {
 });
 
 app.addEventListener('input', (e) => {
-  const [, , id] = location.hash.split('/'), p = patient(id); if (!p) return;
+  const [, id] = route(), p = patient(id); if (!p) return;
   const r = state.rx[p.id], el = e.target;
   if (el.dataset.edit) { r.items[el.dataset.i][el.dataset.edit] = el.value; save(); }
   if (el.dataset.reason) {
@@ -198,13 +205,13 @@ app.addEventListener('input', (e) => {
   }
 });
 app.addEventListener('change', (e) => {
-  const [, , id] = location.hash.split('/');
+  const [, id] = route();
   if (e.target.dataset.edit) audit('Draft edited', id, `${e.target.dataset.edit} → ${e.target.value}`);
 });
 
 app.addEventListener('submit', (e) => {
   e.preventDefault();
-  const [, , id] = location.hash.split('/'), p = patient(id), f = new FormData(e.target);
+  const [, id] = route(), p = patient(id), f = new FormData(e.target);
   if (e.target.id === 'teach') {
     const qs = PROCEDURES[p.procedure].teach, answers = qs.map((_, i) => +f.get('q' + i));
     const missed = qs.filter((q, i) => answers[i] !== q.ans).map((q) => q.topic);

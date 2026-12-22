@@ -75,11 +75,19 @@ input[type=range] { padding: 0; } output { font-weight: 700; color: var(--brand)
 .audit td { font-size: .85rem; }
 
 /* ---------- print: only the prescription sheet ---------- */
-#print { display: none; }
+#print, #pbar { display: none; }
+body.preview #app { display: none; }
+body.preview #pbar { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; position: sticky; top: 0; background: var(--brand); color: #fff; padding: .6rem 1rem; z-index: 9; }
+body.preview #pbar span { font-size: .85rem; flex: 1; }
+body.preview #print { display: block; background: #fff; color: #000; max-width: 210mm; margin: 1rem auto; padding: 14mm; box-shadow: 0 2px 12px #0003; }
+body.preview #print .hi { color: #333; display: inline; margin-left: .4em; } body.preview #print .hi::before { content: '/ '; }
+body.preview .ph { display: flex; justify-content: space-between; border-bottom: 2px solid #0d5c63; } body.preview .sig { display: flex; justify-content: space-between; margin-top: 24px; }
+body.preview .prx th, body.preview .prx td { border: 1px solid #999; } body.preview .pbox { border: 1.5px solid #b42318; padding: 6px; } body.preview .line { border-top: 1px solid #000; width: 200px; text-align: center; }
+body.preview #print h2 { color: #0d5c63; font-size: 1.05rem; margin: 1rem 0 .3rem; } body.preview .pinfo { margin: 8px 0; padding: 6px; background: #f1f5f6; } body.preview .red { color: #b42318; } body.preview .pbrand { color: #0d5c63; font-size: 1.3rem; }
 @media print {
   @page { size: A4; margin: 14mm; }
   :root, body { background: #fff !important; }
-  body > #app { display: none; } #print { display: block; color: #000; font-size: 10.5pt; }
+  body > #app, #pbar { display: none !important; } #print { display: block; box-shadow: none; margin: 0; padding: 0; color: #000; font-size: 10.5pt; }
   #print .hi { color: #333; display: inline; margin-left: .4em; } #print .hi::before { content: '/ '; }
   .ph { display: flex; justify-content: space-between; border-bottom: 2px solid #0d5c63; padding-bottom: 6px; } .pbrand { font-size: 15pt; color: #0d5c63; } .right { text-align: right; }
   .pinfo { margin: 8px 0; padding: 6px; background: #f1f5f6; }
