@@ -35,5 +35,5 @@ test('existing med pairs are not re-flagged', () => {
 
 test('diff and red flags', () => {
   assert.ok(diff(ramesh).some((x) => x.text.includes('isosorbide')));
-  assert.deepEqual(redFlags({ fever: true, urine: false, pain: 9, clots: false }), ['Fever', 'Not passing urine', 'Pain 9/10']);
+  assert.deepEqual(redFlags({ fever: true, urine: false, pain: 9, clots: false }), ['Fever', 'Not passing urine', 'Pain 9 out of 10']);
 });

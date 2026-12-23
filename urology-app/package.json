@@ -13,6 +13,6 @@
     "vite": "^6.0.0"
   },
   "dependencies": {
-    "@fontsource/hind": "^5.3.1"
+    "@fontsource-variable/anek-devanagari": "^5.3.1"
   }
 }

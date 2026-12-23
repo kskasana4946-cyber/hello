@@ -25,7 +25,7 @@ export function checkAll(patient, rxDrugs) {
     if (ag) alerts.push({ type: 'Age', id: 'age:' + d, title: `${d} (age ${patient.age})`, sev: ag.sev, risk: ag.risk });
     for (const al of patient.allergies) {
       const drugs = ALLERGY_CLASS[al.toLowerCase()] || [al.toLowerCase()];
-      if (drugs.includes(d)) alerts.push({ type: 'Allergy', id: 'allergy:' + d, title: `${d} — allergy to ${al}`, sev: 'contraindicated', risk: 'Documented allergy.' });
+      if (drugs.includes(d)) alerts.push({ type: 'Allergy', id: 'allergy:' + d, title: `${d}, allergy to ${al}`, sev: 'contraindicated', risk: 'Documented allergy.' });
     }
   }
   return alerts.sort((a, b) => SEV_RANK[b.sev] - SEV_RANK[a.sev]);
@@ -43,7 +43,7 @@ export function diff(p) {
   const stopped = p.last.meds.filter((m) => !p.meds.includes(m));
   if (added.length) out.push({ kind: 'new', text: 'New medicine: ' + added.join(', ') });
   if (stopped.length) out.push({ kind: 'stop', text: 'Stopped: ' + stopped.join(', ') });
-  if (p.egfr !== p.last.egfr) out.push({ kind: p.egfr < p.last.egfr ? 'worse' : 'better', text: `eGFR ${p.last.egfr} → ${p.egfr}` });
+  if (p.egfr !== p.last.egfr) out.push({ kind: p.egfr < p.last.egfr ? 'worse' : 'better', text: `eGFR ${p.egfr}, was ${p.last.egfr}` });
   const newSym = p.symptoms.filter((s) => !p.last.symptoms.includes(s));
   if (newSym.length) out.push({ kind: 'new', text: 'New symptom: ' + newSym.join(', ') });
   return out;
@@ -54,7 +54,7 @@ export function redFlags(c) {
   const f = [];
   if (c.fever) f.push('Fever');
   if (!c.urine) f.push('Not passing urine');
-  if (c.pain >= 8) f.push(`Pain ${c.pain}/10`);
-  if (c.clots) f.push('Clots / heavy bleeding');
+  if (c.pain >= 8) f.push(`Pain ${c.pain} out of 10`);
+  if (c.clots) f.push('Clots or heavy bleeding');
   return f;
 }

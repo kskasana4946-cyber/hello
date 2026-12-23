@@ -76,7 +76,7 @@ const tl = (en, hi) => ({ en, hi });
 
 export const PROCEDURES = {
   TURP: {
-    title: tl('TURP — Prostate surgery through the urethra', 'TURP — मूत्रमार्ग से प्रोस्टेट का ऑपरेशन'),
+    title: tl('TURP: prostate surgery through the urethra', 'TURP: मूत्रमार्ग से प्रोस्टेट का ऑपरेशन'),
     what: tl('A thin telescope is passed through the urethra (the tube you pass urine through). The surgeon removes the part of the prostate that blocks urine flow. There is no cut on the skin.',
       'एक पतली दूरबीन मूत्रमार्ग (जिस नली से पेशाब आता है) से अंदर डाली जाती है। सर्जन प्रोस्टेट का वह हिस्सा निकालते हैं जो पेशाब का रास्ता रोकता है। त्वचा पर कोई चीरा नहीं लगता।'),
     why: tl('Your enlarged prostate is squeezing the urine tube, making it hard to pass urine.', 'आपका बढ़ा हुआ प्रोस्टेट पेशाब की नली को दबा रहा है, जिससे पेशाब करने में मुश्किल होती है।'),
@@ -90,12 +90,12 @@ export const PROCEDURES = {
     glossary: { urethra: tl('The tube that carries urine out of the body.', 'वह नली जिससे पेशाब शरीर से बाहर आता है।'), catheter: tl('A soft tube that drains urine from the bladder.', 'एक नरम नली जो मूत्राशय से पेशाब निकालती है।') },
     teach: [
       { q: tl('Will there be a cut on your skin?', 'क्या आपकी त्वचा पर चीरा लगेगा?'), opts: [tl('Yes', 'हाँ'), tl('No', 'नहीं')], ans: 1, topic: 'No skin cut' },
-      { q: tl('What should you do if you cannot pass urine?', 'अगर पेशाब बिल्कुल न आए तो क्या करें?'), opts: [tl('Wait until tomorrow', 'कल तक इंतज़ार करें'), tl('Call the clinic or go to emergency now', 'तुरंत क्लिनिक को फ़ोन करें या इमरजेंसी जाएँ')], ans: 1, topic: 'Urinary retention = emergency' },
+      { q: tl('What should you do if you cannot pass urine?', 'अगर पेशाब बिल्कुल न आए तो क्या करें?'), opts: [tl('Wait until tomorrow', 'कल तक इंतज़ार करें'), tl('Call the clinic or go to emergency now', 'तुरंत क्लिनिक को फ़ोन करें या इमरजेंसी जाएँ')], ans: 1, topic: 'Not passing urine is an emergency' },
       { q: tl('When can you lift heavy things again?', 'भारी वज़न फिर कब उठा सकते हैं?'), opts: [tl('After 2 days', '2 दिन बाद'), tl('After 4–6 weeks', '4–6 सप्ताह बाद')], ans: 1, topic: 'No heavy lifting 4–6 weeks' },
     ],
   },
   Ureteroscopy: {
-    title: tl('Ureteroscopy — Removing a kidney stone with a camera', 'यूरेटेरोस्कोपी — कैमरे से पथरी निकालना'),
+    title: tl('Ureteroscopy: removing a kidney stone with a camera', 'यूरेटेरोस्कोपी: कैमरे से पथरी निकालना'),
     what: tl('A thin camera goes through the urethra and bladder up to the stone. A laser breaks it and the pieces are removed. A temporary stent (thin tube) is often left for 1–3 weeks.',
       'एक पतला कैमरा मूत्रमार्ग और मूत्राशय से होकर पथरी तक जाता है। लेज़र से पथरी तोड़ी जाती है और टुकड़े निकाले जाते हैं। अक्सर 1–3 सप्ताह के लिए एक अस्थायी स्टेंट (पतली नली) छोड़ा जाता है।'),
     why: tl('A stone is blocking the tube from your kidney and causing pain or infection risk.', 'एक पथरी आपकी किडनी की नली को रोक रही है, जिससे दर्द या संक्रमण का खतरा है।'),
@@ -108,12 +108,12 @@ export const PROCEDURES = {
     glossary: { stent: tl('A thin soft tube inside the body that keeps urine flowing from kidney to bladder.', 'शरीर के अंदर एक पतली नरम नली जो किडनी से मूत्राशय तक पेशाब बहने देती है।'), ureter: tl('The tube from the kidney to the bladder.', 'किडनी से मूत्राशय तक की नली।') },
     teach: [
       { q: tl('Must the stent be removed later?', 'क्या स्टेंट बाद में निकलवाना ज़रूरी है?'), opts: [tl('Yes, on the date given', 'हाँ, दी गई तारीख पर'), tl('No, it stays forever', 'नहीं, यह हमेशा रहता है')], ans: 0, topic: 'Stent must be removed' },
-      { q: tl('Fever with shivering after surgery means:', 'ऑपरेशन के बाद कंपकंपी के साथ बुखार का मतलब:'), opts: [tl('Normal, ignore it', 'सामान्य, ध्यान न दें'), tl('Call the clinic now', 'तुरंत क्लिनिक को फ़ोन करें')], ans: 1, topic: 'Fever = urgent' },
+      { q: tl('Fever with shivering after surgery means:', 'ऑपरेशन के बाद कंपकंपी के साथ बुखार का मतलब:'), opts: [tl('Normal, ignore it', 'सामान्य, ध्यान न दें'), tl('Call the clinic now', 'तुरंत क्लिनिक को फ़ोन करें')], ans: 1, topic: 'Fever is urgent' },
       { q: tl('Is some blood in urine with a stent normal?', 'स्टेंट के साथ पेशाब में थोड़ा खून सामान्य है?'), opts: [tl('Yes, a little', 'हाँ, थोड़ा'), tl('No, never', 'नहीं, कभी नहीं')], ans: 0, topic: 'Mild haematuria expected' },
     ],
   },
   Cystoscopy: {
-    title: tl('Cystoscopy — Looking inside the bladder', 'सिस्टोस्कोपी — मूत्राशय के अंदर देखना'),
+    title: tl('Cystoscopy: looking inside the bladder', 'सिस्टोस्कोपी: मूत्राशय के अंदर देखना'),
     what: tl('A thin camera is passed through the urethra to look inside the bladder. It usually takes 5–15 minutes with numbing gel.', 'एक पतला कैमरा मूत्रमार्ग से मूत्राशय के अंदर देखने के लिए डाला जाता है। सुन्न करने वाली जेल के साथ आमतौर पर 5–15 मिनट लगते हैं।'),
     why: tl('To find the cause of blood in urine or repeated urine problems.', 'पेशाब में खून या बार-बार होने वाली पेशाब की समस्या का कारण जानने के लिए।'),
     timeline: [tl('Day 0: Procedure, go home the same day', 'दिन 0: जाँच, उसी दिन घर'), tl('Day 1–2: Mild burning when passing urine', 'दिन 1–2: पेशाब करते समय हल्की जलन'), tl('Week 1–2: Results discussed', 'सप्ताह 1–2: नतीजों पर बात')],
